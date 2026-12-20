@@ -220,7 +220,15 @@ async function standingsCandidates(id, provider, vendorId) {
   }
   if (CODES[id]) push({ provider: 'football-data', vendorId: id, key: id, code: CODES[id], name: NAMES[id], country: COUNTRIES[id] });
   const feed = FEED_TARGETS[id];
-  if (feed) push({ ...feed });
+  if (feed) {
+    push({ ...feed });
+    // The same competition under another provider. Egypt's fixtures come from
+    // PitchAPI, but GOAL owns its official table, so both are candidates and
+    // the official one wins.
+    for (const other of Object.values(FEED_TARGETS)) {
+      if (other !== feed && other.key === feed.key) push({ ...other });
+    }
+  }
   if (id.startsWith('pa-')) { const v = id.slice(3); push({ provider: 'pitchapi', vendorId: v, key: pitchKeyFor(v) }); }
   if (id.startsWith('go-')) { const v = id.slice(3); push({ provider: 'goalapi', vendorId: v, key: goalKeyFor(v) }); }
 
