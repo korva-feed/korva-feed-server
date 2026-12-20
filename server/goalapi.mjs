@@ -302,30 +302,58 @@ export function hasOpenMatch(matches, now = Date.now()) {
   return (matches ?? []).some((m) => fixtureOpen(m, now));
 }
 
-async function call(path, apiKey) {
+async function callBody(path, apiKey) {
   const res = await fetch(`${GOAL_BASE}${path}`, {
     headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
   });
   if (!res.ok) throw new Error(`goal-api ${res.status}`);
-  const body = await res.json();
-  return Array.isArray(body) ? body : body.data ?? body.fixtures ?? body.response ?? [];
+  return res.json();
 }
 
-export function fetchFixtures(leagueKey, apiKey, { from, to, limit = 100 } = {}) {
+const listOf = (body) => (Array.isArray(body) ? body : body?.data ?? body?.fixtures ?? body?.response ?? []);
+
+async function call(path, apiKey) {
+  return listOf(await callBody(path, apiKey));
+}
+
+/**
+ * A season is more than one page: /v1/fixtures caps `limit` at 100 and reports
+ * `pagination.hasMore`, so a single request returns only the first hundred
+ * fixtures of the window (the Saudi season is 306). Without this loop the feed
+ * silently serves the tail of the calendar and every earlier matchday is lost.
+ */
+async function pagedFixtures(pathBase, apiKey, limit = 100, maxPages = 12) {
+  const out = [];
+  const seen = new Set();
+  for (let page = 0; page < maxPages; page += 1) {
+    const body = await callBody(`${pathBase}&limit=${limit}&offset=${page * limit}`, apiKey);
+    const list = listOf(body);
+    for (const f of list) {
+      const id = f?.id ?? `${f?.matchDate}-${f?.homeTeamId}-${f?.awayTeamId}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(f);
+    }
+    if (!list.length || !body?.pagination?.hasMore) break;
+  }
+  return out;
+}
+
+export function fetchFixtures(leagueKey, apiKey, { from, to } = {}) {
   const def = LEAGUES.find((l) => l.key === leagueKey);
   if (!def) throw new Error(`unknown league ${leagueKey}`);
   const f = from ?? `${new Date().getFullYear()}-07-01`;
   const t = to ?? `${new Date().getFullYear() + 1}-06-30`;
-  return call(`/fixtures?leagueId=${def.id}&from=${f}&to=${t}&limit=${limit}`, apiKey);
+  return pagedFixtures(`/fixtures?leagueId=${def.id}&from=${f}&to=${t}`, apiKey);
 }
 
 export const fetchLive = (apiKey) => call('/fixtures/live', apiKey);
 
 /** Any GOAL competition by vendor id, for leagues outside the fixed list. */
-export function fetchFixturesById(leagueId, apiKey, { from, to, limit = 100 } = {}) {
+export function fetchFixturesById(leagueId, apiKey, { from, to } = {}) {
   const f = from ?? `${new Date().getFullYear()}-07-01`;
   const t = to ?? `${new Date().getFullYear() + 1}-06-30`;
-  return call(`/fixtures?leagueId=${encodeURIComponent(leagueId)}&from=${f}&to=${t}&limit=${limit}`, apiKey);
+  return pagedFixtures(`/fixtures?leagueId=${encodeURIComponent(leagueId)}&from=${f}&to=${t}`, apiKey);
 }
 
 export function fetchStandingsById(leagueId, apiKey) {

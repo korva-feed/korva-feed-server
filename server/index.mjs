@@ -20,11 +20,16 @@
  *                                last good copy on failure)
  *   GET /api/leagues          -> competition catalogue from both providers
  *                                (24h cache, last good list on failure)
+ *   GET /api/day?date=&tz=    -> one calendar day across every competition the
+ *                                server can serve, grouped by competition in
+ *                                display order, assembled once per cache window
+ *                                (60s). The app renders a full day in one call.
  */
 import http from 'node:http';
 import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs';
 import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
+import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, DEFAULT_TZ } from './dayfeed.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague } from './pitchapi.mjs';
 import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById } from './goalapi.mjs';
@@ -155,6 +160,106 @@ async function buildDataset() {
   };
 }
 
+/**
+ * One competition by vendor id, cached 5 minutes, used by /api/league and by the
+ * day assembler's on-demand list. Both providers are normalised to the same
+ * dataset shape so a day can mix them.
+ */
+async function leagueBody(provider, vendorId, def) {
+  const key = `${provider}:${vendorId}`;
+  const hit = leagueCache.get(key);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.body;
+  let body;
+  if (provider === 'pitchapi') {
+    const raw = await fetchLeagueById(vendorId, PITCH_KEY);
+    const part = mapPitchLeague(vendorId, raw, Date.now(), def);
+    body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: part.standings }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'pitchapi' };
+  } else if (provider === 'goalapi') {
+    const raw = await fetchFixturesById(vendorId, GOAL_KEY);
+    const part = mapGoalLeague(vendorId, raw, def);
+    let table = part.computed;
+    try {
+      const rows = await fetchStandingsById(vendorId, GOAL_KEY);
+      const mapped = mapGoalStandings(vendorId, rows, part.teams, def);
+      if (mapped.length) table = mapped;
+    } catch { /* computed table stands in */ }
+    body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: table }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'goalapi' };
+  } else {
+    throw new Error(`unknown provider ${provider}`);
+  }
+  leagueCache.set(key, { at: Date.now(), body });
+  return body;
+}
+
+/* ------------------------------------------------------------------ *
+ * The day assembler's inputs.
+ *
+ * Every provider keeps a fixture cache (whole season for PitchAPI and GOAL,
+ * 3 days back / 7 forward for football-data.org), so slicing a day out of them
+ * costs no vendor call in the normal case. That is what keeps the day view to
+ * one app request and keeps the football-data.org key inside its 10-calls-a-
+ * minute budget: the six-competition build runs at most once per 60s window.
+ * ------------------------------------------------------------------ */
+
+const dayCache = createDayCache({ ttlMs: 60_000 });
+
+async function footballDataParts() {
+  if (!KEY) return [];
+  if (!cache.body || Date.now() - cache.at > CACHE_MS) {
+    cache = { at: Date.now(), body: await buildDataset() };
+  }
+  return partsFromDataset(cache.body, 'football-data.org', true);
+}
+
+async function arabParts() {
+  const out = [];
+  if (PITCH_KEY) {
+    try {
+      out.push(...partsFromDataset(await buildPitchDataset(PITCH_KEY, { keys: ['egy'], cache: pitchStore }), 'pitchapi'));
+    } catch (e) {
+      out.push({ id: 'egy', name: L('الدوري المصري', 'Egyptian Premier League'), country: L('مصر', 'Egypt'), provider: 'pitchapi', matches: [], teams: {}, error: String(e.message ?? e) });
+    }
+  }
+  if (GOAL_KEY) {
+    try {
+      out.push(...partsFromDataset(await buildGoalDataset(GOAL_KEY, { keys: ['ksa'], cache: goalStore }), 'goalapi'));
+    } catch (e) {
+      out.push({ id: 'ksa', name: L('السعودية', 'Saudi Arabia'), country: L('السعودية', 'Saudi Arabia'), provider: 'goalapi', matches: [], teams: {}, error: String(e.message ?? e) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Competitions beyond the fixed set, named in DAY_LEAGUES as
+ * "provider:vendorId" (optionally provider:vendorId:English name). They are
+ * fetched through the same 5-minute per-league cache, three at a time, so the
+ * day view never opens a connection per competition. Empty by default: the day
+ * is Egypt + Saudi (plus football-data.org when its key is set) until a list is
+ * configured.
+ */
+const DAY_LEAGUES = (process.env.DAY_LEAGUES ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+
+async function extraParts() {
+  const wanted = DAY_LEAGUES.map((raw) => {
+    const [provider, vendorId, ...name] = raw.split(':');
+    return { provider, vendorId, en: name.join(':') || vendorId };
+  }).filter((x) => x.vendorId && (x.provider === 'pitchapi' || x.provider === 'goalapi'));
+  return mapLimit(wanted, 3, async (x) => {
+    const def = {
+      key: x.vendorId, id: x.vendorId, season: '2026/2027',
+      name: L(x.en, x.en), country: L('', ''), short: x.en.slice(0, 3).toUpperCase(),
+      color: '#121722', colorAlt: '#B7FF3C',
+    };
+    try {
+      const body = await leagueBody(x.provider, x.vendorId, def);
+      return partsFromDataset(body, 'catalogue')[0];
+    } catch (e) {
+      return { id: x.vendorId, name: def.name, country: def.country, provider: x.provider, matches: [], teams: {}, error: String(e.message ?? e) };
+    }
+  });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   // The web build is served from a different origin, so every answer carries the
@@ -210,32 +315,33 @@ const server = http.createServer(async (req, res) => {
       short: (en || 'LG').replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
       color: '#121722', colorAlt: '#B7FF3C',
     };
-    const key = `${provider}:${vendorId}`;
-    const hit = leagueCache.get(key);
-    if (hit && Date.now() - hit.at < 5 * 60_000) return send(200, hit.body);
+    if (provider !== 'pitchapi' && provider !== 'goalapi') return send(400, { error: 'unknown provider' });
+    const hit = leagueCache.get(`${provider}:${vendorId}`);
     try {
-      let body;
-      if (provider === 'pitchapi') {
-        const raw = await fetchLeagueById(vendorId, PITCH_KEY);
-        const part = mapPitchLeague(vendorId, raw, Date.now(), def);
-        body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: part.standings }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'pitchapi' };
-      } else if (provider === 'goalapi') {
-        const raw = await fetchFixturesById(vendorId, GOAL_KEY);
-        const part = mapGoalLeague(vendorId, raw, def);
-        let table = part.computed;
-        try {
-          const rows = await fetchStandingsById(vendorId, GOAL_KEY);
-          const mapped = mapGoalStandings(vendorId, rows, part.teams, def);
-          if (mapped.length) table = mapped;
-        } catch { /* computed table stands in */ }
-        body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: table }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'goalapi' };
-      } else {
-        return send(400, { error: 'unknown provider' });
-      }
-      leagueCache.set(key, { at: Date.now(), body });
+      const body = await leagueBody(provider, vendorId, def);
       return send(200, body);
     } catch (e) {
       if (hit) return send(200, { ...hit.body, stale: true });
+      return send(502, { error: String(e && e.message ? e.message : e) });
+    }
+  }
+
+  if (url.pathname === '/api/day') {
+    const date = url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return send(400, { error: 'date must be YYYY-MM-DD' });
+    const tz = url.searchParams.get('tz') ?? DEFAULT_TZ;
+    try {
+      const body = await dayCache.get(date, async () => {
+        const [arab, football, extra] = await Promise.all([
+          arabParts(),
+          footballDataParts().catch((e) => [{ id: 'football-data', provider: 'football-data.org', name: L('', ''), country: L('', ''), matches: [], teams: {}, error: String(e.message ?? e) }]),
+          extraParts(),
+        ]);
+        const parts = [...arab, ...football, ...extra];
+        return { ...buildDay({ date, tz, parts }), nextMatchday: nextMatchday({ date, tz, parts }) };
+      }, { force: url.searchParams.get('force') === '1' });
+      return send(200, body);
+    } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
     }
   }

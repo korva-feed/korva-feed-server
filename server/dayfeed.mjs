@@ -1,0 +1,263 @@
+/**
+ * One day, every competition.
+ *
+ * The home day view must render a full day in a single request: firing one
+ * request per competition would be 76 calls for a screen that a person opens
+ * and closes. So the server assembles the day from what it already holds -
+ * each provider's fixture cache - slices it to the requested calendar day, and
+ * groups the result by competition in the order the app should draw.
+ *
+ * This module is pure assembly: no network, no vendor keys. The caller passes
+ * "parts" (one per competition: league meta + matches + teams) and gets back a
+ * day payload. server/index.mjs owns where those parts come from and their
+ * caches; scripts/test-dayfeed.mjs exercises this file with stubs.
+ *
+ * Timezone matters: a 21:00 Cairo kickoff is 19:00 UTC, so slicing on the UTC
+ * date would put it on the wrong day. Every comparison is made in the requested
+ * timezone (default Africa/Cairo, the app's audience).
+ */
+
+export const DEFAULT_TZ = 'Africa/Cairo';
+
+/**
+ * Group order for the day: the leagues he follows first, then the big European
+ * five, then everything else alphabetically by country and name. Ids match the
+ * provider league ids used by the app (egy/ksa for the Arab feed, pl/pd/sa/bl1/
+ * fl1/cl for football-data.org).
+ */
+export const DAY_ORDER = ['egy', 'ksa', 'pl', 'pd', 'sa', 'bl1', 'fl1', 'cl'];
+
+/**
+ * Within "everything else", the countries he follows come before the rest, so
+ * the Egyptian second division and the King's Cup sit above, say, the Austrian
+ * Bundesliga instead of being scattered alphabetically.
+ */
+export const DAY_COUNTRY_ORDER = ['Egypt', 'Saudi Arabia'];
+
+/**
+ * The same competition answers to several ids: the catalogue row, the served
+ * feed id, and the app's short key (Egypt is `pa-egy` from PitchAPI and `egy` in
+ * DAY_ORDER). Ranking by the raw id would drop Egypt and Saudi to the bottom,
+ * so the id is resolved to its short key first - by feed id, then by name.
+ */
+export const DAY_ALIASES = {
+  'pa-egy': 'egy',
+  'go-ksa': 'ksa',
+  'egyptian premier league': 'egy',
+  'saudi pro league': 'ksa',
+  'saudi league': 'ksa',
+  'premier league': 'pl',
+  'la liga': 'pd',
+  'serie a': 'sa',
+  bundesliga: 'bl1',
+  'ligue 1': 'fl1',
+  'champions league': 'cl',
+};
+
+const canonicalId = (id, name) => DAY_ALIASES[id]
+  ?? DAY_ALIASES[String(name?.en ?? '').toLowerCase()]
+  ?? id;
+
+const rankOf = (id, name, priority) => {
+  const i = priority.indexOf(canonicalId(id, name));
+  return i === -1 ? priority.length : i;
+};
+
+const countryRankOf = (country, order) => {
+  const i = order.indexOf(String(country?.en ?? ''));
+  return i === -1 ? order.length : i;
+};
+
+const dayFormatter = new Map();
+const formatterFor = (tz) => {
+  let f = dayFormatter.get(tz);
+  if (!f) {
+    // en-CA renders YYYY-MM-DD, which sorts and compares as a plain string.
+    f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+    dayFormatter.set(tz, f);
+  }
+  return f;
+};
+
+/** The calendar day a kickoff falls on, in `tz`, as YYYY-MM-DD. */
+export function dayKey(iso, tz = DEFAULT_TZ) {
+  const t = new Date(iso);
+  if (!Number.isFinite(t.getTime())) return null;
+  return formatterFor(tz).format(t);
+}
+
+/** YYYY-MM-DD + n days, without drifting across DST (noon UTC anchor). */
+export function addDays(date, n) {
+  const d = new Date(`${date}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Assemble one day.
+ *
+ * parts: [{ id, name, country, short, color, colorAlt, logoUrl, provider,
+ *           delayed, matches: Match[], teams: Record<string, Team> }]
+ *
+ * Returns the competitions that actually play that day, each with its own
+ * matches in kickoff order, plus a flat match list and a shared team map so the
+ * app can render rows without a second request. A competition with no fixtures
+ * that day is omitted - the day view is a list of what is on, not of what
+ * exists.
+ */
+export function buildDay({
+  date, tz = DEFAULT_TZ, parts = [], priority = DAY_ORDER, countryOrder = DAY_COUNTRY_ORDER, now = Date.now(),
+}) {
+  const competitions = [];
+  const teams = {};
+  const matches = [];
+  const errors = [];
+
+  for (const part of parts) {
+    if (!part) continue;
+    const forDay = (part.matches ?? [])
+      .filter((m) => m && m.kickoff && dayKey(m.kickoff, tz) === date)
+      .sort((a, b) => new Date(a.kickoff).getTime() - new Date(b.kickoff).getTime());
+    if (part.error) errors.push({ id: part.id, error: String(part.error) });
+    if (!forDay.length) continue;
+
+    for (const m of forDay) {
+      for (const id of [m.homeId, m.awayId]) {
+        const team = part.teams?.[id];
+        if (team) teams[id] = team;
+      }
+      matches.push(m);
+    }
+
+    competitions.push({
+      id: part.id,
+      name: part.name,
+      country: part.country,
+      short: part.short,
+      color: part.color,
+      colorAlt: part.colorAlt,
+      logoUrl: part.logoUrl,
+      provider: part.provider,
+      delayed: Boolean(part.delayed),
+      count: forDay.length,
+      live: forDay.filter((m) => m.status === 'live' || m.status === 'ht').length,
+      matches: forDay,
+    });
+  }
+
+  competitions.sort((a, b) => {
+    const r = rankOf(a.id, a.name, priority) - rankOf(b.id, b.name, priority);
+    if (r !== 0) return r;
+    const cr = countryRankOf(a.country, countryOrder) - countryRankOf(b.country, countryOrder);
+    if (cr !== 0) return cr;
+    const country = String(a.country?.en ?? '').localeCompare(String(b.country?.en ?? ''));
+    if (country !== 0) return country;
+    return String(a.name?.en ?? '').localeCompare(String(b.name?.en ?? ''));
+  });
+
+  const counts = {
+    competitions: competitions.length,
+    matches: matches.length,
+    live: competitions.reduce((s, c) => s + c.live, 0),
+    // How many competitions the caller asked about, so the app can say "12 of 76
+    // competitions covered" instead of implying the day is complete.
+    asked: parts.filter(Boolean).length,
+  };
+
+  return {
+    date,
+    tz,
+    updatedAt: new Date(now).toISOString(),
+    priority,
+    competitions,
+    matches,
+    teams,
+    counts,
+    errors,
+  };
+}
+
+/**
+ * A provider dataset -> one part per competition, in the shape buildDay wants.
+ * Each provider normalises to the same dataset (leagues, teams, matches), so the
+ * day can mix Egypt from one vendor with England from another.
+ */
+export function partsFromDataset(body, provider, delayed = false) {
+  return (body?.leagues ?? []).map((lg) => ({
+    id: lg.id,
+    name: lg.name,
+    country: lg.country,
+    short: lg.short,
+    color: lg.color,
+    colorAlt: lg.colorAlt,
+    logoUrl: lg.logoUrl,
+    provider,
+    delayed: Boolean(delayed),
+    teams: Object.fromEntries(Object.entries(body.teams ?? {}).filter(([, t]) => t.leagueId === lg.id)),
+    matches: (body.matches ?? []).filter((m) => m.leagueId === lg.id),
+  }));
+}
+
+/**
+ * The next calendar day after `date` that has at least one fixture in these
+ * parts, looking `maxDays` ahead. Null when the window holds nothing, so the app
+ * can say "no matches" instead of inventing a date.
+ */
+export function nextMatchday({ date, tz = DEFAULT_TZ, parts = [], maxDays = 14 }) {
+  const days = new Set();
+  for (const part of parts) {
+    for (const m of part?.matches ?? []) {
+      const k = m?.kickoff ? dayKey(m.kickoff, tz) : null;
+      if (k) days.add(k);
+    }
+  }
+  for (let i = 1; i <= maxDays; i += 1) {
+    const d = addDays(date, i);
+    if (days.has(d)) return d;
+  }
+  return null;
+}
+
+/**
+ * The day cache. A day view is opened repeatedly on the same date, and the
+ * providers behind it are rate-limited, so one assembly is reused for
+ * `ttlMs`. A failed rebuild keeps serving the last good day with `stale: true`
+ * rather than blanking a screen that worked a minute ago.
+ */
+export function createDayCache({ ttlMs = 60_000, now = () => Date.now() } = {}) {
+  const state = new Map();
+  async function get(date, loader, { force = false } = {}) {
+    const s = state.get(date);
+    const t = now();
+    if (s && !force && t - s.at < ttlMs) return { ...s.body, cached: true, stale: false };
+    try {
+      const body = await loader();
+      state.set(date, { at: t, body });
+      return { ...body, cached: false, stale: false };
+    } catch (e) {
+      if (s) return { ...s.body, cached: true, stale: true, error: String(e && e.message ? e.message : e) };
+      throw e;
+    }
+  }
+  return { get, _state: state };
+}
+
+/**
+ * Run `fn` over `items` with at most `limit` in flight. A day assembled from
+ * dozens of competitions must not open dozens of vendor connections at once -
+ * several of these providers rate-limit per account, not per request.
+ */
+export async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    for (;;) {
+      const i = next;
+      next += 1;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
