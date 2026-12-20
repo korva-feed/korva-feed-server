@@ -82,12 +82,37 @@ const rank = (arName) => {
  * in Egypt and the English one in England, and the Saudi league is listed as
  * either "Saudi League" or "Premier League".
  */
-export function leagueNameAr(en, countryEn) {
+/**
+ * The country a well-known competition name belongs to. A name-only match is
+ * what put "الدوري الإيطالي" on Brazil's Serie A and "الدوري الألماني" on
+ * Austria's Bundesliga, so a known name in a different country is named after
+ * that country instead.
+ */
+const NAME_OWNER = {
+  'serie a': 'italy',
+  bundesliga: 'germany',
+  'la liga': 'spain',
+  laliga: 'spain',
+  'primera division': 'spain',
+  'ligue 1': 'france',
+  'premier league': 'england',
+};
+
+export function leagueNameAr(en, countryEn, countryAr = '') {
   const n = norm(en);
   const c = norm(countryEn);
+  // A women's competition is its own competition, not the men's league.
+  if (/\bwomen\b/.test(n)) {
+    if (c === 'saudi arabia' || c === 'saudi') return 'دوري روشن السعودي للسيدات';
+    if (countryAr) return `${String(en).replace(/\s*Wom[ae]n'?s?\s*/i, ' ').trim()} - ${countryAr}`;
+  }
   if (c === 'egypt' && n.includes('premier league')) return 'الدوري المصري';
   if ((c === 'saudi arabia' || c === 'saudi') && (n.includes('premier league') || n.includes('saudi league'))) {
     return 'دوري روشن السعودي';
+  }
+  const owner = NAME_OWNER[n];
+  if (owner && c && c !== owner) {
+    return countryAr ? `دوري ${countryAr}` : String(en);
   }
   return AR_LEAGUE_NAMES[n] ?? String(en);
 }
@@ -250,7 +275,7 @@ export function mapLeagueRow(row, provider) {
   }
   // A competition-specific Arabic name only when the row has no country of its
   // own, so an Egyptian "Premier League" stays الدوري المصري.
-  let baseAr = ownCountry ? leagueNameAr(en, countryEn) : (meta?.ar ?? leagueNameAr(en, countryEn));
+  let baseAr = ownCountry ? leagueNameAr(en, countryEn, countryAr) : (meta?.ar ?? leagueNameAr(en, countryEn, countryAr));
   // leagueNameAr returns the English name when it has no mapping; a generic
   // competition name ("Cup") is still better Arabic than the vendor string.
   if (baseAr === String(en) && meta?.ar) baseAr = meta.ar;

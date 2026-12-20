@@ -53,6 +53,16 @@ const NAMES = {
   fl1: { ar: 'الدوري الفرنسي', en: 'Ligue 1' },
   cl: { ar: 'دوري أبطال أوروبا', en: 'Champions League' },
 };
+/** Every competition needs its country: the app header shows one, and a blank
+ *  reads as missing data next to the other providers' filled-in labels. */
+const COUNTRIES = {
+  pl: { ar: 'إنجلترا', en: 'England' },
+  pd: { ar: 'إسبانيا', en: 'Spain' },
+  sa: { ar: 'إيطاليا', en: 'Italy' },
+  bl1: { ar: 'ألمانيا', en: 'Germany' },
+  fl1: { ar: 'فرنسا', en: 'France' },
+  cl: { ar: 'أوروبا', en: 'Europe' },
+};
 const L = (ar, en) => ({ ar, en });
 const status = (s) =>
   s === 'IN_PLAY' ? 'live' : s === 'PAUSED' ? 'ht' : s === 'FINISHED' ? 'finished'
@@ -113,7 +123,10 @@ async function buildDataset() {
   const scorers = {};
 
   await Promise.all(Object.entries(CODES).map(async ([id, code]) => {
-    leagues.push({ id, name: NAMES[id], country: L('', ''), short: code, color: '#121722', colorAlt: '#B7FF3C', freeFeed: true });
+    leagues.push({
+      id, name: NAMES[id], country: COUNTRIES[id] ?? L('', ''), short: code,
+      color: '#121722', colorAlt: '#B7FF3C', freeFeed: true,
+    });
     try {
       const [ms, table] = await Promise.all([
         get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`),
