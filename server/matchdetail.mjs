@@ -1,0 +1,324 @@
+/**
+ * One match, in full: the timeline the feed actually holds, and an honest
+ * account of what no provider gives us.
+ *
+ * Where the data comes from, per competition family:
+ *
+ *  - football-data.org (PL, PD, SA, BL1, FL1, CL) publishes goals with scorer,
+ *    assist and minute, bookings with the card type, and substitutions, on the
+ *    single-match resource. That is the whole events timeline. It publishes no
+ *    match statistics on the free tier and no lineups at all, so those two
+ *    sections report themselves unavailable instead of drawing zeros.
+ *  - PitchAPI (Egypt) and GOAL API (Saudi) publish fixtures, scores and tables.
+ *    Neither carries a single in-match event, so an Egyptian or Saudi match
+ *    says so in Arabic rather than pretending the match was quiet.
+ *
+ * Two rules this module keeps:
+ *
+ *  1. Nothing is invented. A goal with no minute is shown without a minute, a
+ *     match with no events says it has none, and a section the provider cannot
+ *     fill says why.
+ *  2. The 10-requests-a-minute football-data budget is shared with the day feed
+ *     and the standings endpoint through fd-gate.mjs. One match costs one
+ *     request; the season fixture list that head-to-head and recent form are
+ *     derived from is one more, cached for half an hour per competition, so a
+ *     second match in the same competition costs nothing extra.
+ */
+import { CODES, FD_BASE, fdStatus } from './footballdata.mjs';
+import { fdGate } from './fd-gate.mjs';
+
+const L = (ar, en) => ({ ar, en });
+
+export const FD_LEAGUE_BY_CODE = Object.fromEntries(Object.entries(CODES).map(([leagueId, code]) => [code, leagueId]));
+
+/** "fd-560693" -> { provider: 'football-data.org', vendorId: '560693' }. */
+export function parseMatchId(id) {
+  const raw = String(id ?? '').trim();
+  if (/^fd-\d+$/.test(raw)) return { provider: 'football-data.org', vendorId: raw.slice(3) };
+  // Everything else in the app is a provider fixture id (PitchAPI m_..., GOAL
+  // numeric ids behind the pa-/goal- prefixes). Neither serves match events.
+  if (/^(pa-|goal-)/.test(raw)) return { provider: 'pitchapi-or-goal', vendorId: raw };
+  return { provider: 'unknown', vendorId: raw };
+}
+
+const SECTIONS_EMPTY = {
+  events: { available: false, reason: 'provider-no-events' },
+  stats: { available: false, reason: 'provider-no-stats' },
+  lineups: { available: false, reason: 'provider-no-lineups' },
+  h2h: { available: false, reason: 'no-season-fixtures' },
+};
+
+const emptyDetail = () => ({ events: [], stats: null, lineups: null, h2h: [], form: [] });
+
+// A missing minute is null, never 0: Number(null) is 0, and 0 is a minute
+// the feed never gave us.
+const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+/** football-data card code -> the app's event type. */
+const CARD = { YELLOW: 'yellow', RED: 'red', YELLOW_RED: 'red' };
+
+/**
+ * The raw single-match resource -> the app's MatchDetail plus a section map
+ * saying which parts the provider can actually fill.
+ *
+ * Pure: no network, so scripts/test-matchdetail.mjs can hold it to the
+ * documented payload.
+ */
+export function mapFdMatch(raw, { leagueId = '' } = {}) {
+  const league = leagueId || FD_LEAGUE_BY_CODE[raw?.competition?.code] || '';
+  const homeVendor = num(raw?.homeTeam?.id);
+  const awayVendor = num(raw?.awayTeam?.id);
+  const sideOf = (teamId) => (num(teamId) === homeVendor ? 'home' : num(teamId) === awayVendor ? 'away' : null);
+  const name = (p) => L(p?.name ?? '', p?.name ?? '');
+  const events = [];
+
+  for (const [i, g] of (raw?.goals ?? []).entries()) {
+    const side = sideOf(g?.team?.id);
+    if (!side) continue;
+    const kind = String(g?.type ?? 'REGULAR').toUpperCase();
+    const type = kind === 'PENALTY' ? 'penalty' : kind === 'OWN' || kind === 'OWN_GOAL' ? 'own-goal' : 'goal';
+    events.push({
+      id: `fd-g-${raw?.id ?? ''}-${i}`,
+      minute: num(g?.minute),
+      type,
+      side,
+      player: name(g?.scorer),
+      assist: g?.assist?.name ? name(g.assist) : undefined,
+    });
+  }
+
+  for (const [i, b] of (raw?.bookings ?? []).entries()) {
+    const side = sideOf(b?.team?.id);
+    const type = CARD[String(b?.card ?? '').toUpperCase()];
+    if (!side || !type) continue;
+    const second = String(b?.card ?? '').toUpperCase() === 'YELLOW_RED';
+    events.push({
+      id: `fd-b-${raw?.id ?? ''}-${i}`,
+      minute: num(b?.minute),
+      type,
+      side,
+      player: name(b?.player),
+      detail: second ? L('إنذارين', 'Second yellow') : undefined,
+    });
+  }
+
+  for (const [i, s] of (raw?.substitutions ?? []).entries()) {
+    const side = sideOf(s?.team?.id);
+    if (!side) continue;
+    events.push({
+      id: `fd-s-${raw?.id ?? ''}-${i}`,
+      minute: num(s?.minute),
+      type: 'sub',
+      side,
+      player: name(s?.playerIn),
+      detail: s?.playerOut?.name ? L(`خرج: ${s.playerOut.name}`, `Off: ${s.playerOut.name}`) : undefined,
+    });
+  }
+
+  // Order by minute. An event the feed left without a minute goes last rather
+  // than being given a made-up one.
+  const order = { goal: 0, penalty: 0, 'own-goal': 0, red: 1, yellow: 2, sub: 3 };
+  events.sort((a, b) => (a.minute ?? 999) - (b.minute ?? 999) || (order[a.type] ?? 9) - (order[b.type] ?? 9));
+
+  // The break markers the screen draws as centred lines. Both are facts the
+  // payload carries (the half-time score, the FINISHED status), not guesses.
+  const out = [];
+  const ht = raw?.score?.halfTime;
+  const finished = String(raw?.status ?? '').toUpperCase() === 'FINISHED';
+  if (ht && Number.isFinite(Number(ht.home))) {
+    const before = events.filter((e) => (e.minute ?? 999) <= 45);
+    out.push(...before);
+    out.push({ id: `fd-ht-${raw?.id ?? ''}`, minute: 45, type: 'ht', side: 'home', player: L(`نهاية الشوط الأول ${ht.home}-${ht.away}`, `Half time ${ht.home}-${ht.away}`) });
+    out.push(...events.filter((e) => (e.minute ?? 999) > 45));
+  } else {
+    out.push(...events);
+  }
+  if (finished) {
+    const ft = raw?.score?.fullTime;
+    out.push({
+      id: `fd-ft-${raw?.id ?? ''}`, minute: 90, type: 'ft', side: 'home',
+      player: L(
+        Number.isFinite(Number(ft?.home)) ? `نهاية الماتش ${ft.home}-${ft.away}` : 'نهاية الماتش',
+        Number.isFinite(Number(ft?.home)) ? `Full time ${ft.home}-${ft.away}` : 'Full time',
+      ),
+    });
+  }
+
+  return {
+    detail: { ...emptyDetail(), events: out },
+    sections: {
+      // The provider does carry events for this competition; the list may be
+      // empty because the match has not started, which is a different thing
+      // from "the source has none".
+      events: { available: true },
+      stats: { available: false, reason: 'provider-no-stats' },
+      lineups: { available: false, reason: 'provider-no-lineups' },
+      h2h: { available: false, reason: 'no-season-fixtures' },
+    },
+    meta: {
+      leagueId: league,
+      status: fdStatus(raw?.status),
+      minute: num(raw?.minute),
+      kickoff: raw?.utcDate ?? null,
+      venue: raw?.venue ?? '',
+      attendance: num(raw?.attendance),
+      referee: raw?.referees?.[0]?.name ?? '',
+      matchday: num(raw?.matchday),
+    },
+    seasonStart: seasonStartYear(raw?.season?.startDate),
+  };
+}
+
+/** "2026-08-15" -> 2026: the year a season is requested by. */
+export function seasonStartYear(iso) {
+  const y = Number(String(iso ?? '').slice(0, 4));
+  return Number.isFinite(y) && y > 1900 ? y : null;
+}
+
+const appTeamId = (leagueId, vendorId) => `${leagueId}-${vendorId}`;
+const fullTime = (m) => (m?.score?.fullTime ?? {});
+
+/**
+ * Past meetings between two clubs, from the competition's season fixture list
+ * the server already has to fetch for recent form. Only finished matches count,
+ * and the match being looked at is excluded.
+ */
+export function deriveH2H(matches, { leagueId, homeId, awayId, excludeId = null, limit = 6 } = {}) {
+  const pair = new Set([num(homeId), num(awayId)]);
+  return (matches ?? [])
+    .filter((m) => String(m?.status ?? '').toUpperCase() === 'FINISHED')
+    .filter((m) => String(m?.id) !== String(excludeId))
+    .filter((m) => pair.has(num(m?.homeTeam?.id)) && pair.has(num(m?.awayTeam?.id)))
+    .sort((a, b) => String(b?.utcDate ?? '').localeCompare(String(a?.utcDate ?? '')))
+    .slice(0, limit)
+    .map((m) => ({
+      date: m.utcDate,
+      homeId: appTeamId(leagueId, m.homeTeam.id),
+      awayId: appTeamId(leagueId, m.awayTeam.id),
+      homeScore: num(fullTime(m).home) ?? 0,
+      awayScore: num(fullTime(m).away) ?? 0,
+      competition: L('الدوري', 'League'),
+    }));
+}
+
+/** The last `limit` finished matches for one club, newest first, with the result. */
+export function deriveForm(matches, { teamId, limit = 5 } = {}) {
+  const want = num(teamId);
+  return (matches ?? [])
+    .filter((m) => String(m?.status ?? '').toUpperCase() === 'FINISHED')
+    .filter((m) => num(m?.homeTeam?.id) === want || num(m?.awayTeam?.id) === want)
+    .sort((a, b) => String(b?.utcDate ?? '').localeCompare(String(a?.utcDate ?? '')))
+    .slice(0, limit)
+    .map((m) => {
+      const home = num(m?.homeTeam?.id) === want;
+      const mine = num(home ? fullTime(m).home : fullTime(m).away) ?? 0;
+      const theirs = num(home ? fullTime(m).away : fullTime(m).home) ?? 0;
+      const opponent = home ? m.awayTeam : m.homeTeam;
+      return {
+        date: m.utcDate,
+        result: mine > theirs ? 'W' : mine < theirs ? 'L' : 'D',
+        score: `${mine}-${theirs}`,
+        opponent: L(opponent?.name ?? '', opponent?.name ?? ''),
+        home,
+      };
+    });
+}
+
+/**
+ * The season fixture list, cached half an hour per competition.
+ *
+ * One request fills head-to-head and recent form for every match in that
+ * competition for the next half hour, which is what keeps a match screen from
+ * eating the shared football-data budget.
+ */
+export function createSeasonCache({ ttlMs = 30 * 60_000, now = () => Date.now() } = {}) {
+  const store = new Map();
+  return {
+    async get(code, season, loader, { force = false } = {}) {
+      const key = `${code}:${season}`;
+      const hit = store.get(key);
+      if (hit && !force && now() - hit.at < ttlMs) return hit.matches;
+      const matches = await loader();
+      store.set(key, { at: now(), matches });
+      return matches;
+    },
+    clear() { store.clear(); },
+  };
+}
+
+const headers = (key) => ({ 'X-Auth-Token': key });
+
+async function fdGet(path, { key, fetchImpl, gate }) {
+  if (gate) await gate();
+  const res = await fetchImpl(`${FD_BASE}${path}`, { headers: headers(key) });
+  if (!res.ok) throw new Error(`football-data ${res.status}`);
+  return res.json();
+}
+
+/**
+ * One match's detail, from whichever provider can answer.
+ *
+ * `fetchImpl` and `gate` are injected so the mapping can be tested without a
+ * key, and so production keeps sharing the one rate budget.
+ */
+export async function buildMatchDetail({
+  id, leagueId = '', key = '', fetchImpl = fetch, gate = fdGate, seasonCache = createSeasonCache(),
+} = {}) {
+  const parsed = parseMatchId(id);
+  const base = {
+    id,
+    provider: parsed.provider,
+    leagueId,
+    detail: emptyDetail(),
+    sections: { ...SECTIONS_EMPTY },
+    meta: {},
+    notes: [],
+    cached: false,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (parsed.provider !== 'football-data.org') {
+    // Egypt (PitchAPI) and Saudi (GOAL API): fixtures, scores and tables, and
+    // nothing in-match. Say it once, in one place, so the app can print it.
+    return {
+      ...base,
+      notes: ['this provider carries no match events, statistics or lineups'],
+    };
+  }
+  if (!key) throw new Error('server has no FOOTBALL_DATA_KEY configured');
+
+  const raw = await fdGet(`/matches/${parsed.vendorId}`, { key, fetchImpl, gate });
+  const mapped = mapFdMatch(raw, { leagueId });
+  const league = mapped.meta.leagueId || leagueId;
+  const homeId = raw?.homeTeam?.id;
+  const awayId = raw?.awayTeam?.id;
+  const code = raw?.competition?.code ?? CODES[league];
+  const season = mapped.seasonStart;
+
+  let h2h = [];
+  let form = [];
+  let h2hAvailable = false;
+  if (code && season && homeId && awayId) {
+    try {
+      const seasonMatches = await seasonCache.get(code, season, () => fdGet(`/competitions/${code}/matches?season=${season}`, { key, fetchImpl, gate }));
+      h2h = deriveH2H(seasonMatches?.matches ?? [], { leagueId: league, homeId, awayId, excludeId: raw?.id });
+      form = [
+        { side: 'home', items: deriveForm(seasonMatches?.matches ?? [], { teamId: homeId }) },
+        { side: 'away', items: deriveForm(seasonMatches?.matches ?? [], { teamId: awayId }) },
+      ].filter((f) => f.items.length);
+      h2hAvailable = true;
+    } catch (e) {
+      base.notes.push(`season fixtures unavailable: ${String(e?.message ?? e)}`);
+    }
+  }
+
+  return {
+    ...base,
+    provider: 'football-data.org',
+    leagueId: league,
+    detail: { ...mapped.detail, h2h, form },
+    sections: { ...mapped.sections, h2h: { available: h2hAvailable, reason: h2hAvailable ? undefined : 'no-season-fixtures' } },
+    meta: mapped.meta,
+    season: season ? `${season}/${String((season + 1) % 100).padStart(2, '0')}` : null,
+  };
+}

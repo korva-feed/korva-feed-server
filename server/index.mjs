@@ -27,6 +27,12 @@
  *                                standings endpoint, so its table is computed from
  *                                the finished fixtures. 10 min cache per
  *                                competition, last good table on failure.
+ *   GET /api/match?id=&league= -> one match in full: the events timeline,
+ *                                head-to-head and recent form. football-data.org
+ *                                publishes goals, cards and substitutions on the
+ *                                single-match resource; PitchAPI and GOAL API
+ *                                publish none, and say so. No provider on these
+ *                                tiers publishes match statistics or lineups.
  *   GET /api/day?date=&tz=    -> one calendar day across every competition the
  *                                server can serve, grouped by competition in
  *                                display order, assembled once per cache window
@@ -51,6 +57,7 @@ import {
   createStandingsCache, canonicalClub, clubIndex,
 } from './standings.mjs';
 import { fdGate } from './fd-gate.mjs';
+import { buildMatchDetail, createSeasonCache } from './matchdetail.mjs';
 
 const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
 const PITCH_KEY = process.env.PITCHAPI_KEY ?? '';
@@ -69,6 +76,10 @@ async function get(path) {
 }
 
 const footballCache = createFootballCache({ ttlMs: CACHE_MS });
+// Match details: one entry per match, and the season fixture list behind
+// head-to-head and recent form is cached half an hour per competition.
+const matchDetailCache = new Map();
+const seasonCache = createSeasonCache();
 const pitchStore = createCache({ fetchLeague: (k) => fetchPitchLeague(k, PITCH_KEY) });
 const leagueCache = new Map();
 const catalogueCache = createCatalogueCache({
@@ -629,6 +640,27 @@ const server = http.createServer(async (req, res) => {
       stale,
       updatedAt: new Date().toISOString(),
     });
+  }
+
+  if (url.pathname === '/api/match') {
+    const id = (url.searchParams.get('id') ?? '').trim();
+    if (!id) return send(400, { error: 'missing id' });
+    const leagueId = (url.searchParams.get('league') ?? '').trim();
+    const force = url.searchParams.get('force') === '1';
+    const hit = matchDetailCache.get(id);
+    // A finished match never changes again; a live one changes every minute.
+    const ttl = hit?.body?.meta?.status === 'finished' ? 6 * 60 * 60_000 : 60_000;
+    if (hit && !force && Date.now() - hit.at < ttl) return send(200, { ...hit.body, cached: true });
+    try {
+      const body = await buildMatchDetail({ id, leagueId, key: KEY, gate: fdGate, seasonCache });
+      matchDetailCache.set(id, { at: Date.now(), body });
+      return send(200, body);
+    } catch (e) {
+      // A failure after a good read is worth saying out loud, with the last
+      // good body attached, rather than an empty match screen.
+      if (hit) return send(200, { ...hit.body, stale: true });
+      return send(502, { error: String(e && e.message ? e.message : e) });
+    }
   }
 
   if (url.pathname !== '/api/dataset') return send(404, { error: 'not found' });
