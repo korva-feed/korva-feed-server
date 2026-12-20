@@ -20,6 +20,13 @@
  *                                last good copy on failure)
  *   GET /api/leagues          -> competition catalogue from both providers
  *                                (24h cache, last good list on failure)
+ *   GET /api/standings        -> one competition's table and top scorers, from
+ *                                whichever provider owns it (?id=&provider=&vendorId=
+ *                                &part=table|scorers|all). Official tables from
+ *                                football-data.org and GOAL API; PitchAPI has no
+ *                                standings endpoint, so its table is computed from
+ *                                the finished fixtures. 10 min cache per
+ *                                competition, last good table on failure.
  *   GET /api/day?date=&tz=    -> one calendar day across every competition the
  *                                server can serve, grouped by competition in
  *                                display order, assembled once per cache window
@@ -36,6 +43,12 @@ import { normName } from './norm.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague } from './pitchapi.mjs';
 import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById } from './goalapi.mjs';
+import { LEAGUES as GOAL_LEAGUES } from './goalapi.mjs';
+import { LEAGUES as PITCH_LEAGUES } from './pitchapi.mjs';
+import {
+  mapFdStandings, mapFdScorers, mapGoalTable, mapGoalScorers, fetchGoalTopScorers,
+  createStandingsCache, createGate,
+} from './standings.mjs';
 
 const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
 const PITCH_KEY = process.env.PITCHAPI_KEY ?? '';
@@ -218,6 +231,129 @@ async function leagueBody(provider, vendorId, def) {
  * ------------------------------------------------------------------ */
 
 const dayCache = createDayCache({ ttlMs: 60_000 });
+
+/* ------------------------------------------------------------------ *
+ * Standings and scorers.
+ *
+ * One endpoint for the app: a competition is asked for by the id it is drawn
+ * with, and the server decides which provider can answer. Official tables come
+ * from football-data.org and GOAL API; PitchAPI publishes no standings at all,
+ * so its table is computed from the finished fixtures it already serves. When
+ * nothing can answer, the answer is an empty table plus a sentence the app can
+ * print in Arabic - never a table of zeros that reads as real.
+ * ------------------------------------------------------------------ */
+
+const standingsCache = createStandingsCache({ ttlMs: 10 * 60_000 });
+const fdGate = createGate({ limit: 8, windowMs: 60_000 });
+
+const NO_TABLE = L('مفيش جدول ترتيب متاح للبطولة دي', 'No table is available for this competition');
+const NO_SCORERS = L('قايمة الهدافين مش متاحة للبطولة دي', 'No scorers list is available for this competition');
+const COMPUTED_TABLE = L('الجدول محسوب من نتايج الماتشات', 'Table computed from the results in the feed');
+
+/** The ids the app already draws a competition with, resolved to its provider. */
+const FEED_TARGETS = {
+  'pa-egy': { provider: 'pitchapi', vendorId: 'l_46aZMC', key: 'egy', name: L('الدوري المصري', 'Egyptian Premier League'), country: L('مصر', 'Egypt') },
+  'go-ksa': { provider: 'goalapi', vendorId: 'cmr77dvw600b9rx06euixf818', key: 'ksa', name: L('دوري روشن السعودي', 'Saudi Pro League'), country: L('السعودية', 'Saudi Arabia') },
+  'go-egy': { provider: 'goalapi', vendorId: 'cmr77dwd000irrx06go0ax033', key: 'egy', name: L('الدوري المصري', 'Egyptian Premier League'), country: L('مصر', 'Egypt') },
+};
+
+/** Official tables first, then computed ones. */
+const PROVIDER_RANK = { 'football-data': 0, goalapi: 1, pitchapi: 2 };
+
+const goalKeyFor = (vendorId) => GOAL_LEAGUES.find((l) => l.id === vendorId)?.key ?? vendorId;
+const pitchKeyFor = (vendorId) => PITCH_LEAGUES.find((l) => l.id === vendorId)?.key ?? vendorId;
+
+/** The league id the app keys a competition by; its clubs carry the same prefix. */
+const leagueIdOf = (cand) => (cand.provider === 'goalapi' ? `go-${cand.key}` : cand.provider === 'pitchapi' ? `pa-${cand.key}` : cand.key);
+
+const defOf = (cand) => ({
+  key: cand.key, id: cand.vendorId, season: '2026/2027',
+  name: cand.name ?? L('', ''), country: cand.country ?? L('', ''),
+  short: String(cand.name?.en ?? cand.key).replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
+  color: '#121722', colorAlt: '#B7FF3C', logoUrl: cand.logoUrl ?? undefined,
+});
+
+/**
+ * Every (provider, vendor id) that could serve this competition, official
+ * sources first. A competition can be listed by both providers: Egypt's
+ * fixtures come from PitchAPI, but GOAL owns the official table for it, so the
+ * catalogue is searched for the same competition under the other provider too.
+ */
+async function standingsCandidates(id, provider, vendorId) {
+  const out = [];
+  const push = (c) => {
+    if (!c || !c.provider || !c.vendorId) return;
+    if (out.some((x) => x.provider === c.provider && x.vendorId === c.vendorId)) return;
+    out.push(c);
+  };
+
+  if (provider && vendorId) {
+    push({
+      provider, vendorId,
+      key: provider === 'goalapi' ? goalKeyFor(vendorId) : provider === 'pitchapi' ? pitchKeyFor(vendorId) : id,
+      code: provider === 'football-data' ? CODES[id] : undefined,
+    });
+  }
+  if (CODES[id]) push({ provider: 'football-data', vendorId: id, key: id, code: CODES[id], name: NAMES[id], country: COUNTRIES[id] });
+  const feed = FEED_TARGETS[id];
+  if (feed) push({ ...feed });
+  if (id.startsWith('pa-')) { const v = id.slice(3); push({ provider: 'pitchapi', vendorId: v, key: pitchKeyFor(v) }); }
+  if (id.startsWith('go-')) { const v = id.slice(3); push({ provider: 'goalapi', vendorId: v, key: goalKeyFor(v) }); }
+
+  try {
+    const cat = await catalogueCache.get();
+    const row = cat.find((c) => c.id === id || c.feedId === id || c.vendorId === id);
+    if (row) {
+      const keyOf = (r) => (r.provider === 'goalapi' ? goalKeyFor(r.vendorId) : pitchKeyFor(r.vendorId));
+      push({ provider: row.provider, vendorId: row.vendorId, key: keyOf(row), name: row.name, country: row.country, logoUrl: row.logo });
+      if (row.name?.ar) {
+        for (const other of cat) {
+          if (other.provider === row.provider || other.name?.ar !== row.name.ar) continue;
+          if (row.country?.en && other.country?.en && other.country.en !== row.country.en) continue;
+          push({ provider: other.provider, vendorId: other.vendorId, key: keyOf(other), name: other.name, country: other.country, logoUrl: other.logo });
+        }
+      }
+    }
+  } catch { /* the fixed ids above still answer when the catalogue is down */ }
+
+  return out.sort((a, b) => (PROVIDER_RANK[a.provider] ?? 9) - (PROVIDER_RANK[b.provider] ?? 9));
+}
+
+/** One competition's table, cached, from the provider that owns it. */
+async function standingsTable(cand, season, force) {
+  return standingsCache.get(`table:${cand.provider}:${cand.vendorId}:${season}`, async () => {
+    if (cand.provider === 'football-data') {
+      const code = cand.code ?? CODES[cand.key];
+      await fdGate();
+      const body = await get(`/competitions/${code}/standings?season=${season}`);
+      return { ...mapFdStandings(cand.key, body, cand.country), tableSource: 'official' };
+    }
+    if (cand.provider === 'goalapi') {
+      const rows = await fetchStandingsById(cand.vendorId, GOAL_KEY);
+      return { ...mapGoalTable(cand.key, rows, defOf(cand), cand.country), tableSource: 'official' };
+    }
+    // PitchAPI: no standings endpoint, so the table is the one its adapter
+    // computes from finished fixtures.
+    const body = await leagueBody('pitchapi', cand.vendorId, defOf(cand));
+    const leagueId = body.leagues?.[0]?.id;
+    return { table: body.standings?.[leagueId] ?? [], teams: body.teams ?? {}, tableSource: 'computed' };
+  }, { force });
+}
+
+/** One competition's top scorers. PitchAPI publishes none, so it is skipped. */
+async function standingsScorers(cand, season, teams, force) {
+  return standingsCache.get(`scorers:${cand.provider}:${cand.vendorId}:${season}`, async () => {
+    const own = { ...teams };
+    if (cand.provider === 'football-data') {
+      const code = cand.code ?? CODES[cand.key];
+      await fdGate();
+      const body = await get(`/competitions/${code}/scorers?season=${season}&limit=20`);
+      return { scorers: mapFdScorers(cand.key, body, own, cand.country), teams: own, scorersSource: 'official' };
+    }
+    const raw = await fetchGoalTopScorers(cand.vendorId, GOAL_KEY);
+    return { scorers: mapGoalScorers(cand.key, raw, own, cand.country), teams: own, scorersSource: 'official' };
+  }, { force });
+}
 
 async function footballDataParts() {
   if (!KEY) return [];
@@ -412,6 +548,91 @@ const server = http.createServer(async (req, res) => {
     const merged = mergeDatasets([egypt, saudi], errors);
     if (!merged) return send(502, { error: errors.join('; ') || 'no data' });
     return send(200, merged);
+  }
+
+  if (url.pathname === '/api/standings') {
+    const id = (url.searchParams.get('id') ?? '').trim();
+    if (!id) return send(400, { error: 'missing id' });
+    const provider = url.searchParams.get('provider') ?? '';
+    const vendorId = url.searchParams.get('vendorId') ?? '';
+    const part = url.searchParams.get('part') ?? 'all';
+    const force = url.searchParams.get('force') === '1';
+    const season = Number(url.searchParams.get('season')) || new Date().getFullYear();
+    const candidates = await standingsCandidates(id, provider, vendorId);
+    const errors = [];
+    const teams = {};
+    let table = null;
+    let tableSource = 'none';
+    let served = null;
+    let cached = false;
+    let stale = false;
+
+    for (const cand of candidates) {
+      try {
+        const body = await standingsTable(cand, season, force);
+        Object.assign(teams, body.teams ?? {});
+        if (body.table?.length) {
+          table = body.table;
+          tableSource = body.tableSource ?? 'official';
+          served = cand;
+          cached = Boolean(body.cached);
+          stale = Boolean(body.stale);
+          break;
+        }
+        errors.push(`${cand.provider}: no table`);
+      } catch (e) {
+        errors.push(`${cand.provider}: ${String(e?.message ?? e)}`);
+      }
+    }
+
+    let scorers = null;
+    let scorersSource = 'none';
+    if (part !== 'table') {
+      // Scorers come from the same competition the table came from when one
+      // answered, and only from a provider that publishes them.
+      for (const cand of (served ? [served] : candidates)) {
+        if (cand.provider === 'pitchapi') continue;
+        try {
+          const body = await standingsScorers(cand, season, teams, force);
+          Object.assign(teams, body.teams ?? {});
+          if (body.scorers?.length) {
+            scorers = body.scorers;
+            scorersSource = body.scorersSource ?? 'official';
+            if (!served) served = cand;
+            break;
+          }
+          errors.push(`${cand.provider}: no scorers`);
+        } catch (e) {
+          errors.push(`${cand.provider} scorers: ${String(e?.message ?? e)}`);
+        }
+      }
+    }
+
+    const base = served ?? candidates[0] ?? null;
+    const notes = {};
+    if (!table?.length) notes.table = NO_TABLE;
+    if (tableSource === 'computed') notes.tableComputed = COMPUTED_TABLE;
+    if (part !== 'table' && !scorers?.length) notes.scorers = NO_SCORERS;
+
+    return send(200, {
+      id,
+      leagueId: base ? leagueIdOf(base) : id,
+      provider: base?.provider ?? null,
+      season: `${season}/${String((season + 1) % 100).padStart(2, '0')}`,
+      name: base?.name ?? L('', ''),
+      country: base?.country ?? L('', ''),
+      logoUrl: base?.logoUrl ?? null,
+      table: table ?? [],
+      scorers: scorers ?? [],
+      teams,
+      tableSource,
+      scorersSource,
+      notes,
+      errors,
+      cached,
+      stale,
+      updatedAt: new Date().toISOString(),
+    });
   }
 
   if (url.pathname !== '/api/dataset') return send(404, { error: 'not found' });
