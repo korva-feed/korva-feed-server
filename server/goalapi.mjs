@@ -215,14 +215,21 @@ export function mapLeague(leagueKey, fixtures, defOverride = null) {
 }
 
 /**
- * Standings rows -> StandingRow[], keeping the provider's stage/group so the app
- * can render the Egyptian championship and relegation groups as separate tables.
- * The row shape is read defensively (several spellings accepted) because no
- * standings row was captured, only the row counts.
+ * Standings rows -> StandingRow[], one table per league.
+ *
+ * Two things about the vendor payload that broke this before:
+ *  - The numbers live under overallLeague* keys (overallLeaguePlayed, PTS, W, D,
+ *    L, GF, GA, Position) and arrive as strings, so reading played/points/won
+ *    alone found nothing and every club came out at zero.
+ *  - The response repeats the same clubs across stages (Current, Championship
+ *    Group, Relegation Group, and an unlabelled copy): 55 rows for 20 clubs.
+ *    Keeping every stage put a club in the table two or three times.
+ * So: read the overallLeague* spellings, keep one stage (the live "Current"
+ * table, else the largest one), and dedupe by team id.
  */
 export function mapStandings(leagueKey, rows, teams, defOverride = null) {
   const def = defOverride ?? LEAGUES.find((l) => l.key === leagueKey);
-  const out = [];
+  const mapped = [];
   for (const r of rows ?? []) {
     if (!r) continue;
     const team = r.team && typeof r.team === 'object' ? r.team : null;
@@ -231,19 +238,48 @@ export function mapStandings(leagueKey, rows, teams, defOverride = null) {
     const key = teamKey(def.key, id);
     if (!teams[key]) continue; // a club the fixtures never introduced
     const stage = r.stageName ?? r.stage ?? r.groupName ?? r.group ?? null;
-    out.push({
+    const stageLabel = stage === null || stage === undefined || stage === '' ? null : String(stage);
+    const position = num(r.overallLeaguePosition ?? r.position ?? r.rank ?? r.place);
+    mapped.push({
       teamId: key,
-      played: num(r.played ?? r.matchesPlayed ?? r.gamesPlayed ?? r.playedGames ?? r.mp) ?? 0,
-      won: num(r.win ?? r.won ?? r.wins ?? r.w) ?? 0,
-      drawn: num(r.draw ?? r.drawn ?? r.draws ?? r.d) ?? 0,
-      lost: num(r.loss ?? r.lost ?? r.losses ?? r.l) ?? 0,
-      gf: num(r.goalsFor ?? r.goals_for ?? r.scored ?? r.gf ?? r.forGoals) ?? 0,
-      ga: num(r.goalsAgainst ?? r.goals_against ?? r.conceded ?? r.ga ?? r.againstGoals) ?? 0,
-      points: num(r.points ?? r.pts ?? r.point) ?? 0,
+      played: num(r.overallLeaguePlayed ?? r.played ?? r.matchesPlayed ?? r.gamesPlayed ?? r.playedGames ?? r.mp) ?? 0,
+      won: num(r.overallLeagueW ?? r.win ?? r.won ?? r.wins ?? r.w) ?? 0,
+      drawn: num(r.overallLeagueD ?? r.draw ?? r.drawn ?? r.draws ?? r.d) ?? 0,
+      lost: num(r.overallLeagueL ?? r.loss ?? r.lost ?? r.losses ?? r.l) ?? 0,
+      gf: num(r.overallLeagueGF ?? r.goalsFor ?? r.goals_for ?? r.scored ?? r.gf ?? r.forGoals) ?? 0,
+      ga: num(r.overallLeagueGA ?? r.goalsAgainst ?? r.goals_against ?? r.conceded ?? r.ga ?? r.againstGoals) ?? 0,
+      points: num(r.overallLeaguePTS ?? r.points ?? r.pts ?? r.point) ?? 0,
       form: [],
-      ...(stage ? { stage: { ar: String(stage), en: String(stage) } } : {}),
+      stage: stageLabel,
+      position,
     });
   }
+
+  // One stage only: the "Current" table when the vendor labels one, otherwise
+  // whichever stage carries the most rows.
+  const stageCounts = new Map();
+  for (const row of mapped) stageCounts.set(row.stage, (stageCounts.get(row.stage) ?? 0) + 1);
+  let chosen = Array.from(stageCounts.keys()).find((k) => typeof k === 'string' && k.toLowerCase() === 'current');
+  if (chosen === undefined) {
+    chosen = Array.from(stageCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  }
+
+  const seen = new Set();
+  const out = [];
+  for (const row of mapped) {
+    if (row.stage !== chosen) continue;
+    if (seen.has(row.teamId)) continue; // same club listed twice in one stage
+    seen.add(row.teamId);
+    const { stage, position, ...rest } = row;
+    out.push({ ...rest, ...(stage ? { stage: { ar: stage, en: stage } } : {}), _position: position });
+  }
+
+  // The vendor's own order when every row carries a position, else points.
+  const ordered = out.every((r) => typeof r._position === 'number' && Number.isFinite(r._position));
+  out.sort((x, y) => (ordered
+    ? x._position - y._position
+    : y.points - x.points || (y.gf - y.ga) - (x.gf - x.ga) || y.gf - x.gf));
+  for (const row of out) delete row._position;
   return out;
 }
 
