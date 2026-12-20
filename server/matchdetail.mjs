@@ -26,6 +26,7 @@
  */
 import { CODES, FD_BASE, fdStatus } from './footballdata.mjs';
 import { fdGate } from './fd-gate.mjs';
+import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
 
 const L = (ar, en) => ({ ar, en });
 
@@ -274,6 +275,7 @@ async function fdGet(path, { key, fetchImpl, gate }) {
  */
 export async function buildMatchDetail({
   id, leagueId = '', key = '', fetchImpl = fetch, gate = fdGate, seasonCache = createSeasonCache(),
+  espnCache = createEspnCache(),
 } = {}) {
   const parsed = parseMatchId(id);
   const base = {
@@ -306,6 +308,31 @@ export async function buildMatchDetail({
   const code = raw?.competition?.code ?? CODES[league];
   const season = mapped.seasonStart;
 
+  // The timeline: football-data publishes the score but not the goals on this
+  // plan, so the events come from ESPN when it has the match. Everything else -
+  // score, status, form - stays football-data. A failure here is not an error
+  // the reader sees: it means the screen says the source publishes the score
+  // only, which is true.
+  let espnEvents = [];
+  let espnSource = 'none';
+  if (ESPN_LEAGUES[league]) {
+    try {
+      const espn = await buildEspnTimeline({
+        leagueId: league,
+        kickoff: raw?.utcDate,
+        homeName: raw?.homeTeam?.name,
+        awayName: raw?.awayTeam?.name,
+        fetchImpl,
+        cache: espnCache,
+        finished: mapped.meta.status === 'finished',
+      });
+      espnEvents = espn.events ?? [];
+      espnSource = espn.source ?? 'none';
+    } catch (e) {
+      base.notes.push(`espn timeline unavailable: ${String(e?.message ?? e)}`);
+    }
+  }
+
   let h2h = [];
   let form = [];
   let h2hAvailable = false;
@@ -323,16 +350,32 @@ export async function buildMatchDetail({
     }
   }
 
+  // Interleave ESPN's events with the half-time and full-time markers so the
+  // list reads in order and the break lines stay where they belong.
+  const markers = mapped.detail.events.filter((e) => e.type === 'ht' || e.type === 'ft');
+  // ESPN's events when it has them; otherwise whatever the score provider gave
+  // us, which on this plan is the break markers and nothing else.
+  const timeline = espnEvents.length
+    ? [...espnEvents, ...markers].sort((a, b) => {
+      const d = (a.minute ?? 999) - (b.minute ?? 999);
+      if (d !== 0) return d;
+      const order = { ht: 0, ft: 1 };
+      return (order[a.type] ?? 2) - (order[b.type] ?? 2);
+    })
+    : mapped.detail.events;
+
   return {
     ...base,
     provider: 'football-data.org',
     leagueId: league,
-    detail: { ...mapped.detail, h2h, form },
+    detail: { ...mapped.detail, events: timeline, h2h, form },
+    timelineSource: espnEvents.length ? 'espn' : 'none',
     // Head to head is only available when there is at least one past meeting to
     // show: an empty list that claims to be available is a lie the screen would
     // repeat back to the reader.
     sections: {
       ...mapped.sections,
+      events: espnEvents.length ? { available: true, source: 'espn' } : mapped.sections.events,
       h2h: h2h.length
         ? { available: true }
         : { available: false, reason: h2hAvailable ? 'no-meetings-this-season' : 'no-season-fixtures' },

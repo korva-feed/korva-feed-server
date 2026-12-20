@@ -1,0 +1,178 @@
+/**
+ * ESPN's site API: the only free source we found that publishes a real match
+ * timeline for the big five.
+ *
+ * What it is: the JSON behind ESPN's own soccer pages, no key, no signup. What
+ * it is not: a documented, licensed API. It can change shape or disappear, and
+ * it carries no licence to redistribute, so it is used for the timeline only,
+ * everything else still comes from football-data.org, and every failure falls
+ * back to the honest "the source publishes the score only" sentence rather than
+ * to an error or a half timeline.
+ *
+ * Shapes, captured live (scripts/fixtures/espn-*):
+ *   GET site.api.espn.com/apis/site/v2/sports/soccer/{league}/scoreboard?dates=YYYYMMDD
+ *     -> events[] { id, name, competitions[0].competitors[] { homeAway, team{id,displayName}, score } }
+ *   GET .../sports/soccer/{league}/summary?event={id}
+ *     -> keyEvents[] { type{type:'goal'|'goal---header'|'yellow-card'|'red-card'|'substitution'},
+ *                      clock{displayValue:"4'"}, team{id,displayName},
+ *                      participants[{athlete{id,displayName}}], text, scoringPlay }
+ *
+ * Player names come from participants[].athlete.displayName, never from the
+ * sentence: a regex over English prose breaks on own goals and hyphenated names.
+ * The sentence is only a fallback when a record has no participant.
+ */
+
+export const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
+
+/** Our competition id -> ESPN's league slug. */
+export const ESPN_LEAGUES = {
+  pl: 'eng.1', pd: 'esp.1', sa: 'ita.1', bl1: 'ger.1', fl1: 'fra.1',
+};
+
+const L = (ar, en) => ({ ar, en });
+
+/** "4'" / "45'+2'" / "90'" -> 4 / 45 / 90. */
+export function minuteOf(clock) {
+  const raw = String(clock?.displayValue ?? '').replace(/[^0-9+]/g, '');
+  const first = raw.split('+')[0];
+  const n = Number(first);
+  return Number.isFinite(n) && first !== '' ? n : null;
+}
+
+/** ESPN's event type -> ours. Anything we do not recognise is dropped. */
+export function typeOf(espnType) {
+  const t = String(espnType ?? '').toLowerCase();
+  if (t.startsWith('own-goal')) return 'own-goal';
+  if (t.startsWith('penalty')) return 'penalty';
+  if (t.startsWith('goal')) return 'goal';
+  if (t === 'yellow-card' || t === 'yellowred-card' || t === 'second-yellow') return 'yellow';
+  if (t === 'red-card') return 'red';
+  if (t === 'substitution') return 'sub';
+  return null;
+}
+
+const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/\b(fc|cf|sc|ac|afc|club|de|the)\b/g, ' ').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Does this ESPN competitor look like the club we hold? Token overlap, not equality. */
+function looksLike(espnName, ourName) {
+  const a = new Set(norm(espnName).split(' ').filter((w) => w.length > 2));
+  const b = norm(ourName).split(' ').filter((w) => w.length > 2);
+  return b.some((w) => a.has(w));
+}
+
+/** Pick the ESPN event for our fixture: same day, and the clubs have to look alike. */
+export function pickEvent(scoreboard, { homeName, awayName }) {
+  const events = scoreboard?.events ?? [];
+  let best = null;
+  let bestScore = 0;
+  for (const e of events) {
+    const comps = e?.competitions?.[0]?.competitors ?? [];
+    const home = comps.find((c) => c.homeAway === 'home');
+    const away = comps.find((c) => c.homeAway === 'away');
+    if (!home || !away) continue;
+    let score = 0;
+    if (looksLike(home.team?.displayName, homeName)) score += 2;
+    if (looksLike(away.team?.displayName, awayName)) score += 2;
+    if (score > bestScore) { best = e; bestScore = score; }
+  }
+  // Both clubs have to match: one matching name is a coin toss, not an identity.
+  return bestScore >= 4 ? best : null;
+}
+
+/**
+ * keyEvents -> our MatchEvent[].
+ *
+ * `sideOfTeamId` decides home or away from ESPN's team id, which the scoreboard
+ * gives us. Events without a team, or with a type we do not model, are dropped
+ * rather than guessed at.
+ */
+export function mapKeyEvents(keyEvents, { sideOfTeamId }) {
+  const out = [];
+  for (const e of keyEvents ?? []) {
+    const type = typeOf(e?.type?.type ?? e?.type?.text);
+    if (!type) continue;
+    const side = sideOfTeamId(e?.team?.id);
+    if (!side) continue;
+    const minute = minuteOf(e?.clock);
+    const participants = (e?.participants ?? []).map((p) => p?.athlete?.displayName).filter(Boolean);
+    const player = participants[0];
+    if (!player) continue; // no structured name: do not parse the sentence for one
+    const item = {
+      id: `espn-${e?.id ?? `${minute}-${type}`}`,
+      minute,
+      type,
+      side,
+      player: L(player, player),
+    };
+    if (type === 'sub' && participants[1]) {
+      // ESPN lists the player coming on first, the one going off second.
+      item.detail = L(`خرج: ${participants[1]}`, `Off: ${participants[1]}`);
+    }
+    if ((type === 'goal' || type === 'penalty') && participants[1]) {
+      item.assist = L(participants[1], participants[1]);
+    }
+    out.push(item);
+  }
+  return out.sort((a, b) => (a.minute ?? 999) - (b.minute ?? 999));
+}
+
+/**
+ * Timeline cache. A finished match's events never change, so they are kept for
+ * the life of the process; a live match is re-read at most once a minute. One
+ * fetch per match view, no polling: ESPN publishes no rate limit and we are a
+ * guest on it.
+ */
+export function createEspnCache({ now = () => Date.now(), liveTtlMs = 60_000 } = {}) {
+  const store = new Map();
+  return {
+    async get(key, loader, { finished = false, force = false } = {}) {
+      const hit = store.get(key);
+      if (hit && !force && (hit.permanent || now() - hit.at < liveTtlMs)) return hit.value;
+      const value = await loader();
+      store.set(key, { at: now(), value, permanent: finished });
+      return value;
+    },
+    clear() { store.clear(); },
+  };
+}
+
+const headers = { accept: 'application/json', 'user-agent': 'KORVA/1.0 (match timeline)' };
+
+/** The day's scoreboard for a competition. */
+export async function fetchScoreboard({ code, date, fetchImpl = fetch }) {
+  const ymd = String(date ?? '').replace(/-/g, '').slice(0, 8);
+  const res = await fetchImpl(`${ESPN_BASE}/${code}/scoreboard?dates=${ymd}`, { headers });
+  if (!res.ok) throw new Error(`espn scoreboard ${res.status}`);
+  return res.json();
+}
+
+export async function fetchSummary({ code, eventId, fetchImpl = fetch }) {
+  const res = await fetchImpl(`${ESPN_BASE}/${code}/summary?event=${eventId}`, { headers });
+  if (!res.ok) throw new Error(`espn summary ${res.status}`);
+  return res.json();
+}
+
+/**
+ * The whole path: our fixture -> ESPN event -> our events.
+ *
+ * Returns { events, source, espnEventId } or throws; the caller decides what a
+ * throw means (it always means the honest sentence, never an error card).
+ */
+export async function buildEspnTimeline({
+  leagueId, kickoff, homeName, awayName, fetchImpl = fetch, cache = createEspnCache(), finished = false,
+} = {}) {
+  const code = ESPN_LEAGUES[leagueId];
+  if (!code) return { events: [], source: 'none' };
+  const key = `${code}:${String(kickoff).slice(0, 10)}:${norm(homeName)}:${norm(awayName)}`;
+  return cache.get(key, async () => {
+    const board = await fetchScoreboard({ code, date: kickoff, fetchImpl });
+    const event = pickEvent(board, { homeName, awayName });
+    if (!event) return { events: [], source: 'none' };
+    const comps = event.competitions?.[0]?.competitors ?? [];
+    const ids = new Map(comps.map((c) => [String(c.team?.id), c.homeAway]));
+    const summary = await fetchSummary({ code, eventId: event.id, fetchImpl });
+    const events = mapKeyEvents(summary?.keyEvents ?? [], { sideOfTeamId: (id) => ids.get(String(id)) ?? null });
+    return { events, source: 'espn', espnEventId: event.id };
+  }, { finished });
+}
