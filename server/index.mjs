@@ -184,6 +184,9 @@ const FEED_TARGETS = {
 /** Official tables first, then computed ones. */
 const PROVIDER_RANK = { 'football-data': 0, goalapi: 1, pitchapi: 2 };
 
+/** Arabic competition name -> football-data id, for the big five. */
+const FD_BY_AR = Object.fromEntries(Object.entries(NAMES).map(([id, n]) => [n.ar, id]));
+
 const goalKeyFor = (vendorId) => GOAL_LEAGUES.find((l) => l.id === vendorId)?.key ?? vendorId;
 const pitchKeyFor = (vendorId) => PITCH_LEAGUES.find((l) => l.id === vendorId)?.key ?? vendorId;
 
@@ -207,8 +210,16 @@ async function standingsCandidates(id, provider, vendorId) {
   const out = [];
   const push = (c) => {
     if (!c || !c.provider || !c.vendorId) return;
-    if (out.some((x) => x.provider === c.provider && x.vendorId === c.vendorId)) return;
-    out.push(c);
+    const found = out.find((x) => x.provider === c.provider && x.vendorId === c.vendorId);
+    if (found) {
+      // A later row can know more than the bare id did: the catalogue carries
+      // the display name, country and logo that the id alone does not.
+      for (const k of ['name', 'country', 'logoUrl', 'code', 'key']) {
+        if (found[k] === undefined && c[k] !== undefined) found[k] = c[k];
+      }
+      return;
+    }
+    out.push({ ...c });
   };
 
   if (provider && vendorId) {
@@ -247,6 +258,16 @@ async function standingsCandidates(id, provider, vendorId) {
       }
     }
   } catch { /* the fixed ids above still answer when the catalogue is down */ }
+
+  // The big five are served from football-data.org by the day feed, and only
+  // football-data publishes their scorers. A catalogue row naming the Premier
+  // League (PitchAPI lists it too) must open that table and those scorers, not
+  // a computed table with no scorers at all. Matched on the Arabic name, which
+  // the catalogue gives by country, so Brazil's Serie A is not Italy's.
+  for (const cand of [...out]) {
+    const fd = cand.name?.ar ? FD_BY_AR[cand.name.ar] : null;
+    if (fd) push({ provider: 'football-data', vendorId: fd, key: fd, code: CODES[fd], name: NAMES[fd], country: COUNTRIES[fd] });
+  }
 
   return out.sort((a, b) => (PROVIDER_RANK[a.provider] ?? 9) - (PROVIDER_RANK[b.provider] ?? 9));
 }
