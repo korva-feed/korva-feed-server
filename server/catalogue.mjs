@@ -113,9 +113,115 @@ const SERVED_LEAGUES = [
 export function servedFeedId(entry) {
   const country = norm(entry?.country?.en ?? '');
   const name = norm(entry?.name?.en ?? '');
-  const hit = SERVED_LEAGUES.find((s) => s.names.includes(name) && (!country || country === s.country));
+  // Both sides now carry a country, so the match is exact: a bare "Premier
+  // League" row is England, never Egypt.
+  const hit = SERVED_LEAGUES.find((s) => s.names.includes(name) && country === s.country);
   return hit ? hit.feed : null;
 }
+
+
+/** ISO-3 codes the vendor puts on a competition row -> country names. */
+const ISO_COUNTRIES = {
+  EGY: ['مصر', 'Egypt'], KSA: ['السعودية', 'Saudi Arabia'], SAU: ['السعودية', 'Saudi Arabia'],
+  ENG: ['إنجلترا', 'England'], ESP: ['إسبانيا', 'Spain'], ITA: ['إيطاليا', 'Italy'],
+  GER: ['ألمانيا', 'Germany'], DEU: ['ألمانيا', 'Germany'], FRA: ['فرنسا', 'France'],
+  POR: ['البرتغال', 'Portugal'], NED: ['هولندا', 'Netherlands'], BEL: ['بلجيكا', 'Belgium'],
+  TUR: ['تركيا', 'Turkey'], GRE: ['اليونان', 'Greece'], SCO: ['اسكتلندا', 'Scotland'],
+  SUI: ['سويسرا', 'Switzerland'], AUT: ['النمسا', 'Austria'], DEN: ['الدنمارك', 'Denmark'],
+  SWE: ['السويد', 'Sweden'], NOR: ['النرويج', 'Norway'], FIN: ['فنلندا', 'Finland'],
+  ISL: ['آيسلندا', 'Iceland'], POL: ['بولندا', 'Poland'], CRO: ['كرواتيا', 'Croatia'],
+  ROU: ['رومانيا', 'Romania'], LAT: ['لاتفيا', 'Latvia'], ISR: ['إسرائيل', 'Israel'],
+  USA: ['أمريكا', 'United States'], MEX: ['المكسيك', 'Mexico'], BRA: ['البرازيل', 'Brazil'],
+  ARG: ['الأرجنتين', 'Argentina'], COL: ['كولومبيا', 'Colombia'], CHI: ['تشيلي', 'Chile'],
+  JPN: ['اليابان', 'Japan'], KOR: ['كوريا الجنوبية', 'South Korea'], AUS: ['أستراليا', 'Australia'],
+  IND: ['الهند', 'India'], THA: ['تايلاند', 'Thailand'], QAT: ['قطر', 'Qatar'],
+  RSA: ['جنوب أفريقيا', 'South Africa'], INT: ['العالم', 'World'], EUR: ['أوروبا', 'Europe'],
+};
+
+/**
+ * Competition -> country and Arabic name, for the rows the vendor returns with
+ * no country at all (66 of 71 on the live feed). Only used when the row itself
+ * carries nothing, so an Egyptian "Premier League" keeps Egypt.
+ */
+const LEAGUE_META = {
+  'premier league': { country: 'England', ar: 'الدوري الإنجليزي' },
+  championship: { country: 'England', ar: 'دوري البطولة الإنجليزية' },
+  'league one': { country: 'England', ar: 'الدوري الإنجليزي - الدرجة الأولى' },
+  'league two': { country: 'England', ar: 'الدوري الإنجليزي - الدرجة الثانية' },
+  'women s premier league': { country: 'England', ar: 'الدوري الإنجليزي للسيدات' },
+  laliga: { country: 'Spain', ar: 'الدوري الإسباني' },
+  laliga2: { country: 'Spain', ar: 'دوري الدرجة الثانية الإسباني' },
+  'serie a': { country: 'Italy', ar: 'الدوري الإيطالي' },
+  'serie b': { country: 'Italy', ar: 'دوري الدرجة الثانية الإيطالي' },
+  bundesliga: { country: 'Germany', ar: 'الدوري الألماني' },
+  '2 bundesliga': { country: 'Germany', ar: 'دوري الدرجة الثانية الألماني' },
+  '3 liga': { country: 'Germany', ar: 'الدوري الألماني - الدرجة الثالثة' },
+  'ligue 1': { country: 'France', ar: 'الدوري الفرنسي' },
+  'ligue 2': { country: 'France', ar: 'دوري الدرجة الثانية الفرنسي' },
+  'champions league': { country: 'Europe', ar: 'دوري أبطال أوروبا' },
+  'europa league': { country: 'Europe', ar: 'الدوري الأوروبي' },
+  'conference league': { country: 'Europe', ar: 'دوري المؤتمر الأوروبي' },
+  'saudi pro league': { country: 'Saudi Arabia', ar: 'دوري روشن السعودي' },
+  'saudi first division': { country: 'Saudi Arabia', ar: 'دوري الدرجة الأولى السعودي' },
+  'world cup': { country: 'World', ar: 'كأس العالم' },
+  eredivisie: { country: 'Netherlands', ar: 'الدوري الهولندي' },
+  'eerste divisie': { country: 'Netherlands', ar: 'دوري الدرجة الثانية الهولندي' },
+  'liga portugal': { country: 'Portugal', ar: 'الدوري البرتغالي' },
+  'liga i': { country: 'Romania', ar: 'الدوري الروماني' },
+  'super lig': { country: 'Turkey', ar: 'الدوري التركي' },
+  '1 lig': { country: 'Turkey', ar: 'دوري الدرجة الأولى التركي' },
+  'super league 1': { country: 'Greece', ar: 'الدوري اليوناني' },
+  superligaen: { country: 'Denmark', ar: 'الدوري الدنماركي' },
+  eliteserien: { country: 'Norway', ar: 'الدوري النرويجي' },
+  allsvenskan: { country: 'Sweden', ar: 'الدوري السويدي' },
+  veikkausliiga: { country: 'Finland', ar: 'الدوري الفنلندي' },
+  'besta deild': { country: 'Iceland', ar: 'الدوري الآيسلندي' },
+  ekstraklasa: { country: 'Poland', ar: 'الدوري البولندي' },
+  hnl: { country: 'Croatia', ar: 'الدوري الكرواتي' },
+  virsliga: { country: 'Latvia', ar: 'الدوري اللاتفي' },
+  'challenge league': { country: 'Switzerland', ar: 'دوري الدرجة الثانية السويسري' },
+  'challenger pro league': { country: 'Belgium', ar: 'دوري الدرجة الثانية البلجيكي' },
+  'first division a': { country: 'Belgium', ar: 'الدوري البلجيكي' },
+  'liga mx': { country: 'Mexico', ar: 'الدوري المكسيكي' },
+  mls: { country: 'United States', ar: 'الدوري الأمريكي' },
+  'mls next pro': { country: 'United States', ar: 'الدوري الأمريكي - الرديف' },
+  'usl championship': { country: 'United States', ar: 'دوري USL' },
+  'usl league one': { country: 'United States', ar: 'دوري USL - الدرجة الأولى' },
+  'liga profesional': { country: 'Argentina', ar: 'الدوري الأرجنتيني' },
+  'primera a': { country: 'Colombia', ar: 'الدوري الكولومبي' },
+  'liga de primera': { country: 'Chile', ar: 'الدوري التشيلي' },
+  'paulista a1': { country: 'Brazil', ar: 'دوري باوليستا' },
+  'j league': { country: 'Japan', ar: 'الدوري الياباني' },
+  'j3 league': { country: 'Japan', ar: 'الدوري الياباني - الدرجة الثالثة' },
+  'k league 1': { country: 'South Korea', ar: 'الدوري الكوري' },
+  'k league 2': { country: 'South Korea', ar: 'دوري الدرجة الثانية الكوري' },
+  'a league': { country: 'Australia', ar: 'الدوري الأسترالي' },
+  'indian super league': { country: 'India', ar: 'الدوري الهندي' },
+  'thai league 1': { country: 'Thailand', ar: 'الدوري التايلاندي' },
+  'qatar stars league': { country: 'Qatar', ar: 'دوري نجوم قطر' },
+  'premier soccer league': { country: 'South Africa', ar: 'الدوري الجنوب أفريقي' },
+  "ligat ha al": { country: 'Israel', ar: 'الدوري الإسرائيلي' },
+  cup: { ar: 'كأس' },
+  'league cup': { ar: 'كأس الرابطة' },
+  'super cup': { ar: 'كأس السوبر' },
+  'second division a': { ar: 'دوري الدرجة الثانية أ' },
+};
+
+/** Arabic for a cup name that carries its country: "Cup" in Egypt -> كأس مصر. */
+const countryCupName = (ar, countryAr) => {
+  if (!countryAr) return ar;
+  if (ar === 'كأس') return `كأس ${countryAr}`;
+  if (ar === 'كأس الرابطة') return `كأس رابطة ${countryAr}`;
+  if (ar === 'كأس السوبر') return `كأس سوبر ${countryAr}`;
+  return ar;
+};
+
+/** English country name -> Arabic, derived from the ISO table so the two never drift. */
+const COUNTRY_AR = Object.fromEntries(
+  Object.values(ISO_COUNTRIES).map(([ar, en]) => [norm(en), ar]),
+);
+
+const arabicCountry = (name) => AR_COUNTRIES[norm(name)] ?? COUNTRY_AR[norm(name)] ?? '';
 
 const pick = (o, keys) => keys.map((k) => o?.[k]).find((v) => v !== undefined && v !== null && v !== '');
 
@@ -125,14 +231,36 @@ export function mapLeagueRow(row, provider) {
   const id = pick(row, ['id', 'leagueId', 'league_id', 'key']);
   const en = pick(row, ['name', 'leagueName', 'title', 'league_name']);
   if (!id || !en) return null;
-  const countryEn = pick(row, ['countryName', 'country', 'country_name']) ?? '';
-  const ar = leagueNameAr(en, countryEn);
+  const nname = norm(en);
+  let countryEn = String(pick(row, ['countryName', 'country', 'country_name']) ?? '');
+  let countryAr = countryEn ? arabicCountry(countryEn) : '';
+  // The vendor often sends only an ISO code, and 66 of 71 live rows send nothing
+  // at all: fill from the code, then from what we know about the competition.
+  if (!countryEn) {
+    const code = String(pick(row, ['country_code', 'countryCode', 'countryIso', 'iso']) ?? '').toUpperCase();
+    const iso = ISO_COUNTRIES[code];
+    if (iso) { countryAr = iso[0]; countryEn = iso[1]; }
+  }
+  // Whether the row knew its own country decides which Arabic name wins.
+  const ownCountry = !!countryEn;
+  const meta = LEAGUE_META[nname];
+  if (!countryEn && meta?.country) {
+    countryEn = meta.country;
+    countryAr = arabicCountry(meta.country);
+  }
+  // A competition-specific Arabic name only when the row has no country of its
+  // own, so an Egyptian "Premier League" stays الدوري المصري.
+  let baseAr = ownCountry ? leagueNameAr(en, countryEn) : (meta?.ar ?? leagueNameAr(en, countryEn));
+  // leagueNameAr returns the English name when it has no mapping; a generic
+  // competition name ("Cup") is still better Arabic than the vendor string.
+  if (baseAr === String(en) && meta?.ar) baseAr = meta.ar;
+  const ar = countryCupName(baseAr, countryAr);
   return {
     id: `${provider === 'pitchapi' ? 'pa' : 'go'}-${id}`,
     provider,
     vendorId: String(id),
     name: L(ar, String(en)),
-    country: L(AR_COUNTRIES[norm(countryEn)] ?? String(countryEn), String(countryEn)),
+    country: L(countryAr || countryEn, countryEn),
     logo: pick(row, ['logo', 'logoUrl', 'image', 'image_url']) ?? null,
     /** League id already present in the app's dataset, when the adapter serves it. */
     feedId: FEED_IDS[`${provider}:${id}`] ?? null,
@@ -166,12 +294,20 @@ export function buildCatalogue({ pitch = [], goal = [] } = {}) {
       // The served id wins: a vendor row can point at a feed the app does not
       // serve (GOAL's Egypt row), which opened an empty table.
       entry.feedId = servedFeedId(entry) ?? entry.feedId;
-      // same English name in two countries is two competitions (Premier League in
-      // England and in Egypt), so the country is part of the key
-      const key = `${canonicalName(entry.name.en)}|${norm(entry.country.en)}`;
+      // Two providers describing one competition is exactly what the feed id is
+      // for: dedupe on it first, then on name + country (the same English name in
+      // two countries is two competitions).
+      const key = entry.feedId
+        ? `feed:${entry.feedId}`
+        : `${canonicalName(entry.name.en)}|${norm(entry.country.en)}`;
       const seen = byName.get(key);
       if (!seen) byName.set(key, entry);
-      else if (seen.name.ar === seen.name.en && entry.name.ar !== entry.name.en) byName.set(key, entry);
+      else {
+        // Keep the row that carries a country and a real Arabic name.
+        const better = (a, b) => (b.country.en ? 1 : 0) + (b.name.ar !== b.name.en ? 1 : 0)
+          - ((a.country.en ? 1 : 0) + (a.name.ar !== a.name.en ? 1 : 0));
+        if (better(seen, entry) > 0) byName.set(key, entry);
+      }
     }
   }
   return Array.from(byName.values()).sort(
