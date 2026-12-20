@@ -72,6 +72,33 @@ export function makeTeam({ id, leagueId, name, country, crestUrl, crestKey, glyp
   };
 }
 
+/**
+ * One club, one key.
+ *
+ * The same club arrives spelled differently from each vendor ("Al Ahly" and
+ * "Al Ahly SC", "Arab Contractors" and "Al Mokawloon Al Arab"), and a table
+ * built from one provider has to point at the clubs the app already holds from
+ * another. The Arabic alias table is the canonical name both spellings resolve
+ * to, so it is the key - a club with no alias falls back to its normalised
+ * English name.
+ */
+export function canonicalClub(name) {
+  const n = normName(name);
+  return GOAL_AR_NAMES[n] ?? AR_CLUBS[n] ?? n;
+}
+
+/** Club name -> team id, so a vendor's spelling can find the app's club. */
+export function clubIndex(teams) {
+  const by = new Map();
+  for (const t of Object.values(teams ?? {})) {
+    if (!t) continue;
+    for (const key of [canonicalClub(t.name?.en), t.name?.ar]) {
+      if (key && !by.has(key)) by.set(key, t.id);
+    }
+  }
+  return by;
+}
+
 const fdTeamId = (code, teamId) => `${code}-${teamId}`;
 const goalTeamId = (key, teamId) => `go-${key}-${teamId}`;
 const pitchTeamId = (key, teamId) => `pa-${key}-${teamId}`;
@@ -192,6 +219,7 @@ export function mapGoalTable(key, rows, def, country = L('', '')) {
 export function mapGoalScorers(key, payload, teams, country = L('', '')) {
   const rows = unwrapScorers(payload);
   const scorers = [];
+  const clubs = clubIndex(teams);
   for (const r of rows) {
     if (!r || typeof r !== 'object') continue;
     const player = r.player && typeof r.player === 'object' ? r.player : null;
@@ -202,9 +230,14 @@ export function mapGoalScorers(key, payload, teams, country = L('', '')) {
     if (!name) continue;
     const vendorTeam = r.teamId ?? r.team_id ?? team?.id ?? (typeof r.team === 'string' ? r.team : null);
     const teamName = pick(r, ['teamName', 'team_name']) ?? team?.name ?? '';
-    const teamId = vendorTeam !== null && vendorTeam !== undefined
-      ? goalTeamId(key, vendorTeam)
-      : (teamName ? goalTeamId(key, normName(teamName)) : '');
+    // The vendor's own id when the table already holds that club, otherwise the
+    // club the table knows under this name. A scorers row naming only the club
+    // ("Al Nassr") must still land on the club the table drew.
+    let teamId = vendorTeam !== null && vendorTeam !== undefined ? goalTeamId(key, vendorTeam) : '';
+    if ((!teamId || !teams[teamId]) && teamName) {
+      teamId = clubs.get(canonicalClub(teamName)) ?? teamId;
+    }
+    if (!teamId && teamName) teamId = goalTeamId(key, normName(teamName));
     if (teamId && !teams[teamId] && teamName) {
       teams[teamId] = makeTeam({
         id: teamId, leagueId: `go-${key}`, name: teamName, country,
@@ -218,7 +251,7 @@ export function mapGoalScorers(key, payload, teams, country = L('', '')) {
       teamId,
       goals: num(pick(r, ['goals', 'totalGoals', 'overallLeagueGoals', 'goalsScored', 'goal', 'value'])) ?? 0,
       assists: num(pick(r, ['assists', 'totalAssists', 'overallLeagueAssists', 'assist'])) ?? 0,
-      apps: num(pick(r, ['matchesPlayed', 'played', 'appearances', 'gamesPlayed', 'games', 'overallLeaguePlayed', 'matches'])) ?? 0,
+      apps: num(pick(r, ['matchesPlayed', 'played', 'appearances', 'apps', 'gamesPlayed', 'games', 'overallLeaguePlayed', 'matches', 'totalMatches'])) ?? 0,
     });
   }
   // Highest scorer first; the vendor order is trusted when it already agrees.

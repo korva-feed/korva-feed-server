@@ -61,6 +61,9 @@ export const AR_NAMES = {
   'al ittihad alexandria': 'الاتحاد السكندري', 'ittihad alexandria': 'الاتحاد السكندري',
   'smouha': 'سموحة', 'ismaily': 'الإسماعيلي', 'el ismaily': 'الإسماعيلي',
   'tala ea el gaish': 'طلائع الجيش', 'talaea el gaish': 'طلائع الجيش', 'tala ea': 'طلائع الجيش',
+  // spellings the live GOAL feed uses that the table did not cover yet
+  'el gaish': 'طلائع الجيش', 'national bank egypt': 'البنك الأهلي',
+  'ghazl el mahallah': 'غزل المحلة', 'abu qir semad': 'أبو قير للأسمدة',
   'enppi': 'إنبي', 'national bank': 'البنك الأهلي', 'national bank of egypt': 'البنك الأهلي',
   'pharco': 'فاركو', 'al mokawloon': 'المقاولون العرب', 'arab contractors': 'المقاولون العرب',
   'mokawloon': 'المقاولون العرب', 'baladeyet el mahalla': 'بلدية المحلة', 'el gouna': 'الجونة',

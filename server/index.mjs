@@ -48,7 +48,7 @@ import { LEAGUES as GOAL_LEAGUES } from './goalapi.mjs';
 import { LEAGUES as PITCH_LEAGUES } from './pitchapi.mjs';
 import {
   mapFdStandings, mapFdScorers, mapGoalTable, mapGoalScorers, fetchGoalTopScorers,
-  createStandingsCache, createGate,
+  createStandingsCache, createGate, canonicalClub, clubIndex,
 } from './standings.mjs';
 
 const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
@@ -233,6 +233,35 @@ async function standingsCandidates(id, provider, vendorId) {
   } catch { /* the fixed ids above still answer when the catalogue is down */ }
 
   return out.sort((a, b) => (PROVIDER_RANK[a.provider] ?? 9) - (PROVIDER_RANK[b.provider] ?? 9));
+}
+
+/**
+ * A competition whose official table comes from a provider other than the one
+ * the app draws it from. Egypt is the case: the day feed serves its fixtures
+ * from PitchAPI (pa-egy), while GOAL owns the official table. A table keyed by
+ * GOAL's club ids would open a club screen the app has never heard of, so its
+ * rows are pointed at the app's own clubs by name before they are returned.
+ */
+const SERVE_AS = {
+  'goalapi:egy': { provider: 'pitchapi', vendorId: 'l_46aZMC', key: 'egy' },
+};
+
+async function alignToAppClubs(cand, table, teams) {
+  const target = SERVE_AS[`${cand.provider}:${cand.key}`];
+  if (!target || !table?.length) return { table, teams };
+  try {
+    const body = await leagueBody(target.provider, target.vendorId, defOf({ ...cand, ...target }));
+    const index = clubIndex(body.teams ?? {});
+    const rows = table.map((row) => {
+      const team = teams[row.teamId];
+      const hit = team ? index.get(canonicalClub(team.name?.en)) : null;
+      return hit ? { ...row, teamId: hit } : row;
+    });
+    // The app's own clubs carry the bundled crests and the ids its fixtures use.
+    return { table: rows, teams: { ...teams, ...(body.teams ?? {}) } };
+  } catch {
+    return { table, teams };
+  }
 }
 
 /** One competition's table, cached, from the provider that owns it. */
@@ -496,15 +525,17 @@ const server = http.createServer(async (req, res) => {
     for (const cand of candidates) {
       try {
         const body = await standingsTable(cand, season, force);
-        Object.assign(teams, body.teams ?? {});
         if (body.table?.length) {
-          table = body.table;
+          const aligned = await alignToAppClubs(cand, body.table, body.teams ?? {});
+          table = aligned.table;
+          Object.assign(teams, aligned.teams);
           tableSource = body.tableSource ?? 'official';
           served = cand;
           cached = Boolean(body.cached);
           stale = Boolean(body.stale);
           break;
         }
+        Object.assign(teams, body.teams ?? {});
         errors.push(`${cand.provider}: no table`);
       } catch (e) {
         errors.push(`${cand.provider}: ${String(e?.message ?? e)}`);
