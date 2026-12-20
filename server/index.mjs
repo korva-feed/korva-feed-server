@@ -37,6 +37,7 @@ import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs
 import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, DEFAULT_TZ } from './dayfeed.mjs';
+import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
@@ -57,31 +58,16 @@ const PORT = Number(process.env.PORT ?? 8787);
 const CACHE_MS = 60_000;
 const BASE = 'https://api.football-data.org/v4';
 
-const CODES = { pl: 'PL', pd: 'PD', sa: 'SA', bl1: 'BL1', fl1: 'FL1', cl: 'CL' };
-const NAMES = {
-  pl: { ar: 'الدوري الإنجليزي', en: 'Premier League' },
-  pd: { ar: 'الدوري الإسباني', en: 'La Liga' },
-  sa: { ar: 'الدوري الإيطالي', en: 'Serie A' },
-  bl1: { ar: 'الدوري الألماني', en: 'Bundesliga' },
-  fl1: { ar: 'الدوري الفرنسي', en: 'Ligue 1' },
-  cl: { ar: 'دوري أبطال أوروبا', en: 'Champions League' },
-};
-/** Every competition needs its country: the app header shows one, and a blank
- *  reads as missing data next to the other providers' filled-in labels. */
-const COUNTRIES = {
-  pl: { ar: 'إنجلترا', en: 'England' },
-  pd: { ar: 'إسبانيا', en: 'Spain' },
-  sa: { ar: 'إيطاليا', en: 'Italy' },
-  bl1: { ar: 'ألمانيا', en: 'Germany' },
-  fl1: { ar: 'فرنسا', en: 'France' },
-  cl: { ar: 'أوروبا', en: 'Europe' },
-};
 const L = (ar, en) => ({ ar, en });
-const status = (s) =>
-  s === 'IN_PLAY' ? 'live' : s === 'PAUSED' ? 'ht' : s === 'FINISHED' ? 'finished'
-  : s === 'POSTPONED' || s === 'SUSPENDED' ? 'postponed' : 'upcoming';
 
-let cache = { at: 0, body: null };
+/** Vendor call used by the standings endpoint (the builder paces its own). */
+async function get(path) {
+  const res = await fetch(`${BASE}${path}`, { headers: { 'X-Auth-Token': KEY } });
+  if (!res.ok) throw new Error(`vendor ${res.status}`);
+  return res.json();
+}
+
+const footballCache = createFootballCache({ ttlMs: CACHE_MS });
 const pitchStore = createCache({ fetchLeague: (k) => fetchPitchLeague(k, PITCH_KEY) });
 const leagueCache = new Map();
 const catalogueCache = createCatalogueCache({
@@ -117,76 +103,6 @@ function mergeDatasets(parts, errors) {
   }
   if (!out.leagues.length) return null;
   return { ...out, updatedAt: new Date().toISOString(), source: 'arab', errors: errors.filter(Boolean) };
-}
-
-async function get(path) {
-  const res = await fetch(`${BASE}${path}`, { headers: { 'X-Auth-Token': KEY } });
-  if (!res.ok) throw new Error(`vendor ${res.status}`);
-  return res.json();
-}
-
-async function buildDataset() {
-  const from = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10);
-  const to = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
-  const leagues = [];
-  const teams = {};
-  const matches = [];
-  const details = {};
-  const standings = {};
-  const scorers = {};
-
-  await Promise.all(Object.entries(CODES).map(async ([id, code]) => {
-    leagues.push({
-      id, name: NAMES[id], country: COUNTRIES[id] ?? L('', ''), short: code,
-      color: '#121722', colorAlt: '#B7FF3C', freeFeed: true,
-    });
-    try {
-      const [ms, table] = await Promise.all([
-        get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`),
-        get(`/competitions/${code}/standings?season=${new Date().getFullYear()}`).catch(() => null),
-      ]);
-      for (const m of ms.matches ?? []) {
-        const homeId = `${id}-${m.homeTeam.id}`;
-        const awayId = `${id}-${m.awayTeam.id}`;
-        for (const [tid, t] of [[homeId, m.homeTeam], [awayId, m.awayTeam]]) {
-          teams[tid] = {
-            id: tid, leagueId: id, name: L(AR_CLUBS[normName(t.name)] ?? t.name, t.name), short: t.tla ?? t.name.slice(0, 3),
-            city: L('', ''), colors: ['#2A3140', '#121722'],
-            stadium: L(m.venue ?? '', m.venue ?? ''), founded: 0, coach: L('', ''),
-          };
-        }
-        const st = status(m.status);
-        const match = {
-          id: `fd-${m.id}`, leagueId: id, homeId, awayId, kickoff: m.utcDate, status: st,
-          minute: m.minute ?? undefined,
-          homeScore: st === 'upcoming' ? null : m.score.fullTime.home,
-          awayScore: st === 'upcoming' ? null : m.score.fullTime.away,
-          round: L(`الجولة ${m.matchday ?? ''}`, `Matchday ${m.matchday ?? ''}`),
-          venue: L(m.venue ?? '', m.venue ?? ''),
-        };
-        matches.push(match);
-        details[match.id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
-      }
-      const rows = table?.standings?.[0]?.table;
-      if (rows) {
-        standings[id] = rows.map((r) => ({
-          teamId: `${id}-${r.team.id}`, played: r.playedGames, won: r.won, drawn: r.draw, lost: r.lost,
-          gf: r.goalsFor, ga: r.goalsAgainst, points: r.points,
-          form: (r.form ?? '').split(',').filter(Boolean).slice(-5),
-        }));
-      }
-      scorers[id] = [];
-    } catch {
-      /* one competition failing must not empty the whole feed */
-    }
-  }));
-
-  return {
-    leagues, teams, matches, details, standings, scorers,
-    players: {}, news: [],
-    updatedAt: new Date().toISOString(),
-    source: 'football-data.org',
-  };
 }
 
 /**
@@ -355,12 +271,12 @@ async function standingsScorers(cand, season, teams, force) {
   }, { force });
 }
 
+async function footballData() {
+  return footballCache.get(() => buildDataset({ key: KEY }));
+}
 async function footballDataParts() {
   if (!KEY) return [];
-  if (!cache.body || Date.now() - cache.at > CACHE_MS) {
-    cache = { at: Date.now(), body: await buildDataset() };
-  }
-  return partsFromDataset(cache.body, 'football-data.org', true);
+  return partsFromDataset(await footballData(), 'football-data.org', true);
 }
 
 async function arabParts() {
@@ -639,10 +555,11 @@ const server = http.createServer(async (req, res) => {
   if (!KEY) return send(503, { error: 'server has no FOOTBALL_DATA_KEY configured' });
 
   try {
-    if (!cache.body || Date.now() - cache.at > CACHE_MS) {
-      cache = { at: Date.now(), body: await buildDataset() };
-    }
-    return send(200, cache.body);
+    const body = await footballData();
+    // A build that could not reach some competitions still answers 200 - the
+    // competitions that worked are worth showing - but it says so in `errors`
+    // instead of returning an empty feed with errors: null.
+    return send(200, body);
   } catch (e) {
     return send(502, { error: String(e && e.message ? e.message : e) });
   }
