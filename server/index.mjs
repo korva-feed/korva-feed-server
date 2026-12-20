@@ -656,13 +656,22 @@ const server = http.createServer(async (req, res) => {
       matchDetailCache.set(id, { at: Date.now(), body });
       return send(200, body);
     } catch (e) {
+      const message = String(e && e.message ? e.message : e);
+      // The provider's own rate limit is not a broken server: it is "come back
+      // in a minute", and it answers like one so the app can say so.
+      if (/\b429\b/.test(message)) {
+        return send(429, {
+          error: 'provider rate limit reached, try again shortly',
+          retryable: true,
+          retryAfterSeconds: 60,
+        });
+      }
       // A failure after a good read is worth saying out loud, with the last
       // good body attached, rather than an empty match screen.
       if (hit) return send(200, { ...hit.body, stale: true });
-      return send(502, { error: String(e && e.message ? e.message : e) });
+      return send(502, { error: message });
     }
   }
-
   if (url.pathname !== '/api/dataset') return send(404, { error: 'not found' });
   if (!KEY) return send(503, { error: 'server has no FOOTBALL_DATA_KEY configured' });
 

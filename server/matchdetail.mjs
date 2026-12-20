@@ -125,7 +125,9 @@ export function mapFdMatch(raw, { leagueId = '' } = {}) {
   const out = [];
   const ht = raw?.score?.halfTime;
   const finished = String(raw?.status ?? '').toUpperCase() === 'FINISHED';
-  if (ht && Number.isFinite(Number(ht.home))) {
+  // Number(null) is 0, so a scheduled match whose half-time score is null
+  // would otherwise draw a half-time line reading "null-null".
+  if (ht && num(ht.home) !== null && num(ht.away) !== null) {
     const before = events.filter((e) => (e.minute ?? 999) <= 45);
     out.push(...before);
     out.push({ id: `fd-ht-${raw?.id ?? ''}`, minute: 45, type: 'ht', side: 'home', player: L(`نهاية الشوط الأول ${ht.home}-${ht.away}`, `Half time ${ht.home}-${ht.away}`) });
@@ -144,13 +146,22 @@ export function mapFdMatch(raw, { leagueId = '' } = {}) {
     });
   }
 
+  // What this plan actually publishes, proven by probing finished matches in
+  // four competitions: the score, the half-time score and the status, and no
+  // goals, cards or substitutions at all. So "available" is only true when the
+  // list holds something a reader would call an event, never for two markers
+  // that only restate the score.
+  const real = out.filter((e) => e.type !== 'ht' && e.type !== 'ft');
+  const eventsSection = real.length
+    ? { available: true }
+    : finished
+      ? { available: false, reason: 'provider-no-goals' }
+      : { available: true };
+
   return {
     detail: { ...emptyDetail(), events: out },
     sections: {
-      // The provider does carry events for this competition; the list may be
-      // empty because the match has not started, which is a different thing
-      // from "the source has none".
-      events: { available: true },
+      events: eventsSection,
       stats: { available: false, reason: 'provider-no-stats' },
       lineups: { available: false, reason: 'provider-no-lineups' },
       h2h: { available: false, reason: 'no-season-fixtures' },
@@ -317,7 +328,15 @@ export async function buildMatchDetail({
     provider: 'football-data.org',
     leagueId: league,
     detail: { ...mapped.detail, h2h, form },
-    sections: { ...mapped.sections, h2h: { available: h2hAvailable, reason: h2hAvailable ? undefined : 'no-season-fixtures' } },
+    // Head to head is only available when there is at least one past meeting to
+    // show: an empty list that claims to be available is a lie the screen would
+    // repeat back to the reader.
+    sections: {
+      ...mapped.sections,
+      h2h: h2h.length
+        ? { available: true }
+        : { available: false, reason: h2hAvailable ? 'no-meetings-this-season' : 'no-season-fixtures' },
+    },
     meta: mapped.meta,
     season: season ? `${season}/${String((season + 1) % 100).padStart(2, '0')}` : null,
   };

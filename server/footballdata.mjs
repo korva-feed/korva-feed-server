@@ -97,6 +97,10 @@ export async function buildDataset({
             id: tid, leagueId: id, name: L(AR_CLUBS[normName(t.name)] ?? t.name, t.name),
             short: t.tla ?? t.name.slice(0, 3), city: L('', ''), colors: ['#2A3140', '#121722'],
             stadium: L(m.venue ?? '', m.venue ?? ''), founded: 0, coach: L('', ''),
+            // The provider hands every team its crest URL in the same response;
+            // dropping it is what made a day row render a letter instead of a
+            // badge. The app bundles the ones it knows and uses this for the rest.
+            crestUrl: t.crest ?? undefined,
           };
         }
         const st = fdStatus(m.status);
