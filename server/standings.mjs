@@ -295,10 +295,11 @@ export async function fetchGoalTopScorers(vendorId, apiKey) {
 export function createStandingsCache({ ttlMs = 10 * 60_000, now = () => Date.now() } = {}) {
   const state = new Map();
   const inflight = new Map();
-  async function get(key, loader, { force = false } = {}) {
+  async function get(key, loader, { force = false, ttlMs: entryTtlMs } = {}) {
     const s = state.get(key);
     const t = now();
-    if (s && !force && t - s.at < ttlMs) return { ...s.body, cached: true, stale: false };
+    const ttl = entryTtlMs ?? ttlMs;
+    if (s && !force && t - s.at < ttl) return { ...s.body, cached: true, stale: false };
     if (inflight.has(key)) return inflight.get(key);
     const run = (async () => {
       try {

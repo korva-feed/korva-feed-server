@@ -19,6 +19,7 @@
 import { mapLimit } from './dayfeed.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
+import { fdGate } from './fd-gate.mjs';
 
 export const FD_BASE = 'https://api.football-data.org/v4';
 
@@ -49,7 +50,9 @@ export const fdStatus = (s) =>
   s === 'IN_PLAY' ? 'live' : s === 'PAUSED' ? 'ht' : s === 'FINISHED' ? 'finished'
   : s === 'POSTPONED' || s === 'SUSPENDED' ? 'postponed' : 'upcoming';
 
-async function get(path, key, fetchImpl) {
+async function get(path, key, fetchImpl, gate) {
+  // The same budget the standings endpoint spends from: see server/fd-gate.mjs.
+  if (gate) await gate();
   const res = await fetchImpl(`${FD_BASE}${path}`, { headers: { 'X-Auth-Token': key } });
   if (!res.ok) throw new Error(`football-data ${res.status}`);
   return res.json();
@@ -64,6 +67,7 @@ async function get(path, key, fetchImpl) {
  */
 export async function buildDataset({
   key, now = Date.now(), concurrency = 2, fetchImpl = fetch, daysBack = 3, daysForward = 7,
+  gate = fdGate,
 } = {}) {
   const from = new Date(now - daysBack * 864e5).toISOString().slice(0, 10);
   const to = new Date(now + daysForward * 864e5).toISOString().slice(0, 10);
@@ -84,7 +88,7 @@ export async function buildDataset({
 
   await mapLimit(Object.entries(CODES), concurrency, async ([id, code]) => {
     try {
-      const ms = await get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`, key, fetchImpl);
+      const ms = await get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`, key, fetchImpl, gate);
       for (const m of ms.matches ?? []) {
         const homeId = `${id}-${m.homeTeam.id}`;
         const awayId = `${id}-${m.awayTeam.id}`;

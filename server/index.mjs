@@ -48,8 +48,9 @@ import { LEAGUES as GOAL_LEAGUES } from './goalapi.mjs';
 import { LEAGUES as PITCH_LEAGUES } from './pitchapi.mjs';
 import {
   mapFdStandings, mapFdScorers, mapGoalTable, mapGoalScorers, fetchGoalTopScorers,
-  createStandingsCache, createGate, canonicalClub, clubIndex,
+  createStandingsCache, canonicalClub, clubIndex,
 } from './standings.mjs';
+import { fdGate } from './fd-gate.mjs';
 
 const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
 const PITCH_KEY = process.env.PITCHAPI_KEY ?? '';
@@ -159,8 +160,15 @@ const dayCache = createDayCache({ ttlMs: 60_000 });
  * print in Arabic - never a table of zeros that reads as real.
  * ------------------------------------------------------------------ */
 
-const standingsCache = createStandingsCache({ ttlMs: 10 * 60_000 });
-const fdGate = createGate({ limit: 8, windowMs: 60_000 });
+/**
+ * A table changes at most once a matchday, so a football-data table is kept for
+ * six hours: that removes almost every standings call from the 10-a-minute
+ * budget, which the day feed needs. The other providers are cheap enough to
+ * refresh every ten minutes.
+ */
+const TABLE_TTL_FD = 6 * 60 * 60_000;
+const TABLE_TTL = 10 * 60_000;
+const standingsCache = createStandingsCache({ ttlMs: TABLE_TTL });
 
 const NO_TABLE = L('مفيش جدول ترتيب متاح للبطولة دي', 'No table is available for this competition');
 const NO_SCORERS = L('قايمة الهدافين مش متاحة للبطولة دي', 'No scorers list is available for this competition');
@@ -266,6 +274,7 @@ async function alignToAppClubs(cand, table, teams) {
 
 /** One competition's table, cached, from the provider that owns it. */
 async function standingsTable(cand, season, force) {
+  const ttlMs = cand.provider === 'football-data' ? TABLE_TTL_FD : TABLE_TTL;
   return standingsCache.get(`table:${cand.provider}:${cand.vendorId}:${season}`, async () => {
     if (cand.provider === 'football-data') {
       const code = cand.code ?? CODES[cand.key];
@@ -282,11 +291,12 @@ async function standingsTable(cand, season, force) {
     const body = await leagueBody('pitchapi', cand.vendorId, defOf(cand));
     const leagueId = body.leagues?.[0]?.id;
     return { table: body.standings?.[leagueId] ?? [], teams: body.teams ?? {}, tableSource: 'computed' };
-  }, { force });
+  }, { force, ttlMs });
 }
 
 /** One competition's top scorers. PitchAPI publishes none, so it is skipped. */
 async function standingsScorers(cand, season, teams, force) {
+  const ttlMs = cand.provider === 'football-data' ? TABLE_TTL_FD : TABLE_TTL;
   return standingsCache.get(`scorers:${cand.provider}:${cand.vendorId}:${season}`, async () => {
     const own = { ...teams };
     if (cand.provider === 'football-data') {
@@ -297,7 +307,7 @@ async function standingsScorers(cand, season, teams, force) {
     }
     const raw = await fetchGoalTopScorers(cand.vendorId, GOAL_KEY);
     return { scorers: mapGoalScorers(cand.key, raw, own, cand.country), teams: own, scorersSource: 'official' };
-  }, { force });
+  }, { force, ttlMs });
 }
 
 async function footballData() {
