@@ -276,7 +276,17 @@ async function footballData() {
 }
 async function footballDataParts() {
   if (!KEY) return [];
-  return partsFromDataset(await footballData(), 'football-data.org', true);
+  const body = await footballData();
+  const parts = partsFromDataset(body, 'football-data.org', true);
+  // A competition that failed has no fixtures, so the day would drop it without
+  // a word. Carry the builder's own errors onto the parts, where buildDay
+  // reports them even when there is nothing to show.
+  for (const message of body.errors ?? []) {
+    const id = String(message).split(':')[0].trim();
+    const part = parts.find((p) => p.id === id);
+    if (part) part.error = `football-data: ${String(message).replace(`${id}:`, '').trim()}`;
+  }
+  return parts;
 }
 
 async function arabParts() {
