@@ -8,7 +8,14 @@
  * here: the entry would silently render English forever. `deadAliasKeys` exists
  * so a test can fail loudly instead.
  */
-export const normName = (s) => String(s || '').toLowerCase()
+/** Letters NFD leaves alone but that must still fold, so a Turkish or Nordic club matches its alias. */
+const FOLD = { 'ı': 'i', 'ø': 'o', 'ł': 'l', 'đ': 'd', 'ð': 'd', 'þ': 'th', 'æ': 'ae', 'œ': 'oe', 'ß': 'ss' };
+
+export const normName = (s) => String(s || '')
+  .normalize('NFD')
+  .toLowerCase()
+  .replace(/[\u0300-\u036f]/g, '')
+  .replace(/[ıøłđðþæœß]/g, (c) => FOLD[c])
   .replace(/\b(fc|sc|club|cf|saudi|al-|the)\b/g, ' ')
   .replace(/[^a-z0-9\u0600-\u06FF ]+/g, ' ')
   .replace(/\s+/g, ' ')

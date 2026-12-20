@@ -1,4 +1,5 @@
 import { normName } from './norm.mjs';
+import { AR_CLUBS } from './club-names.mjs';
 
 import { unwrapList } from './unwrap.mjs';
 
@@ -145,7 +146,7 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
       const idx = Object.keys(teams).length;
       teams[id] = {
         id, leagueId,
-        name: L(AR_NAMES[n] ?? t.name, t.name),
+        name: L(AR_NAMES[n] ?? AR_CLUBS[n] ?? t.name, t.name),
         short: (t.name || '').replace(/[^A-Za-z\u0600-\u06FF ]/g, '').split(/\s+/).filter(Boolean)
           .map((w) => w[0]).join('').slice(0, 3).toUpperCase(),
         city: def.country,
@@ -199,6 +200,9 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
   const league = {
     id: leagueId, name: def.name, country: def.country, short: def.short,
     color: def.color, colorAlt: def.colorAlt, freeFeed: true,
+    // The catalogue carries the competition's own logo; without it the app can
+    // only draw a letter badge next to real club crests.
+    ...(def.logoUrl ? { logoUrl: def.logoUrl } : {}),
   };
   return { league, teams, matches, details, standings };
 }

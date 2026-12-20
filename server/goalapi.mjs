@@ -22,6 +22,7 @@
  */
 
 import { normName } from './norm.mjs';
+import { AR_CLUBS } from './club-names.mjs';
 
 export const GOAL_BASE = 'https://api.goal-api.com/v1';
 
@@ -151,7 +152,7 @@ export function mapLeague(leagueKey, fixtures, defOverride = null) {
       const idx = Object.keys(teams).length;
       teams[key] = {
         id: key, leagueId,
-        name: L(AR_NAMES[n] ?? name, name),
+        name: L(AR_NAMES[n] ?? AR_CLUBS[n] ?? name, name),
         short: String(name || '').replace(/[^A-Za-z\u0600-\u06FF ]/g, '').split(/\s+/)
           .filter(Boolean).map((w) => w[0]).join('').slice(0, 3).toUpperCase(),
         city: def.country,
@@ -208,7 +209,7 @@ export function mapLeague(leagueKey, fixtures, defOverride = null) {
     league: {
       id: leagueId, name: def.name, country: def.country, short: def.short,
       color: def.color, colorAlt: def.colorAlt, freeFeed: true,
-      logoUrl: logoUrl ?? undefined,
+      logoUrl: logoUrl ?? def.logoUrl ?? undefined,
     },
     teams, matches, details, computed,
   };

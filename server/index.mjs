@@ -30,6 +30,9 @@ import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs
 import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, DEFAULT_TZ } from './dayfeed.mjs';
+import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
+import { AR_CLUBS } from './club-names.mjs';
+import { normName } from './norm.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague } from './pitchapi.mjs';
 import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById } from './goalapi.mjs';
@@ -121,7 +124,7 @@ async function buildDataset() {
         const awayId = `${id}-${m.awayTeam.id}`;
         for (const [tid, t] of [[homeId, m.homeTeam], [awayId, m.awayTeam]]) {
           teams[tid] = {
-            id: tid, leagueId: id, name: L(t.name, t.name), short: t.tla ?? t.name.slice(0, 3),
+            id: tid, leagueId: id, name: L(AR_CLUBS[normName(t.name)] ?? t.name, t.name), short: t.tla ?? t.name.slice(0, 3),
             city: L('', ''), colors: ['#2A3140', '#121722'],
             stadium: L(m.venue ?? '', m.venue ?? ''), founded: 0, coach: L('', ''),
           };
@@ -231,30 +234,41 @@ async function arabParts() {
 }
 
 /**
- * Competitions beyond the fixed set, named in DAY_LEAGUES as
- * "provider:vendorId" (optionally provider:vendorId:English name). They are
- * fetched through the same 5-minute per-league cache, three at a time, so the
- * day view never opens a connection per competition. Empty by default: the day
- * is Egypt + Saudi (plus football-data.org when its key is set) until a list is
- * configured.
+ * The competitions beyond the fixed set come from server/day-leagues.mjs: a
+ * curated, ordered list with its inclusion rules written down, capped at
+ * DAY_LEAGUE_CAP competitions a day. DAY_LEAGUES in the environment overrides
+ * it as "provider:vendorId[:English name][:Arabic name]" entries.
+ *
+ * Each is fetched through the same 5-minute per-league cache, three at a time,
+ * so a wide day never opens a connection per competition. One that fails is
+ * left out of the day entirely - a competition that cannot be reached must not
+ * appear, and a header with nothing under it is worse than a missing league.
  */
-const DAY_LEAGUES = (process.env.DAY_LEAGUES ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+const DAY_ENV = (process.env.DAY_LEAGUES ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+
+const DAY_LIST = DAY_ENV.length
+  ? dayLeagues(DAY_ENV.map((raw) => {
+    const [provider, vendorId, en, ar] = raw.split(':');
+    const row = DAY_LEAGUES_DEFAULT.find((l) => l.vendorId === vendorId);
+    return row ?? {
+      provider, vendorId, name: { ar: ar || en || vendorId, en: en || vendorId }, country: { ar: '', en: '' },
+    };
+  }))
+  : dayLeagues(DAY_LEAGUES_DEFAULT);
 
 async function extraParts() {
-  const wanted = DAY_LEAGUES.map((raw) => {
-    const [provider, vendorId, ...name] = raw.split(':');
-    return { provider, vendorId, en: name.join(':') || vendorId };
-  }).filter((x) => x.vendorId && (x.provider === 'pitchapi' || x.provider === 'goalapi'));
-  return mapLimit(wanted, 3, async (x) => {
+  return mapLimit(DAY_LIST, 3, async (x) => {
     const def = {
       key: x.vendorId, id: x.vendorId, season: '2026/2027',
-      name: L(x.en, x.en), country: L('', ''), short: x.en.slice(0, 3).toUpperCase(),
+      name: x.name, country: x.country, logoUrl: x.logoUrl,
+      short: String(x.name?.en ?? x.vendorId).replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
       color: '#121722', colorAlt: '#B7FF3C',
     };
     try {
       const body = await leagueBody(x.provider, x.vendorId, def);
-      return partsFromDataset(body, 'catalogue')[0];
+      return partsFromDataset(body, x.provider)[0];
     } catch (e) {
+      // Not reachable right now: reported, and absent from the day.
       return { id: x.vendorId, name: def.name, country: def.country, provider: x.provider, matches: [], teams: {}, error: String(e.message ?? e) };
     }
   });
@@ -338,7 +352,11 @@ const server = http.createServer(async (req, res) => {
           extraParts(),
         ]);
         const parts = [...arab, ...football, ...extra];
-        return { ...buildDay({ date, tz, parts }), nextMatchday: nextMatchday({ date, tz, parts }) };
+        return {
+          ...buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) }),
+          nextMatchday: nextMatchday({ date, tz, parts }),
+          cap: DAY_LEAGUE_CAP,
+        };
       }, { force: url.searchParams.get('force') === '1' });
       return send(200, body);
     } catch (e) {

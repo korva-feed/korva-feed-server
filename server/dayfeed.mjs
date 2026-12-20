@@ -58,9 +58,18 @@ const canonicalId = (id, name) => DAY_ALIASES[id]
   ?? DAY_ALIASES[String(name?.en ?? '').toLowerCase()]
   ?? id;
 
+/** Providers prefix the vendor id (`pa-l_4DWyTT`, `go-cmr77...`). */
+const bareId = (id) => String(id ?? '').replace(/^(pa|go)-/, '');
+
 const rankOf = (id, name, priority) => {
-  const i = priority.indexOf(canonicalId(id, name));
-  return i === -1 ? priority.length : i;
+  // Try the id as served, then the bare vendor id, then the short key. A
+  // configured extra is named by its vendor id, so the bare form is what
+  // matches it.
+  for (const candidate of [id, bareId(id), canonicalId(id, name), canonicalId(bareId(id), name)]) {
+    const i = priority.indexOf(candidate);
+    if (i !== -1) return i;
+  }
+  return priority.length;
 };
 
 const countryRankOf = (country, order) => {
