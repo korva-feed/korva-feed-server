@@ -26,6 +26,7 @@
  */
 import { CODES, FD_BASE, fdStatus } from './footballdata.mjs';
 import { fdGate } from './fd-gate.mjs';
+import { vendorSignal } from './timeout.mjs';
 import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
 
 const L = (ar, en) => ({ ar, en });
@@ -262,7 +263,7 @@ const headers = (key) => ({ 'X-Auth-Token': key });
 
 async function fdGet(path, { key, fetchImpl, gate }) {
   if (gate) await gate();
-  const res = await fetchImpl(`${FD_BASE}${path}`, { headers: headers(key) });
+  const res = await fetchImpl(`${FD_BASE}${path}`, { headers: headers(key), signal: vendorSignal() });
   if (!res.ok) throw new Error(`football-data ${res.status}`);
   return res.json();
 }

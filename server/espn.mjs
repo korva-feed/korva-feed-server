@@ -22,6 +22,7 @@
  * The sentence is only a fallback when a record has no participant.
  */
 
+import { vendorSignal } from './timeout.mjs';
 export const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 
 /** Our competition id -> ESPN's league slug. */
@@ -142,13 +143,13 @@ const headers = { accept: 'application/json', 'user-agent': 'KORVA/1.0 (match ti
 /** The day's scoreboard for a competition. */
 export async function fetchScoreboard({ code, date, fetchImpl = fetch }) {
   const ymd = String(date ?? '').replace(/-/g, '').slice(0, 8);
-  const res = await fetchImpl(`${ESPN_BASE}/${code}/scoreboard?dates=${ymd}`, { headers });
+  const res = await fetchImpl(`${ESPN_BASE}/${code}/scoreboard?dates=${ymd}`, { headers, signal: vendorSignal() });
   if (!res.ok) throw new Error(`espn scoreboard ${res.status}`);
   return res.json();
 }
 
 export async function fetchSummary({ code, eventId, fetchImpl = fetch }) {
-  const res = await fetchImpl(`${ESPN_BASE}/${code}/summary?event=${eventId}`, { headers });
+  const res = await fetchImpl(`${ESPN_BASE}/${code}/summary?event=${eventId}`, { headers, signal: vendorSignal() });
   if (!res.ok) throw new Error(`espn summary ${res.status}`);
   return res.json();
 }

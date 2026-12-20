@@ -20,6 +20,7 @@ import { mapLimit } from './dayfeed.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { fdGate } from './fd-gate.mjs';
+import { vendorSignal } from './timeout.mjs';
 
 export const FD_BASE = 'https://api.football-data.org/v4';
 
@@ -53,7 +54,7 @@ export const fdStatus = (s) =>
 async function get(path, key, fetchImpl, gate) {
   // The same budget the standings endpoint spends from: see server/fd-gate.mjs.
   if (gate) await gate();
-  const res = await fetchImpl(`${FD_BASE}${path}`, { headers: { 'X-Auth-Token': key } });
+  const res = await fetchImpl(`${FD_BASE}${path}`, { headers: { 'X-Auth-Token': key }, signal: vendorSignal() });
   if (!res.ok) throw new Error(`football-data ${res.status}`);
   return res.json();
 }

@@ -1,4 +1,5 @@
 import { unwrapList } from './unwrap.mjs';
+import { vendorSignal } from './timeout.mjs';
 
 /**
  * League catalogue: the app's competition list comes from the providers, not
@@ -362,7 +363,7 @@ export function createCatalogueCache({ fetchCatalogue, now = () => Date.now() })
 }
 
 export async function fetchPitchLeagues(apiKey, base = 'https://api.pitchapi.dev/v1') {
-  const res = await fetch(`${base}/leagues`, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' } });
+  const res = await fetch(`${base}/leagues`, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' }, signal: vendorSignal() });
   if (!res.ok) throw new Error(`pitchapi leagues ${res.status}`);
   const body = await res.json();
   return unwrapList(body, 'leagues');
@@ -396,7 +397,7 @@ export function findCountryId(rows, name) {
 export function clearGoalCountryCache() { countryCache = null; }
 
 export async function fetchGoalCountries(apiKey, base = GOAL_API_BASE) {
-  const res = await fetch(`${base}/countries`, { headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' } });
+  const res = await fetch(`${base}/countries`, { headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' }, signal: vendorSignal() });
   if (!res.ok) throw new Error(`goal countries ${res.status}`);
   return unwrapList(await res.json(), 'countries');
 }

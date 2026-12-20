@@ -58,6 +58,7 @@ import {
 } from './standings.mjs';
 import { fdGate } from './fd-gate.mjs';
 import { buildMatchDetail, createSeasonCache } from './matchdetail.mjs';
+import { vendorSignal } from './timeout.mjs';
 
 const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
 const PITCH_KEY = process.env.PITCHAPI_KEY ?? '';
@@ -70,7 +71,7 @@ const L = (ar, en) => ({ ar, en });
 
 /** Vendor call used by the standings endpoint (the builder paces its own). */
 async function get(path) {
-  const res = await fetch(`${BASE}${path}`, { headers: { 'X-Auth-Token': KEY } });
+  const res = await fetch(`${BASE}${path}`, { headers: { 'X-Auth-Token': KEY }, signal: vendorSignal() });
   if (!res.ok) throw new Error(`vendor ${res.status}`);
   return res.json();
 }
@@ -410,16 +411,39 @@ const DAY_LIST = DAY_ENV.length
   }))
   : dayLeagues(DAY_LEAGUES_DEFAULT);
 
+/**
+ * The day route's own ceiling.
+ *
+ * Ahmed opens the app on this screen. Every competition in it is a vendor call,
+ * so without a ceiling one slow league is a screen that never paints. The route
+ * now answers with whatever came back inside the budget, and a competition that
+ * did not is absent with its reason in `errors` - which the app already reads.
+ */
+const DAY_BUDGET_MS = 8_000;
+/** What the extras may spend before they are dropped; leaves room to assemble. */
+const DAY_EXTRAS_MS = 5_500;
+
+const sleepUntil = (ms) => new Promise((resolve) => { setTimeout(resolve, Math.max(0, ms)); });
+
+/** Resolve with `fallback` if `promise` has not settled by the deadline. */
+const withinBudget = (promise, deadline, fallback) => {
+  const left = Math.max(0, deadline - Date.now());
+  return Promise.race([promise, sleepUntil(left).then(() => fallback)]);
+};
+
 async function extraParts() {
-  return mapLimit(DAY_LIST, 3, async (x) => {
+  const deadline = Date.now() + DAY_EXTRAS_MS;
+  return mapLimit(DAY_LIST, 4, async (x) => {
     const def = {
       key: x.vendorId, id: x.vendorId, season: '2026/2027',
       name: x.name, country: x.country, logoUrl: x.logoUrl,
       short: String(x.name?.en ?? x.vendorId).replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
       color: '#121722', colorAlt: '#B7FF3C',
     };
+    const dropped = { id: x.vendorId, name: def.name, country: def.country, provider: x.provider, matches: [], teams: {}, error: 'timed out inside the day budget' };
     try {
-      const body = await leagueBody(x.provider, x.vendorId, def);
+      const body = await withinBudget(leagueBody(x.provider, x.vendorId, def), deadline, null);
+      if (!body) return dropped;
       return partsFromDataset(body, x.provider)[0];
     } catch (e) {
       // Not reachable right now: reported, and absent from the day.
@@ -500,10 +524,12 @@ const server = http.createServer(async (req, res) => {
     const tz = url.searchParams.get('tz') ?? DEFAULT_TZ;
     try {
       const body = await dayCache.get(date, async () => {
+        const deadline = Date.now() + DAY_BUDGET_MS;
+        const partError = (id, provider, e) => ({ id, provider, name: L('', ''), country: L('', ''), matches: [], teams: {}, error: String(e?.message ?? e) });
         const [arab, football, extra] = await Promise.all([
-          arabParts(),
-          footballDataParts().catch((e) => [{ id: 'football-data', provider: 'football-data.org', name: L('', ''), country: L('', ''), matches: [], teams: {}, error: String(e.message ?? e) }]),
-          extraParts(),
+          withinBudget(arabParts().catch((e) => [partError('arab', 'arab', e)]), deadline, [partError('arab', 'arab', 'timed out inside the day budget')]),
+          withinBudget(footballDataParts().catch((e) => [partError('football-data', 'football-data.org', e)]), deadline, [partError('football-data', 'football-data.org', 'timed out inside the day budget')]),
+          withinBudget(extraParts(), deadline, []),
         ]);
         const parts = [...arab, ...football, ...extra];
         return {

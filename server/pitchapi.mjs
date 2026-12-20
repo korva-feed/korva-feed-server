@@ -2,6 +2,7 @@ import { normName } from './norm.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 
 import { unwrapList } from './unwrap.mjs';
+import { vendorSignal } from './timeout.mjs';
 
 /**
  * PitchAPI adapter (https://api.pitchapi.dev).
@@ -256,7 +257,7 @@ export async function fetchPitchLeague(key, apiKey, { season, status = 'all' } =
   const def = LEAGUES.find((l) => l.key === key);
   if (!def) throw new Error(`unknown league ${key}`);
   const url = `${PITCH_BASE}/leagues/${def.id}/matches?season=${encodeURIComponent(season ?? def.season)}&status=${status}`;
-  const res = await fetch(url, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' } });
+  const res = await fetch(url, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' }, signal: vendorSignal() });
   if (!res.ok) throw new Error(`pitchapi ${res.status}`);
   const body = await res.json();
   const list = unwrapList(body, 'matches');
@@ -267,7 +268,7 @@ export async function fetchPitchLeague(key, apiKey, { season, status = 'all' } =
 /** Any PitchAPI competition by vendor id, for leagues outside the fixed list. */
 export async function fetchLeagueById(vendorId, apiKey, season = '2026/2027') {
   const url = `${PITCH_BASE}/leagues/${encodeURIComponent(vendorId)}/matches?season=${encodeURIComponent(season)}&status=all`;
-  const res = await fetch(url, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' } });
+  const res = await fetch(url, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' }, signal: vendorSignal() });
   if (!res.ok) throw new Error(`pitchapi ${res.status}`);
   const body = await res.json();
   const list = unwrapList(body, 'matches');

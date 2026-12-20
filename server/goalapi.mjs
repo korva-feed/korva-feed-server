@@ -24,6 +24,7 @@
 
 import { normName } from './norm.mjs';
 import { AR_CLUBS } from './club-names.mjs';
+import { vendorSignal } from './timeout.mjs';
 
 export const GOAL_BASE = 'https://api.goal-api.com/v1';
 
@@ -310,6 +311,7 @@ export function hasOpenMatch(matches, now = Date.now()) {
 async function call(path, apiKey) {
   const res = await fetch(`${GOAL_BASE}${path}`, {
     headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
+    signal: vendorSignal(),
   });
   if (!res.ok) throw new Error(`goal-api ${res.status}`);
   const body = await res.json();
@@ -320,6 +322,7 @@ async function call(path, apiKey) {
 async function callWithPagination(path, apiKey) {
   const res = await fetch(`${GOAL_BASE}${path}`, {
     headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
+    signal: vendorSignal(),
   });
   if (!res.ok) throw new Error(`goal-api ${res.status}`);
   const body = await res.json();

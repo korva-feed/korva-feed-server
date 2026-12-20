@@ -54,6 +54,7 @@ const shortName = (name) => String(name || '')
  * team id prefixed exactly as the day feed prefixes it, which is what keeps a
  * table row and a fixture row pointing at one club.
  */
+import { vendorSignal } from './timeout.mjs';
 export function makeTeam({ id, leagueId, name, country, crestUrl, crestKey, glyph = 0 }) {
   const n = normName(name);
   return {
@@ -278,6 +279,7 @@ export function unwrapScorers(body) {
 export async function fetchGoalTopScorers(vendorId, apiKey) {
   const res = await fetch(`https://api.goal-api.com/v1/leagues/${encodeURIComponent(vendorId)}/top-scorers`, {
     headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
+    signal: vendorSignal(),
   });
   if (!res.ok) throw new Error(`goal-api scorers ${res.status}`);
   return res.json();
