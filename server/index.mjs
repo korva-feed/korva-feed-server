@@ -157,10 +157,24 @@ async function buildDataset() {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
+  // The web build is served from a different origin, so every answer carries the
+  // CORS headers, and a preflight is answered here instead of falling through to
+  // a route handler.
+  const CORS = {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'GET,OPTIONS',
+    'access-control-allow-headers': 'content-type,accept',
+    'access-control-max-age': '86400',
+  };
   const send = (code, body) => {
-    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*' });
+    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', ...CORS });
     res.end(JSON.stringify(body));
   };
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, CORS);
+    return res.end();
+  }
 
   if (url.pathname === '/health') {
     return send(200, {

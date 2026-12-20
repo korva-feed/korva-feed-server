@@ -61,6 +61,10 @@ const AR_NAMES = {
   'el gouna': 'الجونة', 'wadi degla': 'وادي دجلة', 'wadi degla fc': 'وادي دجلة',
   'zed': 'زد', 'zed fc': 'زد', 'abo qir semad': 'أبو قير للأسمدة', 'petrojet': 'بتروجت',
   'haras el hodoud': 'حرس الحدود', 'aswan': 'أسوان', 'olympic club': 'الأوليمبي',
+  // clubs the live 2026/27 feed returns under names the map did not cover
+  'asyut petroleum': 'بترول أسيوط', 'suez petrojet': 'بتروجت',
+  'al mokawloon al arab': 'المقاولون العرب', 'ghazl al mahalla': 'غزل المحلة',
+  'olympic el qanah fc': 'أولمبيك القناة', 'al sharkeyah enppi': 'إنبي',
   'dakhleya': 'الداخلية', 'ghazl el mahalla': 'غزل المحلة', 'el sekka el hadid': 'السكة الحديد',
   'kahraba ismailia': 'كهرباء الإسماعيلية', 'tersana': 'الترسانة', 'el entag el harby': 'الإنتاج الحربي',
   // Saudi Arabia
@@ -71,6 +75,7 @@ const AR_NAMES = {
   'abha': 'أبها', 'al diriyah': 'الدرعية', 'al najma': 'النجمة', 'al kholood': 'الخلود',
   'al qadsiah': 'القادسية', 'al orobah': 'العروبة', 'al tai': 'الطائي', 'al batin': 'الباطن',
   'al jabalain': 'الجبلاين', 'al ain': 'العين', 'al shoulla': 'الشعلة',
+  'olympic el qanah': 'أولمبيك القناة', 'olympic': 'الأوليمبي',
 };
 
 /** Clubs whose crest is already bundled in the app (assets/crests/*.png). */

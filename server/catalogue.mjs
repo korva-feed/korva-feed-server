@@ -122,6 +122,22 @@ export function mapLeagueRow(row, provider) {
   };
 }
 
+/**
+ * Vendor spellings of the same competition. PitchAPI lists La Liga twice
+ * ("LaLiga" and "Primera Division"); without this the Arabic list shows two
+ * identical cards.
+ */
+const NAME_ALIASES = {
+  'primera division': 'laliga',
+  'la liga': 'laliga',
+  'laliga ea sports': 'laliga',
+};
+
+const canonicalName = (en) => {
+  const n = norm(en);
+  return NAME_ALIASES[n] ?? n;
+};
+
 /** Merge both providers, dedupe by English name, and order for this user. */
 export function buildCatalogue({ pitch = [], goal = [] } = {}) {
   const byName = new Map();
@@ -131,7 +147,7 @@ export function buildCatalogue({ pitch = [], goal = [] } = {}) {
       if (!entry) continue;
       // same English name in two countries is two competitions (Premier League in
       // England and in Egypt), so the country is part of the key
-      const key = `${norm(entry.name.en)}|${norm(entry.country.en)}`;
+      const key = `${canonicalName(entry.name.en)}|${norm(entry.country.en)}`;
       const seen = byName.get(key);
       if (!seen) byName.set(key, entry);
       else if (seen.name.ar === seen.name.en && entry.name.ar !== entry.name.en) byName.set(key, entry);

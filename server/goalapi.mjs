@@ -60,6 +60,9 @@ const AR_NAMES = {
   'wadi degla': 'وادي دجلة', 'wadi degla fc': 'وادي دجلة', 'zed': 'زد', 'zed fc': 'زد',
   'abo qir semad': 'أبو قير للأسمدة', 'petrojet': 'بتروجت', 'haras el hodoud': 'حرس الحدود',
   'aswan': 'أسوان', 'olympic club': 'الأوليمبي', 'dakhleya': 'الداخلية',
+  'asyut petroleum': 'بترول أسيوط', 'suez petrojet': 'بتروجت',
+  'al mokawloon al arab': 'المقاولون العرب', 'ghazl al mahalla': 'غزل المحلة',
+  'olympic el qanah fc': 'أولمبيك القناة', 'al sharkeyah enppi': 'إنبي', 'al faisaly': 'الفيصلي',
   'ghazl el mahalla': 'غزل المحلة', 'el sekka el hadid': 'السكة الحديد',
   'kahraba ismailia': 'كهرباء الإسماعيلية', 'tersana': 'الترسانة',
   'al hilal': 'الهلال', 'hilal': 'الهلال', 'al nassr': 'النصر', 'nassr': 'النصر',
@@ -75,6 +78,7 @@ const AR_NAMES = {
   'al orobah': 'العروبة', 'orobah': 'العروبة', 'al tai': 'الطائي', 'tai': 'الطائي',
   'al batin': 'الباطن', 'batin': 'الباطن', 'neom': 'نيوم', 'neom sc': 'نيوم',
   'al jabalain': 'الجبلاين', 'al ain': 'العين', 'al shoulla': 'الشعلة',
+  'olympic el qanah': 'أولمبيك القناة', 'olympic': 'الأوليمبي', 'neom': 'نيوم',
 };
 
 /** Clubs whose crest is bundled in the app (assets/crests/*.png). */
