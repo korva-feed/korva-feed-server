@@ -1,0 +1,237 @@
+import { unwrapList } from './unwrap.mjs';
+
+/**
+ * League catalogue: the app's competition list comes from the providers, not
+ * from a hardcoded set.
+ *
+ *   PitchAPI  GET /v1/leagues                  (77 competitions)
+ *   GOAL API  GET /v1/leagues?countryId=42|97  (Egypt, Saudi)
+ *
+ * Each entry keeps the provider and the vendor id, so a league row in the app
+ * can be turned back into a feed request. Ordering is fixed by importance for
+ * this user: Egypt, Saudi, the big five, then everything else alphabetically.
+ *
+ * The catalogue endpoint's exact field names were NOT captured, so the reader
+ * accepts several spellings (id/leagueId, name/leagueName/title, country/
+ * countryName). Verified only against synthetic rows in
+ * scripts/test-catalogue.mjs.
+ */
+
+const L = (ar, en) => ({ ar, en });
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Well-known competitions in Arabic; anything else falls back to the vendor name. */
+export const AR_LEAGUE_NAMES = {
+  'premier league egypt': 'الدوري المصري',
+  'egyptian premier league': 'الدوري المصري',
+  'egyptian league': 'الدوري المصري',
+  'saudi league': 'دوري روشن السعودي',
+  'saudi pro league': 'دوري روشن السعودي',
+  'premier league': 'الدوري الإنجليزي',
+  'english premier league': 'الدوري الإنجليزي',
+  'la liga': 'الدوري الإسباني',
+  laliga: 'الدوري الإسباني',
+  'primera division': 'الدوري الإسباني',
+  'serie a': 'الدوري الإيطالي',
+  bundesliga: 'الدوري الألماني',
+  'ligue 1': 'الدوري الفرنسي',
+  'champions league': 'دوري أبطال أوروبا',
+  'uefa champions league': 'دوري أبطال أوروبا',
+  'europa league': 'الدوري الأوروبي',
+  'uefa europa league': 'الدوري الأوروبي',
+  'conference league': 'دوري المؤتمر الأوروبي',
+  'uefa conference league': 'دوري المؤتمر الأوروبي',
+  'fa cup': 'كأس الاتحاد الإنجليزي',
+  'efl cup': 'كأس الرابطة الإنجليزية',
+  'carabao cup': 'كأس الرابطة الإنجليزية',
+  'copa del rey': 'كأس ملك إسبانيا',
+  'coppa italia': 'كأس إيطاليا',
+  'dfb pokal': 'كأس ألمانيا',
+  'coupe de france': 'كأس فرنسا',
+  'egypt cup': 'كأس مصر',
+  'egyptian cup': 'كأس مصر',
+  'kings cup': 'كأس الملك',
+  'saudi kings cup': 'كأس الملك',
+  'saudi super cup': 'السوبر السعودي',
+  'egyptian super cup': 'السوبر المصري',
+  'africa cup of nations': 'كأس الأمم الأفريقية',
+  'caf champions league': 'دوري أبطال أفريقيا',
+  'world cup': 'كأس العالم',
+  'club world cup': 'كأس العالم للأندية',
+};
+
+const AR_COUNTRIES = {
+  egypt: 'مصر', 'saudi arabia': 'السعودية', saudi: 'السعودية', england: 'إنجلترا', spain: 'إسبانيا',
+  italy: 'إيطاليا', germany: 'ألمانيا', france: 'فرنسا', europe: 'أوروبا', africa: 'أفريقيا',
+  'united arab emirates': 'الإمارات', qatar: 'قطر', morocco: 'المغرب', tunisia: 'تونس',
+  algeria: 'الجزائر', turkey: 'تركيا', portugal: 'البرتغال', netherlands: 'هولندا',
+};
+
+/** Importance for this user: Egypt, Saudi, big five, then everything else. */
+const ORDER = [
+  'الدوري المصري', 'دوري روشن السعودي', 'الدوري الإنجليزي', 'الدوري الإسباني',
+  'الدوري الإيطالي', 'الدوري الألماني', 'الدوري الفرنسي', 'دوري أبطال أوروبا',
+];
+const rank = (arName) => {
+  const i = ORDER.indexOf(arName);
+  return i === -1 ? 100 : i;
+};
+
+/**
+ * Arabic league name. Country matters: "Premier League" is the Egyptian league
+ * in Egypt and the English one in England, and the Saudi league is listed as
+ * either "Saudi League" or "Premier League".
+ */
+export function leagueNameAr(en, countryEn) {
+  const n = norm(en);
+  const c = norm(countryEn);
+  if (c === 'egypt' && n.includes('premier league')) return 'الدوري المصري';
+  if ((c === 'saudi arabia' || c === 'saudi') && (n.includes('premier league') || n.includes('saudi league'))) {
+    return 'دوري روشن السعودي';
+  }
+  return AR_LEAGUE_NAMES[n] ?? String(en);
+}
+
+/** Vendor id -> the league id the adapters use, for the competitions they serve directly. */
+const FEED_IDS = {
+  'pitchapi:l_46aZMC': 'pa-egy',
+  'goalapi:cmr77dvw600b9rx06euixf818': 'go-ksa',
+  'goalapi:cmr77dwd000irrx06go0ax033': 'go-egy',
+};
+
+const pick = (o, keys) => keys.map((k) => o?.[k]).find((v) => v !== undefined && v !== null && v !== '');
+
+/** One vendor row -> a catalogue entry (or null when it is not a league we can use). */
+export function mapLeagueRow(row, provider) {
+  if (!row) return null;
+  const id = pick(row, ['id', 'leagueId', 'league_id', 'key']);
+  const en = pick(row, ['name', 'leagueName', 'title', 'league_name']);
+  if (!id || !en) return null;
+  const countryEn = pick(row, ['countryName', 'country', 'country_name']) ?? '';
+  const ar = leagueNameAr(en, countryEn);
+  return {
+    id: `${provider === 'pitchapi' ? 'pa' : 'go'}-${id}`,
+    provider,
+    vendorId: String(id),
+    name: L(ar, String(en)),
+    country: L(AR_COUNTRIES[norm(countryEn)] ?? String(countryEn), String(countryEn)),
+    logo: pick(row, ['logo', 'logoUrl', 'image', 'image_url']) ?? null,
+    /** League id already present in the app's dataset, when the adapter serves it. */
+    feedId: FEED_IDS[`${provider}:${id}`] ?? null,
+    rank: rank(ar),
+  };
+}
+
+/** Merge both providers, dedupe by English name, and order for this user. */
+export function buildCatalogue({ pitch = [], goal = [] } = {}) {
+  const byName = new Map();
+  for (const [rows, provider] of [[pitch, 'pitchapi'], [goal, 'goalapi']]) {
+    for (const row of rows ?? []) {
+      const entry = mapLeagueRow(row, provider);
+      if (!entry) continue;
+      // same English name in two countries is two competitions (Premier League in
+      // England and in Egypt), so the country is part of the key
+      const key = `${norm(entry.name.en)}|${norm(entry.country.en)}`;
+      const seen = byName.get(key);
+      if (!seen) byName.set(key, entry);
+      else if (seen.name.ar === seen.name.en && entry.name.ar !== entry.name.en) byName.set(key, entry);
+    }
+  }
+  return Array.from(byName.values()).sort(
+    (a, b) => a.rank - b.rank || a.name.ar.localeCompare(b.name.ar, 'ar'),
+  );
+}
+
+/** 24h cache that keeps the last good catalogue when a provider call fails. */
+export function createCatalogueCache({ fetchCatalogue, now = () => Date.now() }) {
+  const TTL = 24 * 3600_000;
+  let state = null;
+  return {
+    async get({ force = false } = {}) {
+      const t = now();
+      if (!force && state && t - state.at < TTL) return state.value;
+      try {
+        const value = await fetchCatalogue();
+        state = { at: t, value };
+        return value;
+      } catch (e) {
+        if (state) return state.value; // last good list, never an empty screen
+        throw e;
+      }
+    },
+    peek: () => state?.value ?? null,
+  };
+}
+
+export async function fetchPitchLeagues(apiKey, base = 'https://api.pitchapi.dev/v1') {
+  const res = await fetch(`${base}/leagues`, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' } });
+  if (!res.ok) throw new Error(`pitchapi leagues ${res.status}`);
+  const body = await res.json();
+  return unwrapList(body, 'leagues');
+}
+
+export const GOAL_API_BASE = 'https://api.goal-api.com/v1';
+export const GOAL_COUNTRY_NAMES = ['Egypt', 'Saudi Arabia'];
+// Last-resort ids, used only when /v1/countries cannot be read. GOAL has two id
+// spaces: fixtures carry the upstream numeric apiId ("42", "97") while
+// /v1/leagues?countryId= accepts only the cmr... entity id.
+export const GOAL_FALLBACK_COUNTRY_IDS = ['cmr77dwcr00iqrx06fxxyvm9c', 'cmr77dvw100b8rx06v6kglvzi'];
+
+let countryCache = null;
+
+/** The entity id of a country row: a cmr-style string, never the numeric apiId. */
+export function countryEntityId(row) {
+  if (!row || typeof row !== 'object') return null;
+  const raw = [row.id, row.countryId, row.entityId, row._id];
+  return raw.find((v) => typeof v === 'string' && v.length > 8 && !/^\d+$/.test(v)) ?? null;
+}
+
+/** Resolve a country name to its entity id inside a /v1/countries payload. */
+export function findCountryId(rows, name) {
+  if (!Array.isArray(rows)) return null;
+  const want = String(name).trim().toLowerCase();
+  const nameOf = (r) => String(r?.name ?? r?.countryName ?? r?.title ?? r?.label ?? '').trim().toLowerCase();
+  const hit = rows.find((r) => nameOf(r) === want) ?? rows.find((r) => nameOf(r).includes(want));
+  return hit ? countryEntityId(hit) : null;
+}
+
+export function clearGoalCountryCache() { countryCache = null; }
+
+export async function fetchGoalCountries(apiKey, base = GOAL_API_BASE) {
+  const res = await fetch(`${base}/countries`, { headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' } });
+  if (!res.ok) throw new Error(`goal countries ${res.status}`);
+  return unwrapList(await res.json(), 'countries');
+}
+
+/**
+ * Country ids for the catalogue, resolved once from /v1/countries by name so a
+ * hardcoded id can never silently point at nothing.
+ */
+export async function resolveGoalCountryIds(apiKey, names = GOAL_COUNTRY_NAMES, base = GOAL_API_BASE) {
+  const key = names.join('|');
+  if (countryCache && countryCache.key === key && Date.now() - countryCache.at < 24 * 60 * 60 * 1000) {
+    return countryCache.ids;
+  }
+  const rows = await fetchGoalCountries(apiKey, base);
+  const ids = names.map((n) => findCountryId(rows, n)).filter(Boolean);
+  if (ids.length) countryCache = { key, ids, at: Date.now() };
+  return ids;
+}
+
+export async function fetchGoalLeagues(apiKey, countryIds, base = GOAL_API_BASE) {
+  let ids = Array.isArray(countryIds) && countryIds.length ? countryIds : null;
+  if (!ids) {
+    ids = await resolveGoalCountryIds(apiKey, GOAL_COUNTRY_NAMES, base).catch(() => []);
+    if (!ids.length) ids = GOAL_FALLBACK_COUNTRY_IDS;
+  }
+  const out = [];
+  for (const countryId of ids) {
+    const res = await fetch(`${base}/leagues?countryId=${countryId}`, {
+      headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
+    });
+    if (!res.ok) continue;
+    const body = await res.json();
+    out.push(...unwrapList(body, 'leagues'));
+  }
+  return out;
+}

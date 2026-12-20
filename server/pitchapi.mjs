@@ -1,0 +1,280 @@
+import { unwrapList } from './unwrap.mjs';
+
+/**
+ * PitchAPI adapter (https://api.pitchapi.dev).
+ *
+ * The vendor key stays on this server: PITCHAPI_KEY from the environment.
+ * It is never sent to the app and never written into the repo.
+ *
+ * Shape verified against a captured live response (docs/pitchapi-shape.json):
+ *   GET /v1/leagues/{id}/matches?season=YYYY%2FYYYY&status=all|upcoming|finished
+ *   match: { id, date, time_utc, status, home_team{id,name,image_url},
+ *            away_team{...}, score_home, score_away }
+ *   status: finished | not_started | postponed
+ *
+ * There is no standings endpoint in that shape, so tables are computed from
+ * finished matches, the same way the OpenLigaDB adapter does it.
+ *
+ * Saudi is read from GOAL API (server/goalapi.mjs), not from here: PitchAPI
+ * reports 504 Saudi fixtures for the season but only 306 distinct home-v-away
+ * pairings, 54 of them marked postponed, so its Saudi list is duplicated and
+ * unreliable. Both providers agree on Egypt (190 fixtures), so Egypt stays here.
+ * If a Saudi path is ever re-enabled, dedupe by home+away+round before mapping.
+ */
+
+export const PITCH_BASE = 'https://api.pitchapi.dev/v1';
+
+export const LEAGUES = [
+  {
+    key: 'egy', id: 'l_46aZMC', season: '2026/2027',
+    name: { ar: 'الدوري المصري', en: 'Egyptian Premier League' },
+    country: { ar: 'مصر', en: 'Egypt' },
+    short: 'EGY', color: '#C8102E', colorAlt: '#111111',
+  },
+  {
+    key: 'ksa', id: 'l_0Lpz1f', season: '2026/2027',
+    name: { ar: 'دوري روشن السعودي', en: 'Saudi Pro League' },
+    country: { ar: 'السعودية', en: 'Saudi Arabia' },
+    short: 'KSA', color: '#00563F', colorAlt: '#FFFFFF',
+  },
+];
+
+const L = (ar, en) => ({ ar, en });
+const norm = (s) => String(s || '').toLowerCase()
+  .replace(/\b(fc|sc|club|cf|saudi|al-|the)\b/g, ' ')
+  .replace(/[^a-z0-9\u0600-\u06FF ]+/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+/** Vendor English club name -> Arabic name. Anything missing falls back to English. */
+const AR_NAMES = {
+  // Egypt
+  'al ahly': 'الأهلي', 'ahly': 'الأهلي', 'zamalek': 'الزمالك', 'pyramids': 'بيراميدز',
+  'pyramids fc': 'بيراميدز', 'al masry': 'المصري', 'ceramica cleopatra': 'سيراميكا كليوباترا',
+  'ceramica': 'سيراميكا كليوباترا', 'modern sport': 'مودرن سبورت', 'future': 'مودرن سبورت',
+  'modern future': 'مودرن سبورت', 'al ittihad alexandria': 'الاتحاد السكندري',
+  'ittihad alexandria': 'الاتحاد السكندري', 'smouha': 'سموحة', 'ismaily': 'الإسماعيلي',
+  'el ismaily': 'الإسماعيلي', 'tala ea el gaish': 'طلائع الجيش', 'tala ea': 'طلائع الجيش',
+  'talaea el gaish': 'طلائع الجيش', 'enppi': 'إنبي', 'national bank': 'البنك الأهلي',
+  'national bank of egypt': 'البنك الأهلي', 'pharco': 'فاركو', 'al mokawloon': 'المقاولون العرب',
+  'mokawloon': 'المقاولون العرب', 'baladeyet el mahalla': 'بلدية المحلة',
+  'el gouna': 'الجونة', 'wadi degla': 'وادي دجلة', 'wadi degla fc': 'وادي دجلة',
+  'zed': 'زد', 'zed fc': 'زد', 'abo qir semad': 'أبو قير للأسمدة', 'petrojet': 'بتروجت',
+  'haras el hodoud': 'حرس الحدود', 'aswan': 'أسوان', 'olympic club': 'الأوليمبي',
+  'dakhleya': 'الداخلية', 'ghazl el mahalla': 'غزل المحلة', 'el sekka el hadid': 'السكة الحديد',
+  'kahraba ismailia': 'كهرباء الإسماعيلية', 'tersana': 'الترسانة', 'el entag el harby': 'الإنتاج الحربي',
+  // Saudi Arabia
+  'al hilal': 'الهلال', 'al nassr': 'النصر', 'al ittihad': 'الاتحاد', 'al ahli': 'الأهلي',
+  'al shabab': 'الشباب', 'al ettifaq': 'الاتفاق', 'al taawoun': 'التعاون', 'al fateh': 'الفتح',
+  'al fayha': 'الفيحاء', 'al riyadh': 'الرياض', 'damac': 'ضمك', 'al khaleej': 'الخليج',
+  'al wehda': 'الوحدة', 'al raed': 'الرائد', 'al okhdood': 'الأخدود', 'al hazem': 'الحزم',
+  'abha': 'أبها', 'al diriyah': 'الدرعية', 'al najma': 'النجمة', 'al kholood': 'الخلود',
+  'al qadsiah': 'القادسية', 'al orobah': 'العروبة', 'al tai': 'الطائي', 'al batin': 'الباطن',
+  'al jabalain': 'الجبلاين', 'al ain': 'العين', 'al shoulla': 'الشعلة',
+};
+
+/** Clubs whose crest is already bundled in the app (assets/crests/*.png). */
+const CREST_KEYS = {
+  'al ahly': 'ahly', 'ahly': 'ahly', 'zamalek': 'zam', 'pyramids': 'pyr', 'pyramids fc': 'pyr',
+  'al masry': 'mas', 'ceramica cleopatra': 'cer', 'ceramica': 'cer', 'modern sport': 'fut',
+  'future': 'fut', 'modern future': 'fut', 'al ittihad alexandria': 'itt',
+  'ittihad alexandria': 'itt', 'smouha': 'smo', 'ismaily': 'ism', 'el ismaily': 'ism',
+};
+
+const PALETTE = [
+  ['#D2122E', '#FFFFFF'], ['#0B3D91', '#C9A227'], ['#00843D', '#FFFFFF'], ['#00563F', '#FFFFFF'],
+  ['#F5A623', '#111111'], ['#1B3C8C', '#FFFFFF'], ['#0D47A1', '#FFFFFF'], ['#E4002B', '#111111'],
+  ['#6A1B9A', '#FFFFFF'], ['#F9A825', '#111111'],
+];
+
+/** Dedupe a fixture list by home team + away team + round, keeping the first. */
+export function dedupeFixtures(list) {
+  const seen = new Set();
+  const out = [];
+  for (const m of list ?? []) {
+    const key = `${m?.home_team?.id ?? m?.home_team?.name}|${m?.away_team?.id ?? m?.away_team?.name}|${m?.round ?? m?.matchday ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(m);
+  }
+  return out;
+}
+
+export const mapStatus = (s) => {
+  const v = String(s || '').toLowerCase();
+  if (v === 'finished' || v === 'ft' || v === 'aet' || v === 'pen') return 'finished';
+  if (v === 'postponed' || v === 'cancelled' || v === 'canceled' || v === 'suspended' || v === 'abandoned') return 'postponed';
+  if (v === 'live' || v === 'in_play' || v === 'inplay' || v === '1h' || v === '2h' || v === 'ht' || v === 'halftime') return 'live';
+  return 'upcoming';
+};
+
+const teamKey = (leagueKey, vendorId) => `pa-${leagueKey}-${vendorId}`;
+
+/**
+ * Turn one league's raw PitchAPI match list into the app's Dataset pieces.
+ * Pure and side-effect free so it can be tested against a captured payload.
+ */
+export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride = null) {
+  const def = defOverride ?? LEAGUES.find((l) => l.key === leagueKey);
+  if (!def) throw new Error(`unknown league ${leagueKey}`);
+  const leagueId = `pa-${def.key}`;
+  const teams = {};
+  const matches = [];
+  const details = {};
+  const table = new Map();
+
+  const touch = (t) => {
+    const id = teamKey(def.key, t.id);
+    if (!teams[id]) {
+      const n = norm(t.name);
+      const idx = Object.keys(teams).length;
+      teams[id] = {
+        id, leagueId,
+        name: L(AR_NAMES[n] ?? t.name, t.name),
+        short: (t.name || '').replace(/[^A-Za-z\u0600-\u06FF ]/g, '').split(/\s+/).filter(Boolean)
+          .map((w) => w[0]).join('').slice(0, 3).toUpperCase(),
+        city: def.country,
+        colors: PALETTE[idx % PALETTE.length],
+        stadium: L('', ''),
+        founded: 0,
+        coach: L('', ''),
+        glyph: idx % 20,
+        crestKey: CREST_KEYS[n],
+        crestUrl: t.image_url || undefined,
+      };
+      table.set(id, { teamId: id, played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, points: 0, form: [] });
+    }
+    return id;
+  };
+
+  for (const m of (Array.isArray(rawMatches) ? rawMatches : rawMatches ? [rawMatches] : [])) {
+    if (!m || !m.home_team || !m.away_team) continue;
+    const homeId = touch(m.home_team);
+    const awayId = touch(m.away_team);
+    const status = mapStatus(m.status);
+    const kickoff = m.time_utc || `${m.date}T00:00:00Z`;
+    const scored = status === 'finished' || status === 'live';
+    const hs = scored && typeof m.score_home === 'number' ? m.score_home : null;
+    const as = scored && typeof m.score_away === 'number' ? m.score_away : null;
+
+    matches.push({
+      id: `pa-${def.key}-${m.id}`, leagueId, homeId, awayId,
+      kickoff: new Date(kickoff).toISOString(), status,
+      homeScore: hs, awayScore: as,
+      round: L('', ''), venue: L('', ''),
+    });
+    details[`pa-${def.key}-${m.id}`] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
+
+    if (status === 'finished' && hs !== null && as !== null) {
+      const h = table.get(homeId);
+      const a = table.get(awayId);
+      h.played += 1; a.played += 1;
+      h.gf += hs; h.ga += as; a.gf += as; a.ga += hs;
+      if (hs > as) { h.won += 1; h.points += 3; a.lost += 1; h.form.push('W'); a.form.push('L'); }
+      else if (hs < as) { a.won += 1; a.points += 3; h.lost += 1; h.form.push('L'); a.form.push('W'); }
+      else { h.drawn += 1; a.drawn += 1; h.points += 1; a.points += 1; h.form.push('D'); a.form.push('D'); }
+    }
+  }
+
+  const standings = Array.from(table.values()).sort(
+    (x, y) => y.points - x.points || (y.gf - y.ga) - (x.gf - x.ga) || y.gf - x.gf,
+  );
+  for (const row of standings) row.form = row.form.slice(-5);
+
+  const league = {
+    id: leagueId, name: def.name, country: def.country, short: def.short,
+    color: def.color, colorAlt: def.colorAlt, freeFeed: true,
+  };
+  return { league, teams, matches, details, standings };
+}
+
+/**
+ * Is this fixture worth polling? Accepts a raw vendor fixture (status / time_utc)
+ * or an already mapped match (status / kickoff); the cache holds raw fixtures.
+ */
+export function fixtureOpen(f, now = Date.now()) {
+  const status = mapStatus(f?.status);
+  if (status === 'finished' || status === 'postponed') return false;
+  const raw = f?.time_utc ?? f?.kickoff ?? f?.date;
+  const t = new Date(raw).getTime();
+  if (!Number.isFinite(t)) return false;
+  return t > now - 3 * 3600_000 && t < now + 6 * 3600_000;
+}
+
+/** True when the league has a match near the clock that is worth polling. */
+export function hasOpenMatch(matches, now = Date.now()) {
+  return (matches ?? []).some((m) => fixtureOpen(m, now));
+}
+
+/** Caching layer: fixtures once a day, live only while a match is open. */
+export function createCache({ fetchLeague, now = () => Date.now() }) {
+  const state = new Map(); // key -> { matches, fetchedAt, day }
+  const LIVE_MS = 60_000;
+  const DAY_MS = 24 * 3600_000;
+
+  async function get(key, { force = false } = {}) {
+    const s = state.get(key);
+    const t = now();
+    const day = new Date(t).toISOString().slice(0, 10);
+    const stale = !s
+      || s.day !== day
+      || (hasOpenMatch(s.matches, t) ? t - s.fetchedAt > LIVE_MS : t - s.fetchedAt > DAY_MS);
+    if (!stale && !force) return s.matches;
+    try {
+      const fresh = await fetchLeague(key);
+      state.set(key, { matches: fresh, fetchedAt: t, day });
+      return fresh;
+    } catch (e) {
+      if (s) return s.matches; // keep serving the last good fixtures
+      throw e;
+    }
+  }
+  return { get, _state: state };
+}
+
+/** Raw HTTP calls against the vendor. */
+export async function fetchPitchLeague(key, apiKey, { season, status = 'all' } = {}) {
+  const def = LEAGUES.find((l) => l.key === key);
+  if (!def) throw new Error(`unknown league ${key}`);
+  const url = `${PITCH_BASE}/leagues/${def.id}/matches?season=${encodeURIComponent(season ?? def.season)}&status=${status}`;
+  const res = await fetch(url, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' } });
+  if (!res.ok) throw new Error(`pitchapi ${res.status}`);
+  const body = await res.json();
+  const list = unwrapList(body, 'matches');
+  if (!Array.isArray(list) || !list.length) throw new Error('pitchapi returned no matches');
+  return list;
+}
+
+/** Any PitchAPI competition by vendor id, for leagues outside the fixed list. */
+export async function fetchLeagueById(vendorId, apiKey, season = '2026/2027') {
+  const url = `${PITCH_BASE}/leagues/${encodeURIComponent(vendorId)}/matches?season=${encodeURIComponent(season)}&status=all`;
+  const res = await fetch(url, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' } });
+  if (!res.ok) throw new Error(`pitchapi ${res.status}`);
+  const body = await res.json();
+  const list = unwrapList(body, 'matches');
+  if (!Array.isArray(list) || !list.length) throw new Error('pitchapi returned no matches');
+  return list;
+}
+
+export async function buildPitchDataset(apiKey, { keys = ['egy'], cache } = {}) {
+  if (!apiKey) throw new Error('server has no PITCHAPI_KEY configured');
+  const c = cache ?? createCache({ fetchLeague: (k) => fetchPitchLeague(k, apiKey) });
+  const out = { leagues: [], teams: {}, matches: [], details: {}, standings: {}, scorers: {}, players: {}, news: [] };
+  const errors = [];
+  for (const key of keys) {
+    try {
+      const raw = await c.get(key);
+      const part = mapLeague(key, raw);
+      out.leagues.push(part.league);
+      Object.assign(out.teams, part.teams);
+      out.matches.push(...part.matches);
+      Object.assign(out.details, part.details);
+      out.standings[part.league.id] = part.standings;
+      out.scorers[part.league.id] = [];
+    } catch (e) {
+      errors.push(`${key}: ${e && e.message ? e.message : e}`);
+    }
+  }
+  if (!out.leagues.length) throw new Error(errors.join('; ') || 'pitchapi returned nothing');
+  return { ...out, updatedAt: new Date().toISOString(), source: 'pitchapi', errors };
+}

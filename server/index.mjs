@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+/**
+ * VORTEX SPORTS feed server.
+ *
+ * Keeps the football-data.org token on the server. The mobile app never
+ * holds a vendor credential: it calls GET /api/dataset on this server.
+ *
+ *   FOOTBALL_DATA_KEY=xxx PITCHAPI_KEY=xxx GOAL_API_KEY=xxx PORT=8787 node server/index.mjs
+ *
+ * Endpoints
+ *   GET /health               -> { ok, feed, pitchapi, goalapi }
+ *   GET /api/dataset          -> football-data.org dataset (60s cache)
+ *   GET /api/pitchapi/dataset -> PitchAPI: Egypt only (fixtures daily, live only
+ *                                while a match is open)
+ *   GET /api/goalapi/dataset  -> GOAL API: Saudi by default (?leagues=egy,ksa for both)
+ *   GET /api/arab/dataset     -> the app's Arab feed: Egypt from PitchAPI + Saudi
+ *                                from GOAL API, degrading one at a time
+ *   GET /api/league           -> one competition (?provider=&id=&name=&ar=&country=)
+ *                                for leagues outside the fixed set (5 min cache,
+ *                                last good copy on failure)
+ *   GET /api/leagues          -> competition catalogue from both providers
+ *                                (24h cache, last good list on failure)
+ */
+import http from 'node:http';
+import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs';
+import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
+import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
+import { fetchLeagueById } from './pitchapi.mjs';
+import { mapLeague as mapPitchLeague } from './pitchapi.mjs';
+import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById } from './goalapi.mjs';
+
+const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
+const PITCH_KEY = process.env.PITCHAPI_KEY ?? '';
+const GOAL_KEY = process.env.GOAL_API_KEY ?? '';
+const PORT = Number(process.env.PORT ?? 8787);
+const CACHE_MS = 60_000;
+const BASE = 'https://api.football-data.org/v4';
+
+const CODES = { pl: 'PL', pd: 'PD', sa: 'SA', bl1: 'BL1', fl1: 'FL1', cl: 'CL' };
+const NAMES = {
+  pl: { ar: 'الدوري الإنجليزي', en: 'Premier League' },
+  pd: { ar: 'الدوري الإسباني', en: 'La Liga' },
+  sa: { ar: 'الدوري الإيطالي', en: 'Serie A' },
+  bl1: { ar: 'الدوري الألماني', en: 'Bundesliga' },
+  fl1: { ar: 'الدوري الفرنسي', en: 'Ligue 1' },
+  cl: { ar: 'دوري أبطال أوروبا', en: 'Champions League' },
+};
+const L = (ar, en) => ({ ar, en });
+const status = (s) =>
+  s === 'IN_PLAY' ? 'live' : s === 'PAUSED' ? 'ht' : s === 'FINISHED' ? 'finished'
+  : s === 'POSTPONED' || s === 'SUSPENDED' ? 'postponed' : 'upcoming';
+
+let cache = { at: 0, body: null };
+const pitchStore = createCache({ fetchLeague: (k) => fetchPitchLeague(k, PITCH_KEY) });
+const leagueCache = new Map();
+const catalogueCache = createCatalogueCache({
+  // A silent catch here made an empty catalogue look like "no data" instead of a
+  // broken provider, so every failure and every empty result is logged.
+  fetchCatalogue: async () => {
+    const pitch = PITCH_KEY
+      ? await fetchPitchLeagues(PITCH_KEY).catch((e) => { console.warn('[catalogue] pitchapi failed:', e.message); return []; })
+      : [];
+    const goal = GOAL_KEY
+      ? await fetchGoalLeagues(GOAL_KEY).catch((e) => { console.warn('[catalogue] goal failed:', e.message); return []; })
+      : [];
+    if (PITCH_KEY && !pitch.length) console.warn('[catalogue] pitchapi returned no competitions');
+    if (GOAL_KEY && !goal.length) console.warn('[catalogue] goal returned no competitions (country ids or key)');
+    return buildCatalogue({ pitch, goal });
+  },
+});
+const goalStore = createGoalCache({
+  fetchFixtures: (k) => goalFixtures(k, GOAL_KEY),
+  fetchLive: () => goalLive(GOAL_KEY),
+});
+
+/** Merge datasets (Egypt from PitchAPI, Saudi from GOAL API) into one. */
+function mergeDatasets(parts, errors) {
+  const out = { leagues: [], teams: {}, matches: [], details: {}, standings: {}, scorers: {}, players: {}, news: [] };
+  for (const p of parts.filter(Boolean)) {
+    out.leagues.push(...(p.leagues ?? []));
+    Object.assign(out.teams, p.teams ?? {});
+    out.matches.push(...(p.matches ?? []));
+    Object.assign(out.details, p.details ?? {});
+    Object.assign(out.standings, p.standings ?? {});
+    Object.assign(out.scorers, p.scorers ?? {});
+  }
+  if (!out.leagues.length) return null;
+  return { ...out, updatedAt: new Date().toISOString(), source: 'arab', errors: errors.filter(Boolean) };
+}
+
+async function get(path) {
+  const res = await fetch(`${BASE}${path}`, { headers: { 'X-Auth-Token': KEY } });
+  if (!res.ok) throw new Error(`vendor ${res.status}`);
+  return res.json();
+}
+
+async function buildDataset() {
+  const from = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10);
+  const to = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+  const leagues = [];
+  const teams = {};
+  const matches = [];
+  const details = {};
+  const standings = {};
+  const scorers = {};
+
+  await Promise.all(Object.entries(CODES).map(async ([id, code]) => {
+    leagues.push({ id, name: NAMES[id], country: L('', ''), short: code, color: '#121722', colorAlt: '#B7FF3C', freeFeed: true });
+    try {
+      const [ms, table] = await Promise.all([
+        get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`),
+        get(`/competitions/${code}/standings?season=${new Date().getFullYear()}`).catch(() => null),
+      ]);
+      for (const m of ms.matches ?? []) {
+        const homeId = `${id}-${m.homeTeam.id}`;
+        const awayId = `${id}-${m.awayTeam.id}`;
+        for (const [tid, t] of [[homeId, m.homeTeam], [awayId, m.awayTeam]]) {
+          teams[tid] = {
+            id: tid, leagueId: id, name: L(t.name, t.name), short: t.tla ?? t.name.slice(0, 3),
+            city: L('', ''), colors: ['#2A3140', '#121722'],
+            stadium: L(m.venue ?? '', m.venue ?? ''), founded: 0, coach: L('', ''),
+          };
+        }
+        const st = status(m.status);
+        const match = {
+          id: `fd-${m.id}`, leagueId: id, homeId, awayId, kickoff: m.utcDate, status: st,
+          minute: m.minute ?? undefined,
+          homeScore: st === 'upcoming' ? null : m.score.fullTime.home,
+          awayScore: st === 'upcoming' ? null : m.score.fullTime.away,
+          round: L(`الجولة ${m.matchday ?? ''}`, `Matchday ${m.matchday ?? ''}`),
+          venue: L(m.venue ?? '', m.venue ?? ''),
+        };
+        matches.push(match);
+        details[match.id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
+      }
+      const rows = table?.standings?.[0]?.table;
+      if (rows) {
+        standings[id] = rows.map((r) => ({
+          teamId: `${id}-${r.team.id}`, played: r.playedGames, won: r.won, drawn: r.draw, lost: r.lost,
+          gf: r.goalsFor, ga: r.goalsAgainst, points: r.points,
+          form: (r.form ?? '').split(',').filter(Boolean).slice(-5),
+        }));
+      }
+      scorers[id] = [];
+    } catch {
+      /* one competition failing must not empty the whole feed */
+    }
+  }));
+
+  return {
+    leagues, teams, matches, details, standings, scorers,
+    players: {}, news: [],
+    updatedAt: new Date().toISOString(),
+    source: 'football-data.org',
+  };
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  const send = (code, body) => {
+    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*' });
+    res.end(JSON.stringify(body));
+  };
+
+  if (url.pathname === '/health') {
+    return send(200, {
+      ok: true,
+      feed: KEY ? 'configured' : 'missing FOOTBALL_DATA_KEY',
+      pitchapi: PITCH_KEY ? 'configured' : 'missing PITCHAPI_KEY',
+      goalapi: GOAL_KEY ? 'configured' : 'missing GOAL_API_KEY',
+    });
+  }
+
+  if (url.pathname === '/api/pitchapi/dataset') {
+    if (!PITCH_KEY) return send(503, { error: 'server has no PITCHAPI_KEY configured' });
+    try {
+      const body = await buildPitchDataset(PITCH_KEY, { cache: pitchStore });
+      return send(200, body);
+    } catch (e) {
+      return send(502, { error: String(e && e.message ? e.message : e) });
+    }
+  }
+
+  if (url.pathname === '/api/league') {
+    const provider = url.searchParams.get('provider') ?? '';
+    const vendorId = url.searchParams.get('id') ?? '';
+    const en = url.searchParams.get('name') ?? vendorId;
+    const ar = url.searchParams.get('ar') ?? en;
+    const countryEn = url.searchParams.get('country') ?? '';
+    if (!vendorId) return send(400, { error: 'missing id' });
+    if (provider === 'pitchapi' && !PITCH_KEY) return send(503, { error: 'server has no PITCHAPI_KEY configured' });
+    if (provider === 'goalapi' && !GOAL_KEY) return send(503, { error: 'server has no GOAL_API_KEY configured' });
+    const def = {
+      key: vendorId, id: vendorId, season: '2026/2027',
+      name: { ar, en }, country: { ar: countryEn, en: countryEn },
+      short: (en || 'LG').replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
+      color: '#121722', colorAlt: '#B7FF3C',
+    };
+    const key = `${provider}:${vendorId}`;
+    const hit = leagueCache.get(key);
+    if (hit && Date.now() - hit.at < 5 * 60_000) return send(200, hit.body);
+    try {
+      let body;
+      if (provider === 'pitchapi') {
+        const raw = await fetchLeagueById(vendorId, PITCH_KEY);
+        const part = mapPitchLeague(vendorId, raw, Date.now(), def);
+        body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: part.standings }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'pitchapi' };
+      } else if (provider === 'goalapi') {
+        const raw = await fetchFixturesById(vendorId, GOAL_KEY);
+        const part = mapGoalLeague(vendorId, raw, def);
+        let table = part.computed;
+        try {
+          const rows = await fetchStandingsById(vendorId, GOAL_KEY);
+          const mapped = mapGoalStandings(vendorId, rows, part.teams, def);
+          if (mapped.length) table = mapped;
+        } catch { /* computed table stands in */ }
+        body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: table }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'goalapi' };
+      } else {
+        return send(400, { error: 'unknown provider' });
+      }
+      leagueCache.set(key, { at: Date.now(), body });
+      return send(200, body);
+    } catch (e) {
+      if (hit) return send(200, { ...hit.body, stale: true });
+      return send(502, { error: String(e && e.message ? e.message : e) });
+    }
+  }
+
+  if (url.pathname === '/api/leagues') {
+    try {
+      const leagues = await catalogueCache.get({ force: url.searchParams.get('force') === '1' });
+      return send(200, { count: leagues.length, leagues });
+    } catch (e) {
+      return send(502, { error: String(e && e.message ? e.message : e) });
+    }
+  }
+
+  if (url.pathname === '/api/goalapi/dataset') {
+    if (!GOAL_KEY) return send(503, { error: 'server has no GOAL_API_KEY configured' });
+    const asked = (url.searchParams.get('leagues') ?? 'ksa').split(',').map((s) => s.trim()).filter(Boolean);
+    const keys = asked.filter((k) => ['egy', 'ksa'].includes(k));
+    try {
+      const body = await buildGoalDataset(GOAL_KEY, { keys: keys.length ? keys : ['ksa'], cache: goalStore });
+      return send(200, body);
+    } catch (e) {
+      return send(502, { error: String(e && e.message ? e.message : e) });
+    }
+  }
+
+  if (url.pathname === '/api/arab/dataset') {
+    if (!PITCH_KEY && !GOAL_KEY) return send(503, { error: 'server has neither PITCHAPI_KEY nor GOAL_API_KEY configured' });
+    const errors = [];
+    const [egypt, saudi] = await Promise.all([
+      PITCH_KEY
+        ? buildPitchDataset(PITCH_KEY, { keys: ['egy'], cache: pitchStore }).catch((e) => { errors.push(`pitchapi: ${e.message}`); return null; })
+        : (errors.push('pitchapi: missing key'), null),
+      GOAL_KEY
+        ? buildGoalDataset(GOAL_KEY, { keys: ['ksa'], cache: goalStore }).catch((e) => { errors.push(`goalapi: ${e.message}`); return null; })
+        : (errors.push('goalapi: missing key'), null),
+    ]);
+    const merged = mergeDatasets([egypt, saudi], errors);
+    if (!merged) return send(502, { error: errors.join('; ') || 'no data' });
+    return send(200, merged);
+  }
+
+  if (url.pathname !== '/api/dataset') return send(404, { error: 'not found' });
+  if (!KEY) return send(503, { error: 'server has no FOOTBALL_DATA_KEY configured' });
+
+  try {
+    if (!cache.body || Date.now() - cache.at > CACHE_MS) {
+      cache = { at: Date.now(), body: await buildDataset() };
+    }
+    return send(200, cache.body);
+  } catch (e) {
+    return send(502, { error: String(e && e.message ? e.message : e) });
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`vortex feed server on :${PORT} (vendor key ${KEY ? 'set' : 'NOT set'})`);
+});

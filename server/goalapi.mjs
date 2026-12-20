@@ -1,0 +1,386 @@
+/**
+ * GOAL API adapter (https://api.goal-api.com/v1), free tier.
+ *
+ * Key: GOAL_API_KEY from this server's environment only, sent as
+ * "Authorization: Bearer <key>". Never in the app bundle, never committed.
+ *
+ * Endpoints used (see docs/goalapi-shape.json):
+ *   GET /v1/fixtures?leagueId=<id>&from=YYYY-MM-DD&to=YYYY-MM-DD&limit=100
+ *   GET /v1/fixtures/live          (free plan allows it; 25 concurrent live caps)
+ *   GET /v1/standings/<leagueId>
+ *
+ * Fixtures carry matchStatus, matchMinute, matchPeriod, kickoffUtc and the
+ * halftime / penalty scores, so the live clock comes from matchMinute instead
+ * of the "kickoff + 2h" guess the OpenLigaDB adapter has to make.
+ *
+ * Verified against the captured shape: the two league ids, the fixture field
+ * names, and the fixture totals (Egypt 190, Saudi 306). NOT verified: the
+ * standings row shape (only the row counts, 55 for Egypt because the league is
+ * split into stages, 18 for Saudi, are known), pagination beyond limit=100, and
+ * any live response. The standings reader below therefore accepts several
+ * common field spellings and parses numbers from strings.
+ */
+
+export const GOAL_BASE = 'https://api.goal-api.com/v1';
+
+export const LEAGUES = [
+  {
+    key: 'egy', id: 'cmr77dwd000irrx06go0ax033', season: '2026/2027',
+    name: { ar: 'الدوري المصري', en: 'Egyptian Premier League' },
+    country: { ar: 'مصر', en: 'Egypt' },
+    short: 'EGY', color: '#C8102E', colorAlt: '#111111',
+  },
+  {
+    key: 'ksa', id: 'cmr77dvw600b9rx06euixf818', season: '2026/2027',
+    name: { ar: 'دوري روشن السعودي', en: 'Saudi Pro League' },
+    country: { ar: 'السعودية', en: 'Saudi Arabia' },
+    short: 'KSA', color: '#00563F', colorAlt: '#FFFFFF',
+  },
+];
+
+const L = (ar, en) => ({ ar, en });
+const norm = (s) => String(s || '').toLowerCase()
+  .replace(/\b(fc|sc|club|cf|saudi|al-|the)\b/g, ' ')
+  .replace(/[^a-z0-9\u0600-\u06FF ]+/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+/** Vendor English club name -> Arabic. Missing names fall back to English. */
+const AR_NAMES = {
+  'al ahly': 'الأهلي', 'ahly': 'الأهلي', 'zamalek': 'الزمالك', 'pyramids': 'بيراميدز',
+  'pyramids fc': 'بيراميدز', 'al masry': 'المصري', 'masry': 'المصري',
+  'ceramica cleopatra': 'سيراميكا كليوباترا', 'ceramica': 'سيراميكا كليوباترا',
+  'modern sport': 'مودرن سبورت', 'modern future': 'مودرن سبورت', 'future': 'مودرن سبورت',
+  'al ittihad alexandria': 'الاتحاد السكندري', 'ittihad alexandria': 'الاتحاد السكندري',
+  'smouha': 'سموحة', 'ismaily': 'الإسماعيلي', 'el ismaily': 'الإسماعيلي',
+  'tala ea el gaish': 'طلائع الجيش', 'talaea el gaish': 'طلائع الجيش', 'tala ea': 'طلائع الجيش',
+  'enppi': 'إنبي', 'national bank': 'البنك الأهلي', 'national bank of egypt': 'البنك الأهلي',
+  'pharco': 'فاركو', 'al mokawloon': 'المقاولون العرب', 'arab contractors': 'المقاولون العرب',
+  'mokawloon': 'المقاولون العرب', 'baladeyet el mahalla': 'بلدية المحلة', 'el gouna': 'الجونة',
+  'wadi degla': 'وادي دجلة', 'wadi degla fc': 'وادي دجلة', 'zed': 'زد', 'zed fc': 'زد',
+  'abo qir semad': 'أبو قير للأسمدة', 'petrojet': 'بتروجت', 'haras el hodoud': 'حرس الحدود',
+  'aswan': 'أسوان', 'olympic club': 'الأوليمبي', 'dakhleya': 'الداخلية',
+  'ghazl el mahalla': 'غزل المحلة', 'el sekka el hadid': 'السكة الحديد',
+  'kahraba ismailia': 'كهرباء الإسماعيلية', 'tersana': 'الترسانة',
+  'al hilal': 'الهلال', 'hilal': 'الهلال', 'al nassr': 'النصر', 'nassr': 'النصر',
+  'al ittihad': 'الاتحاد', 'ittihad': 'الاتحاد', 'al ahli': 'الأهلي', 'ahli': 'الأهلي',
+  'al shabab': 'الشباب', 'shabab': 'الشباب', 'al ettifaq': 'الاتفاق', 'ettifaq': 'الاتفاق',
+  'al taawoun': 'التعاون', 'taawoun': 'التعاون', 'al fateh': 'الفتح', 'fateh': 'الفتح',
+  'al fayha': 'الفيحاء', 'fayha': 'الفيحاء', 'al riyadh': 'الرياض', 'riyadh': 'الرياض',
+  'damac': 'ضمك', 'al khaleej': 'الخليج', 'khaleej': 'الخليج', 'al wehda': 'الوحدة',
+  'wehda': 'الوحدة', 'al raed': 'الرائد', 'raed': 'الرائد', 'al okhdood': 'الأخدود',
+  'okhdood': 'الأخدود', 'al hazem': 'الحزم', 'hazem': 'الحزم', 'abha': 'أبها',
+  'al diriyah': 'الدرعية', 'diriyah': 'الدرعية', 'al najma': 'النجمة', 'najma': 'النجمة',
+  'al kholood': 'الخلود', 'kholood': 'الخلود', 'al qadsiah': 'القادسية', 'qadsiah': 'القادسية',
+  'al orobah': 'العروبة', 'orobah': 'العروبة', 'al tai': 'الطائي', 'tai': 'الطائي',
+  'al batin': 'الباطن', 'batin': 'الباطن', 'neom': 'نيوم', 'neom sc': 'نيوم',
+  'al jabalain': 'الجبلاين', 'al ain': 'العين', 'al shoulla': 'الشعلة',
+};
+
+/** Clubs whose crest is bundled in the app (assets/crests/*.png). */
+const CREST_KEYS = {
+  'al ahly': 'ahly', 'ahly': 'ahly', 'zamalek': 'zam', 'pyramids': 'pyr', 'pyramids fc': 'pyr',
+  'al masry': 'mas', 'masry': 'mas', 'ceramica cleopatra': 'cer', 'ceramica': 'cer',
+  'modern sport': 'fut', 'modern future': 'fut', 'future': 'fut',
+  'al ittihad alexandria': 'itt', 'ittihad alexandria': 'itt', 'smouha': 'smo',
+  'ismaily': 'ism', 'el ismaily': 'ism',
+};
+
+const PALETTE = [
+  ['#D2122E', '#FFFFFF'], ['#0B3D91', '#C9A227'], ['#00843D', '#FFFFFF'], ['#00563F', '#FFFFFF'],
+  ['#F5A623', '#111111'], ['#1B3C8C', '#FFFFFF'], ['#0D47A1', '#FFFFFF'], ['#E4002B', '#111111'],
+  ['#6A1B9A', '#FFFFFF'], ['#F9A825', '#111111'],
+];
+
+const num = (v) => {
+  if (v === null || v === undefined || v === '') return null;
+  const digits = String(v).replace(/[^0-9.-]/g, '');
+  // "Not Started", "TBD" and friends carry no number: never read them as 0
+  if (digits === '' || digits === '-' || digits === '.') return null;
+  const n = Number(digits);
+  return Number.isFinite(n) ? n : null;
+};
+
+export const mapStatus = (s) => {
+  const v = String(s || '').toUpperCase();
+  if (['FINISHED', 'FT', 'AET', 'PEN', 'AWARDED'].includes(v)) return 'finished';
+  if (['POSTPONED', 'CANC', 'CANCELLED', 'ABANDONED', 'SUSPENDED', 'INT'].includes(v)) return 'postponed';
+  if (['LIVE', '1H', '2H', 'HT', 'ET', 'P', 'BT', 'IN_PLAY', 'INPLAY'].includes(v)) return 'live';
+  return 'upcoming';
+};
+
+/** Live clock from matchMinute (number or numeric string; "Not Started" is null). */
+export const liveMinute = (f) => {
+  const m = num(f?.matchMinute);
+  if (m !== null && m >= 0) return m;
+  const elapsed = num(f?.matchElapsed);
+  return elapsed !== null && elapsed >= 0 ? elapsed : undefined;
+};
+
+const teamKey = (leagueKey, id) => `go-${leagueKey}-${id}`;
+
+/** One league's fixtures -> the app's Dataset pieces. Pure, so it can be tested. */
+export function mapLeague(leagueKey, fixtures, defOverride = null) {
+  const def = defOverride ?? LEAGUES.find((l) => l.key === leagueKey);
+  if (!def) throw new Error(`unknown league ${leagueKey}`);
+  const leagueId = `go-${def.key}`;
+  const teams = {};
+  const matches = [];
+  const details = {};
+  const table = new Map();
+  let logoUrl = null;
+
+  const touch = (id, name, badge) => {
+    const key = teamKey(def.key, id ?? norm(name));
+    if (!teams[key]) {
+      const n = norm(name);
+      const idx = Object.keys(teams).length;
+      teams[key] = {
+        id: key, leagueId,
+        name: L(AR_NAMES[n] ?? name, name),
+        short: String(name || '').replace(/[^A-Za-z\u0600-\u06FF ]/g, '').split(/\s+/)
+          .filter(Boolean).map((w) => w[0]).join('').slice(0, 3).toUpperCase(),
+        city: def.country,
+        colors: PALETTE[idx % PALETTE.length],
+        stadium: L('', ''), founded: 0, coach: L('', ''),
+        glyph: idx % 20,
+        crestKey: CREST_KEYS[n],
+        crestUrl: badge || undefined,
+      };
+      table.set(key, { teamId: key, played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, points: 0, form: [] });
+    }
+    return key;
+  };
+
+  for (const f of (Array.isArray(fixtures) ? fixtures : fixtures ? [fixtures] : [])) {
+    if (!f || !f.homeTeamId || !f.awayTeamId) continue;
+    const homeId = touch(f.homeTeamId, f.homeTeam?.name ?? f.homeTeamName, f.teamHomeBadge ?? f.homeTeam?.badge);
+    const awayId = touch(f.awayTeamId, f.awayTeam?.name ?? f.awayTeamName, f.teamAwayBadge ?? f.awayTeam?.badge);
+    const status = mapStatus(f.matchStatus);
+    const scored = status === 'finished' || status === 'live';
+    const hs = scored ? num(f.homeTeamScore ?? f.homeTeamFtScore) : null;
+    const as = scored ? num(f.awayTeamScore ?? f.awayTeamFtScore) : null;
+    const id = `go-${def.key}-${f.id}`;
+    if (!logoUrl && f.leagueLogo) logoUrl = f.leagueLogo;
+
+    matches.push({
+      id, leagueId, homeId, awayId,
+      kickoff: new Date(f.kickoffUtc || f.matchDate).toISOString(),
+      status,
+      minute: status === 'live' ? liveMinute(f) : undefined,
+      homeScore: hs, awayScore: as,
+      round: L(f.matchRound ? `الجولة ${f.matchRound}` : '', f.matchRound ? `Matchday ${f.matchRound}` : ''),
+      venue: L(f.matchStadium ?? '', f.matchStadium ?? ''),
+    });
+    details[id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
+
+    if (status === 'finished' && hs !== null && as !== null) {
+      const h = table.get(homeId);
+      const a = table.get(awayId);
+      h.played += 1; a.played += 1;
+      h.gf += hs; h.ga += as; a.gf += as; a.ga += hs;
+      if (hs > as) { h.won += 1; h.points += 3; a.lost += 1; h.form.push('W'); a.form.push('L'); }
+      else if (hs < as) { a.won += 1; a.points += 3; h.lost += 1; h.form.push('L'); a.form.push('W'); }
+      else { h.drawn += 1; a.drawn += 1; h.points += 1; a.points += 1; h.form.push('D'); a.form.push('D'); }
+    }
+  }
+
+  const computed = Array.from(table.values()).sort(
+    (x, y) => y.points - x.points || (y.gf - y.ga) - (x.gf - x.ga) || y.gf - x.gf,
+  );
+  for (const row of computed) row.form = row.form.slice(-5);
+
+  return {
+    league: {
+      id: leagueId, name: def.name, country: def.country, short: def.short,
+      color: def.color, colorAlt: def.colorAlt, freeFeed: true,
+      logoUrl: logoUrl ?? undefined,
+    },
+    teams, matches, details, computed,
+  };
+}
+
+/**
+ * Standings rows -> StandingRow[], keeping the provider's stage/group so the app
+ * can render the Egyptian championship and relegation groups as separate tables.
+ * The row shape is read defensively (several spellings accepted) because no
+ * standings row was captured, only the row counts.
+ */
+export function mapStandings(leagueKey, rows, teams, defOverride = null) {
+  const def = defOverride ?? LEAGUES.find((l) => l.key === leagueKey);
+  const out = [];
+  for (const r of rows ?? []) {
+    if (!r) continue;
+    const team = r.team && typeof r.team === 'object' ? r.team : null;
+    const name = r.teamName ?? r.name ?? team?.name ?? (typeof r.team === 'string' ? r.team : '');
+    const id = r.teamId ?? team?.id ?? r.id ?? norm(name);
+    const key = teamKey(def.key, id);
+    if (!teams[key]) continue; // a club the fixtures never introduced
+    const stage = r.stageName ?? r.stage ?? r.groupName ?? r.group ?? null;
+    out.push({
+      teamId: key,
+      played: num(r.played ?? r.matchesPlayed ?? r.gamesPlayed ?? r.playedGames ?? r.mp) ?? 0,
+      won: num(r.win ?? r.won ?? r.wins ?? r.w) ?? 0,
+      drawn: num(r.draw ?? r.drawn ?? r.draws ?? r.d) ?? 0,
+      lost: num(r.loss ?? r.lost ?? r.losses ?? r.l) ?? 0,
+      gf: num(r.goalsFor ?? r.goals_for ?? r.scored ?? r.gf ?? r.forGoals) ?? 0,
+      ga: num(r.goalsAgainst ?? r.goals_against ?? r.conceded ?? r.ga ?? r.againstGoals) ?? 0,
+      points: num(r.points ?? r.pts ?? r.point) ?? 0,
+      form: [],
+      ...(stage ? { stage: { ar: String(stage), en: String(stage) } } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Is this fixture worth polling? Accepts a raw vendor fixture (matchStatus /
+ * kickoffUtc) or an already mapped match (status / kickoff), because the cache
+ * holds raw fixtures.
+ */
+export function fixtureOpen(f, now = Date.now()) {
+  const status = mapStatus(f?.matchStatus ?? f?.status);
+  if (status === 'finished' || status === 'postponed') return false;
+  const raw = f?.kickoffUtc ?? f?.kickoff ?? f?.matchDate;
+  const t = new Date(raw).getTime();
+  if (!Number.isFinite(t)) return false;
+  return t > now - 3 * 3600_000 && t < now + 6 * 3600_000;
+}
+
+/** Worth polling only while a fixture is live or close to kickoff. */
+export function hasOpenMatch(matches, now = Date.now()) {
+  return (matches ?? []).some((m) => fixtureOpen(m, now));
+}
+
+async function call(path, apiKey) {
+  const res = await fetch(`${GOAL_BASE}${path}`, {
+    headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
+  });
+  if (!res.ok) throw new Error(`goal-api ${res.status}`);
+  const body = await res.json();
+  return Array.isArray(body) ? body : body.data ?? body.fixtures ?? body.response ?? [];
+}
+
+export function fetchFixtures(leagueKey, apiKey, { from, to, limit = 100 } = {}) {
+  const def = LEAGUES.find((l) => l.key === leagueKey);
+  if (!def) throw new Error(`unknown league ${leagueKey}`);
+  const f = from ?? `${new Date().getFullYear()}-07-01`;
+  const t = to ?? `${new Date().getFullYear() + 1}-06-30`;
+  return call(`/fixtures?leagueId=${def.id}&from=${f}&to=${t}&limit=${limit}`, apiKey);
+}
+
+export const fetchLive = (apiKey) => call('/fixtures/live', apiKey);
+
+/** Any GOAL competition by vendor id, for leagues outside the fixed list. */
+export function fetchFixturesById(leagueId, apiKey, { from, to, limit = 100 } = {}) {
+  const f = from ?? `${new Date().getFullYear()}-07-01`;
+  const t = to ?? `${new Date().getFullYear() + 1}-06-30`;
+  return call(`/fixtures?leagueId=${encodeURIComponent(leagueId)}&from=${f}&to=${t}&limit=${limit}`, apiKey);
+}
+
+export function fetchStandingsById(leagueId, apiKey) {
+  return call(`/standings/${encodeURIComponent(leagueId)}`, apiKey);
+}
+
+export function fetchStandings(leagueKey, apiKey) {
+  const def = LEAGUES.find((l) => l.key === leagueKey);
+  if (!def) throw new Error(`unknown league ${leagueKey}`);
+  return call(`/standings/${def.id}`, apiKey);
+}
+
+/**
+ * Cache. Fixtures change slowly; the live endpoint is rate limited (1,000
+ * requests/day, 25 concurrent live matches on the free plan), so it is polled
+ * at most every 30 s and only while this league has an open match, and its
+ * response is applied only to fixtures already in the list.
+ */
+export function createCache({ fetchFixtures: getFixtures, fetchLive: getLive, now = () => Date.now() }) {
+  const state = new Map();
+  const LIVE_MS = 30_000;
+  const OPEN_MS = 60_000;
+  const IDLE_MS = 10 * 60_000;
+
+  async function fixturesFor(key, { force = false } = {}) {
+    const s = state.get(key);
+    const t = now();
+    const ttl = s && hasOpenMatch(s.matches, t) ? OPEN_MS : IDLE_MS;
+    if (!force && s && t - s.at < ttl) return s;
+    try {
+      const list = await getFixtures(key);
+      const next = { matches: list, at: t, liveAt: s?.liveAt ?? 0 };
+      state.set(key, next);
+      return next;
+    } catch (e) {
+      if (s) return s; // keep the last good fixtures
+      throw e;
+    }
+  }
+
+  /** Overlay live scores on the fixtures we already hold. Never fetches a league. */
+  async function withLive(key) {
+    const s = await fixturesFor(key);
+    const t = now();
+    if (!hasOpenMatch(s.matches, t) || t - s.liveAt < LIVE_MS) return s.matches;
+    try {
+      const live = await getLive();
+      const byId = new Map();
+      for (const f of live ?? []) byId.set(f.id ?? f.apiId, f);
+      s.matches = s.matches.map((f) => {
+        const hit = byId.get(f.id) ?? byId.get(f.apiId);
+        if (!hit) return f;
+        const status = mapStatus(hit.matchStatus);
+        if (status === 'upcoming' || status === 'postponed') return f;
+        const hs = num(hit.homeTeamScore ?? hit.homeTeamFtScore);
+        const as = num(hit.awayTeamScore ?? hit.awayTeamFtScore);
+        return {
+          ...f,
+          matchStatus: hit.matchStatus ?? f.matchStatus,
+          matchMinute: hit.matchMinute ?? f.matchMinute,
+          homeTeamScore: hs ?? f.homeTeamScore,
+          awayTeamScore: as ?? f.awayTeamScore,
+        };
+      });
+      s.liveAt = t;
+    } catch {
+      /* a live hiccup must not blank the fixtures */
+    }
+    return s.matches;
+  }
+
+  return { fixturesFor, withLive, _state: state };
+}
+
+export async function buildGoalDataset(apiKey, { keys = ['ksa'], cache } = {}) {
+  if (!apiKey) throw new Error('server has no GOAL_API_KEY configured');
+  const c = cache ?? createCache({
+    fetchFixtures: (k) => fetchFixtures(k, apiKey),
+    fetchLive: () => fetchLive(apiKey),
+  });
+  const out = { leagues: [], teams: {}, matches: [], details: {}, standings: {}, scorers: {}, players: {}, news: [] };
+  const errors = [];
+
+  for (const key of keys) {
+    try {
+      const raw = await c.withLive(key);
+      const part = mapLeague(key, raw);
+      let table = part.computed;
+      try {
+        const rows = await fetchStandings(key, apiKey);
+        const mapped = mapStandings(key, rows, part.teams);
+        if (mapped.length) table = mapped;
+      } catch (e) {
+        errors.push(`${key} standings: ${e && e.message ? e.message : e}`);
+      }
+      out.leagues.push(part.league);
+      Object.assign(out.teams, part.teams);
+      out.matches.push(...part.matches);
+      Object.assign(out.details, part.details);
+      out.standings[part.league.id] = table;
+      out.scorers[part.league.id] = [];
+    } catch (e) {
+      errors.push(`${key}: ${e && e.message ? e.message : e}`);
+    }
+  }
+  if (!out.leagues.length) throw new Error(errors.join('; ') || 'goal-api returned nothing');
+  return { ...out, updatedAt: new Date().toISOString(), source: 'goalapi', errors };
+}
