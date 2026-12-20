@@ -1,3 +1,5 @@
+import { normName } from './norm.mjs';
+
 import { unwrapList } from './unwrap.mjs';
 
 /**
@@ -40,17 +42,20 @@ export const LEAGUES = [
 ];
 
 const L = (ar, en) => ({ ar, en });
-const norm = (s) => String(s || '').toLowerCase()
-  .replace(/\b(fc|sc|club|cf|saudi|al-|the)\b/g, ' ')
-  .replace(/[^a-z0-9\u0600-\u06FF ]+/g, ' ')
-  .replace(/\s+/g, ' ')
-  .trim();
+const norm = normName;
 
 /** Vendor English club name -> Arabic name. Anything missing falls back to English. */
-const AR_NAMES = {
+/**
+ * Keys are the *normalised* club name (see server/norm.mjs): lowercase, no
+ * fc/sc/club/cf/saudi/the, no punctuation, single spaces. A key written any
+ * other way can never match, so scripts/test-aliases.mjs fails on one instead of
+ * letting it silently render English.
+ */
+export const AR_NAMES = {
+  'olympic': 'الأوليمبي', 'olympic el qanah': 'أولمبيك القناة',
   // Egypt
   'al ahly': 'الأهلي', 'ahly': 'الأهلي', 'zamalek': 'الزمالك', 'pyramids': 'بيراميدز',
-  'pyramids fc': 'بيراميدز', 'al masry': 'المصري', 'ceramica cleopatra': 'سيراميكا كليوباترا',
+  'al masry': 'المصري', 'ceramica cleopatra': 'سيراميكا كليوباترا',
   'ceramica': 'سيراميكا كليوباترا', 'modern sport': 'مودرن سبورت', 'future': 'مودرن سبورت',
   'modern future': 'مودرن سبورت', 'al ittihad alexandria': 'الاتحاد السكندري',
   'ittihad alexandria': 'الاتحاد السكندري', 'smouha': 'سموحة', 'ismaily': 'الإسماعيلي',
@@ -58,13 +63,13 @@ const AR_NAMES = {
   'talaea el gaish': 'طلائع الجيش', 'enppi': 'إنبي', 'national bank': 'البنك الأهلي',
   'national bank of egypt': 'البنك الأهلي', 'pharco': 'فاركو', 'al mokawloon': 'المقاولون العرب',
   'mokawloon': 'المقاولون العرب', 'baladeyet el mahalla': 'بلدية المحلة',
-  'el gouna': 'الجونة', 'wadi degla': 'وادي دجلة', 'wadi degla fc': 'وادي دجلة',
-  'zed': 'زد', 'zed fc': 'زد', 'abo qir semad': 'أبو قير للأسمدة', 'petrojet': 'بتروجت',
-  'haras el hodoud': 'حرس الحدود', 'aswan': 'أسوان', 'olympic club': 'الأوليمبي',
+  'el gouna': 'الجونة', 'wadi degla': 'وادي دجلة',
+  'zed': 'زد', 'abo qir semad': 'أبو قير للأسمدة', 'petrojet': 'بتروجت',
+  'haras el hodoud': 'حرس الحدود', 'aswan': 'أسوان',
   // clubs the live 2026/27 feed returns under names the map did not cover
   'asyut petroleum': 'بترول أسيوط', 'suez petrojet': 'بتروجت',
   'al mokawloon al arab': 'المقاولون العرب', 'ghazl al mahalla': 'غزل المحلة',
-  'olympic el qanah fc': 'أولمبيك القناة', 'al sharkeyah enppi': 'إنبي',
+  'al sharkeyah enppi': 'إنبي',
   'dakhleya': 'الداخلية', 'ghazl el mahalla': 'غزل المحلة', 'el sekka el hadid': 'السكة الحديد',
   'kahraba ismailia': 'كهرباء الإسماعيلية', 'tersana': 'الترسانة', 'el entag el harby': 'الإنتاج الحربي',
   // Saudi Arabia
@@ -75,12 +80,17 @@ const AR_NAMES = {
   'abha': 'أبها', 'al diriyah': 'الدرعية', 'al najma': 'النجمة', 'al kholood': 'الخلود',
   'al qadsiah': 'القادسية', 'al orobah': 'العروبة', 'al tai': 'الطائي', 'al batin': 'الباطن',
   'al jabalain': 'الجبلاين', 'al ain': 'العين', 'al shoulla': 'الشعلة',
-  'olympic el qanah': 'أولمبيك القناة', 'olympic': 'الأوليمبي',
 };
 
 /** Clubs whose crest is already bundled in the app (assets/crests/*.png). */
-const CREST_KEYS = {
-  'al ahly': 'ahly', 'ahly': 'ahly', 'zamalek': 'zam', 'pyramids': 'pyr', 'pyramids fc': 'pyr',
+/**
+ * Keys are the *normalised* club name (see server/norm.mjs): lowercase, no
+ * fc/sc/club/cf/saudi/the, no punctuation, single spaces. A key written any
+ * other way can never match, so scripts/test-aliases.mjs fails on one instead of
+ * letting it silently render English.
+ */
+export const CREST_KEYS = {
+  'al ahly': 'ahly', 'ahly': 'ahly', 'zamalek': 'zam', 'pyramids': 'pyr',
   'al masry': 'mas', 'ceramica cleopatra': 'cer', 'ceramica': 'cer', 'modern sport': 'fut',
   'future': 'fut', 'modern future': 'fut', 'al ittihad alexandria': 'itt',
   'ittihad alexandria': 'itt', 'smouha': 'smo', 'ismaily': 'ism', 'el ismaily': 'ism',

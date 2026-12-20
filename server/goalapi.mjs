@@ -21,6 +21,8 @@
  * common field spellings and parses numbers from strings.
  */
 
+import { normName } from './norm.mjs';
+
 export const GOAL_BASE = 'https://api.goal-api.com/v1';
 
 export const LEAGUES = [
@@ -39,16 +41,19 @@ export const LEAGUES = [
 ];
 
 const L = (ar, en) => ({ ar, en });
-const norm = (s) => String(s || '').toLowerCase()
-  .replace(/\b(fc|sc|club|cf|saudi|al-|the)\b/g, ' ')
-  .replace(/[^a-z0-9\u0600-\u06FF ]+/g, ' ')
-  .replace(/\s+/g, ' ')
-  .trim();
+const norm = normName;
 
 /** Vendor English club name -> Arabic. Missing names fall back to English. */
-const AR_NAMES = {
+/**
+ * Keys are the *normalised* club name (see server/norm.mjs): lowercase, no
+ * fc/sc/club/cf/saudi/the, no punctuation, single spaces. A key written any
+ * other way can never match, so scripts/test-aliases.mjs fails on one instead of
+ * letting it silently render English.
+ */
+export const AR_NAMES = {
+  'olympic': 'الأوليمبي', 'olympic el qanah': 'أولمبيك القناة', 'neom': 'نيوم',
   'al ahly': 'الأهلي', 'ahly': 'الأهلي', 'zamalek': 'الزمالك', 'pyramids': 'بيراميدز',
-  'pyramids fc': 'بيراميدز', 'al masry': 'المصري', 'masry': 'المصري',
+  'al masry': 'المصري', 'masry': 'المصري',
   'ceramica cleopatra': 'سيراميكا كليوباترا', 'ceramica': 'سيراميكا كليوباترا',
   'modern sport': 'مودرن سبورت', 'modern future': 'مودرن سبورت', 'future': 'مودرن سبورت',
   'al ittihad alexandria': 'الاتحاد السكندري', 'ittihad alexandria': 'الاتحاد السكندري',
@@ -57,12 +62,12 @@ const AR_NAMES = {
   'enppi': 'إنبي', 'national bank': 'البنك الأهلي', 'national bank of egypt': 'البنك الأهلي',
   'pharco': 'فاركو', 'al mokawloon': 'المقاولون العرب', 'arab contractors': 'المقاولون العرب',
   'mokawloon': 'المقاولون العرب', 'baladeyet el mahalla': 'بلدية المحلة', 'el gouna': 'الجونة',
-  'wadi degla': 'وادي دجلة', 'wadi degla fc': 'وادي دجلة', 'zed': 'زد', 'zed fc': 'زد',
+  'wadi degla': 'وادي دجلة', 'zed': 'زد',
   'abo qir semad': 'أبو قير للأسمدة', 'petrojet': 'بتروجت', 'haras el hodoud': 'حرس الحدود',
-  'aswan': 'أسوان', 'olympic club': 'الأوليمبي', 'dakhleya': 'الداخلية',
+  'aswan': 'أسوان', 'dakhleya': 'الداخلية',
   'asyut petroleum': 'بترول أسيوط', 'suez petrojet': 'بتروجت',
   'al mokawloon al arab': 'المقاولون العرب', 'ghazl al mahalla': 'غزل المحلة',
-  'olympic el qanah fc': 'أولمبيك القناة', 'al sharkeyah enppi': 'إنبي', 'al faisaly': 'الفيصلي',
+  'al sharkeyah enppi': 'إنبي', 'al faisaly': 'الفيصلي',
   'ghazl el mahalla': 'غزل المحلة', 'el sekka el hadid': 'السكة الحديد',
   'kahraba ismailia': 'كهرباء الإسماعيلية', 'tersana': 'الترسانة',
   'al hilal': 'الهلال', 'hilal': 'الهلال', 'al nassr': 'النصر', 'nassr': 'النصر',
@@ -76,14 +81,19 @@ const AR_NAMES = {
   'al diriyah': 'الدرعية', 'diriyah': 'الدرعية', 'al najma': 'النجمة', 'najma': 'النجمة',
   'al kholood': 'الخلود', 'kholood': 'الخلود', 'al qadsiah': 'القادسية', 'qadsiah': 'القادسية',
   'al orobah': 'العروبة', 'orobah': 'العروبة', 'al tai': 'الطائي', 'tai': 'الطائي',
-  'al batin': 'الباطن', 'batin': 'الباطن', 'neom': 'نيوم', 'neom sc': 'نيوم',
+  'al batin': 'الباطن', 'batin': 'الباطن', 'neom': 'نيوم',
   'al jabalain': 'الجبلاين', 'al ain': 'العين', 'al shoulla': 'الشعلة',
-  'olympic el qanah': 'أولمبيك القناة', 'olympic': 'الأوليمبي', 'neom': 'نيوم',
 };
 
 /** Clubs whose crest is bundled in the app (assets/crests/*.png). */
-const CREST_KEYS = {
-  'al ahly': 'ahly', 'ahly': 'ahly', 'zamalek': 'zam', 'pyramids': 'pyr', 'pyramids fc': 'pyr',
+/**
+ * Keys are the *normalised* club name (see server/norm.mjs): lowercase, no
+ * fc/sc/club/cf/saudi/the, no punctuation, single spaces. A key written any
+ * other way can never match, so scripts/test-aliases.mjs fails on one instead of
+ * letting it silently render English.
+ */
+export const CREST_KEYS = {
+  'al ahly': 'ahly', 'ahly': 'ahly', 'zamalek': 'zam', 'pyramids': 'pyr',
   'al masry': 'mas', 'masry': 'mas', 'ceramica cleopatra': 'cer', 'ceramica': 'cer',
   'modern sport': 'fut', 'modern future': 'fut', 'future': 'fut',
   'al ittihad alexandria': 'itt', 'ittihad alexandria': 'itt', 'smouha': 'smo',

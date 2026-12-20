@@ -99,6 +99,24 @@ const FEED_IDS = {
   'goalapi:cmr77dwd000irrx06go0ax033': 'go-egy',
 };
 
+/**
+ * Which league id the app's dataset actually serves, by competition rather than
+ * by vendor row. Egypt is served by PitchAPI (pa-egy) and Saudi by GOAL
+ * (go-ksa) no matter which provider listed the competition, so a card that
+ * pointed at its own vendor id opened an empty table.
+ */
+const SERVED_LEAGUES = [
+  { feed: 'pa-egy', country: 'egypt', names: ['premier league', 'egyptian premier league', 'egyptian league'] },
+  { feed: 'go-ksa', country: 'saudi arabia', names: ['saudi pro league', 'saudi league', 'roshn saudi league', 'saudi premier league'] },
+];
+
+export function servedFeedId(entry) {
+  const country = norm(entry?.country?.en ?? '');
+  const name = norm(entry?.name?.en ?? '');
+  const hit = SERVED_LEAGUES.find((s) => s.names.includes(name) && (!country || country === s.country));
+  return hit ? hit.feed : null;
+}
+
 const pick = (o, keys) => keys.map((k) => o?.[k]).find((v) => v !== undefined && v !== null && v !== '');
 
 /** One vendor row -> a catalogue entry (or null when it is not a league we can use). */
@@ -145,6 +163,9 @@ export function buildCatalogue({ pitch = [], goal = [] } = {}) {
     for (const row of rows ?? []) {
       const entry = mapLeagueRow(row, provider);
       if (!entry) continue;
+      // The served id wins: a vendor row can point at a feed the app does not
+      // serve (GOAL's Egypt row), which opened an empty table.
+      entry.feedId = servedFeedId(entry) ?? entry.feedId;
       // same English name in two countries is two competitions (Premier League in
       // England and in Egypt), so the country is part of the key
       const key = `${canonicalName(entry.name.en)}|${norm(entry.country.en)}`;
