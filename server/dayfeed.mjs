@@ -42,6 +42,7 @@ export const DAY_COUNTRY_ORDER = ['Egypt', 'Saudi Arabia'];
  */
 export const DAY_ALIASES = {
   'pa-egy': 'egy',
+  'pa-ksa': 'ksa',
   'go-ksa': 'ksa',
   'egyptian premier league': 'egy',
   'saudi pro league': 'ksa',
@@ -153,6 +154,10 @@ export function buildDay({
       colorAlt: part.colorAlt,
       logoUrl: part.logoUrl,
       provider: part.provider,
+      // Which source answered, when a part came from a second provider because
+      // the first refused. Absent on a normal part.
+      ...(part.source ? { source: part.source } : {}),
+      ...(part.fallback ? { fallback: true } : {}),
       delayed: Boolean(part.delayed),
       count: forDay.length,
       live: forDay.filter((m) => m.status === 'live' || m.status === 'ht').length,

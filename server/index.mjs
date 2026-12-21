@@ -41,6 +41,7 @@
 import http from 'node:http';
 import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs';
 import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
+import { pitchSaudiPart } from './ksa-fallback.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, DEFAULT_TZ } from './dayfeed.mjs';
 import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES } from './footballdata.mjs';
@@ -485,10 +486,29 @@ async function arabParts() {
     }
   }
   if (GOAL_KEY) {
+    // GOAL first: it owns the Saudi fixtures, the scores and the table. When it
+    // refuses or answers empty, the league does not disappear - PitchAPI's Saudi
+    // fixtures answer instead, after the dedupe rules in server/ksa-fallback.mjs.
+    // The part says which source answered, so a league that looks odd can be
+    // traced back to the provider that filled it.
+    let goalPart = null;
+    let goalError = null;
     try {
-      out.push(...partsFromDataset(await buildGoalDataset(GOAL_KEY, { keys: ['ksa'], cache: goalStore }), 'goalapi'));
+      const parts = partsFromDataset(await buildGoalDataset(GOAL_KEY, { keys: ['ksa'], cache: goalStore }), 'goalapi');
+      goalPart = parts.find((p) => (p.matches ?? []).length) ?? null;
     } catch (e) {
-      out.push({ id: 'ksa', name: L('السعودية', 'Saudi Arabia'), country: L('السعودية', 'Saudi Arabia'), provider: 'goalapi', matches: [], teams: {}, error: String(e.message ?? e) });
+      goalError = String(e?.message ?? e);
+    }
+    if (goalPart) {
+      out.push(goalPart);
+    } else {
+      const fb = await pitchSaudiPart({ key: PITCH_KEY, cache: pitchSeasonCache });
+      const usable = (fb.matches ?? []).length > 0;
+      out.push({
+        ...fb,
+        goalError: goalError ?? 'goal returned no saudi fixtures',
+        ...(usable ? {} : { error: fb.error ?? goalError ?? 'no saudi fixtures from either source' }),
+      });
     }
   }
   return out;
