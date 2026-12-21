@@ -40,6 +40,7 @@ import {
 import { AR_CLUBS } from './club-names.mjs';
 import { AR_NAMES as PITCH_AR_NAMES, LEAGUES as PITCH_LEAGUES } from './pitchapi.mjs';
 import { venueLabel } from './venues.mjs';
+import { attachTifoRatings } from './tifo.mjs';
 import { normName } from './norm.mjs';
 
 const L = (ar, en) => ({ ar, en });
@@ -851,6 +852,22 @@ export async function buildMatchDetail({
           base.notes.push(`pitchapi h2h unavailable: ${String(e?.message ?? e)}`);
         }
 
+        // Per-player ratings from tifo, when this fixture resolves to exactly one
+        // of theirs. A miss leaves every starter without a rating, and the badge
+        // simply does not draw.
+        let ratingReport = null;
+        if (pitch.lineups) {
+          try {
+            ratingReport = await attachTifoRatings({
+              leagueKey: String(leagueId || '').replace(/^pa-/, '').replace(/-.*$/, ''),
+              kickoff: m.kickoff,
+              homeName: m.homeTeam?.name,
+              awayName: m.awayTeam?.name,
+              lineups: pitch.lineups,
+              fetchImpl,
+            });
+          } catch { ratingReport = null; }
+        }
         const paFixture = m.homeTeam && m.awayTeam
           ? {
             id,
@@ -876,7 +893,7 @@ export async function buildMatchDetail({
             fixture: paFixture,
             teams: { [paFixture.homeId]: paTeam(m.homeTeam), [paFixture.awayId]: paTeam(m.awayTeam) },
           } : {}),
-          detail: { ...emptyDetail(), events: pitch.events, stats: pitch.stats, lineups: pitch.lineups, form: paForm, h2h: paH2H, h2hAggregate: paH2HAggregate },
+          detail: { ...emptyDetail(), events: pitch.events, stats: pitch.stats, lineups: pitch.lineups, form: paForm, h2h: paH2H, h2hAggregate: paH2HAggregate, ...(ratingReport?.suspicious?.length ? { ratingFlags: ratingReport.suspicious } : {}) },
           timelineSource: pitch.events.length ? 'pitchapi' : 'none',
           timelineReconciled: pitch.reconciled,
           sections: { ...SECTIONS_EMPTY, ...pitch.sections },
@@ -1223,6 +1240,20 @@ export async function buildMatchDetail({
     ? [...events, ...markers].sort((a, b) => (a.sortKey ?? a.minute ?? 999) - (b.sortKey ?? b.minute ?? 999))
     : mapped.detail.events;
 
+  let ratingReport = null;
+  if (pitchLineups) {
+    try {
+      ratingReport = await attachTifoRatings({
+        leagueKey: league,
+        kickoff: raw?.utcDate,
+        homeName: raw?.homeTeam?.name,
+        awayName: raw?.awayTeam?.name,
+        lineups: pitchLineups,
+        fetchImpl,
+      });
+    } catch { ratingReport = null; }
+  }
+
   // The fixture itself, in the app's own shape, so a deep link to a match the
   // day feed no longer carries still has a match to open.
   const appId = (vendorId) => `${league}-${vendorId}`;
@@ -1272,7 +1303,7 @@ export async function buildMatchDetail({
       [fixture.homeId]: appTeam(raw?.homeTeam),
       [fixture.awayId]: appTeam(raw?.awayTeam),
     },
-    detail: { ...mapped.detail, events: timeline, stats: pitchStats ?? espnStats, lineups: pitchLineups, h2h, h2hAggregate, h2hWindow, form },
+    detail: { ...mapped.detail, events: timeline, stats: pitchStats ?? espnStats, lineups: pitchLineups, h2h, h2hAggregate, h2hWindow, form, ...(ratingReport?.suspicious?.length ? { ratingFlags: ratingReport.suspicious } : {}) },
     timelineSource: eventsSource,
     pitchTwinId,
     timelineReconciled: reconciled,

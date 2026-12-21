@@ -102,3 +102,149 @@ export async function tifoScorersFor(key, teams, { fetchImpl = fetch } = {}) {
     return { scorers: [], rejected: `tifo unavailable: ${String(e?.message ?? e)}` };
   }
 }
+
+/**
+ * Per-player match ratings, for the formation view.
+ *
+ * tifo's match file carries a rating per starter - a real 0-10 score beside the
+ * role, the shirt number and the same pitch coordinates we already use. No other
+ * provider we hold has one: PitchAPI has no ratings endpoint, GOAL has nothing
+ * per player, and ESPN's roster carries fifteen counting stats and no rating.
+ *
+ * Two rules, because a badge on the wrong man is worse than no badge:
+ *  1. a rating attaches only when the tifo player matches ours on NAME and SHIRT
+ *     NUMBER;
+ *  2. the whole side has to look like one scale. A blank, a zero, or a value
+ *     shaped differently from the rest of the eleven means the ratings are
+ *     dropped for that side rather than displayed.
+ * And a match that does not resolve to exactly one tifo fixture gets no ratings
+ * at all, the same rule the Saudi twin follows.
+ */
+export const TIFO_COMP_FOR_LEAGUE = { egy: 519, ksa: 536, pl: 47, pd: 87, sa: 55, bl1: 54, fl1: 53 };
+
+const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[^a-z\u0600-\u06FF ]/g, ' ').split(/\s+/).filter(Boolean);
+
+/** Same UTC day, and the two club names agree. */
+function sameFixture(m, { kickoff, homeName, awayName }) {
+  const a = Date.parse(m?.kickoff_utc ?? m?.kickoff ?? '');
+  const b = Date.parse(kickoff ?? '');
+  if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a - b) > 18 * 60 * 60_000) return false;
+  const words = (n) => new Set(norm(n).filter((w) => w.length > 2));
+  const overlaps = (x, y) => { const A = words(x); const B = words(y); return [...A].some((w) => B.has(w)); };
+  return overlaps(m?.home?.name, homeName) && overlaps(m?.away?.name, awayName);
+}
+
+const matchCache = new Map();
+
+/** The one tifo match behind our fixture, or null when it is not unambiguous. */
+export async function resolveTifoMatch({ leagueKey, kickoff, homeName, awayName, fetchImpl = fetch }) {
+  const comp = TIFO_COMP_FOR_LEAGUE[leagueKey];
+  if (!comp) return null;
+  const key = `${comp}|${String(kickoff).slice(0, 10)}|${norm(homeName).join(' ')}|${norm(awayName).join(' ')}`;
+  const hit = matchCache.get(key);
+  if (hit && Date.now() - hit.at < 6 * 60 * 60_000) return hit.matchId;
+  let fixtures = [];
+  try {
+    const res = await fetchImpl(`${TIFO_BASE}/comp/${comp}/fixtures.json`, { headers: { accept: 'application/json' }, signal: vendorSignal() });
+    if (!res.ok) return null;
+    fixtures = (await res.json())?.matches ?? [];
+  } catch { return null; }
+  const found = fixtures.filter((m) => sameFixture(m, { kickoff, homeName, awayName }) && m?.id);
+  const unique = new Map(found.map((m) => [String(m.id), m]));
+  const matchId = unique.size === 1 ? [...unique.keys()][0] : null;
+  matchCache.set(key, { at: Date.now(), matchId });
+  return matchId;
+}
+
+/**
+ * Attach `rating` to the starters we can match. Mutates the lineups in place and
+ * returns a small report, so the caller can note anything odd.
+ */
+export function applyTifoRatings(lineups, tifoMatch) {
+  const report = { attached: 0, dropped: [], suspicious: [] };
+  if (!Array.isArray(lineups) || !tifoMatch?.lineups) return report;
+  for (const side of lineups) {
+    const theirs = tifoMatch.lineups?.[side.side]?.starters ?? [];
+    if (!theirs.length) continue;
+    const byNumber = new Map(theirs.filter((p) => p?.number).map((p) => [String(p.number), p]));
+    const byName = new Map(theirs.filter((p) => p?.name).map((p) => [norm(p.name).join(' '), p]));
+    const pairs = [];
+    for (const ours of side.starters ?? []) {
+      const num = String(ours.number ?? '');
+      const nameKey = norm(ours.name?.en ?? '').join(' ');
+      const cand = byNumber.get(num) ?? byName.get(nameKey);
+      // Both have to agree: same shirt number AND the name has to be the same man.
+      if (!cand) continue;
+      if (num && cand.number && String(cand.number) !== num) continue;
+      if (nameKey && norm(cand.name).join(' ') !== nameKey) continue;
+      const r = Number(cand.rating);
+      if (!Number.isFinite(r)) continue;
+      pairs.push([ours, r]);
+    }
+    if (pairs.length < Math.min(8, (side.starters ?? []).length)) {
+      report.dropped.push({ side: side.side, why: 'too-few-matches', matched: pairs.length });
+      continue;
+    }
+    const values = pairs.map(([, r]) => r);
+    // One scale: every value above zero and inside 0-10, and the spread is a
+    // football rating's spread rather than something else's.
+    const bad = values.filter((v) => v <= 0 || v > 10);
+    const spread = Math.max(...values) - Math.min(...values);
+    // Eleven identical numbers is not a rating of a match, it is a placeholder.
+    const identical = new Set(values.map((v) => v.toFixed(1))).size === 1;
+    if (bad.length || spread > 5 || identical) {
+      report.dropped.push({
+        side: side.side,
+        why: bad.length ? 'out-of-range' : identical ? 'identical-for-the-whole-side' : 'spread',
+        bad: bad.slice(0, 3), spread,
+      });
+      continue;
+    }
+    for (const [ours, r] of pairs) {
+      ours.rating = Math.round(r * 10) / 10;
+      report.attached += 1;
+      // A rating that contradicts the result is worth knowing about before it
+      // reaches a screen.
+      const conceded = side.side === 'home' ? Number(tifoMatch?.score?.away) : Number(tifoMatch?.score?.home);
+      if (ours.role === 'gk' && Number.isFinite(conceded) && conceded >= 4 && ours.rating >= 8.5) {
+        report.suspicious.push({ side: side.side, player: ours.name?.en, rating: ours.rating, conceded });
+      }
+    }
+  }
+  // A losing side whose whole eleven outrates the winners is the shape of a
+  // source that is not really rating this match. Flag it; the badge stays.
+  const avg = (side) => {
+    const vals = (side?.starters ?? []).map((p) => p.rating).filter((v) => Number.isFinite(v));
+    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  };
+  const home = lineups.find((s) => s.side === 'home');
+  const away = lineups.find((s) => s.side === 'away');
+  const hs = Number(tifoMatch?.score?.home);
+  const as = Number(tifoMatch?.score?.away);
+  if (Number.isFinite(hs) && Number.isFinite(as) && hs !== as) {
+    const winner = hs > as ? home : away;
+    const loser = hs > as ? away : home;
+    const wa = avg(winner);
+    const la = avg(loser);
+    if (wa !== null && la !== null && la > wa) {
+      report.suspicious.push({ why: 'losing-side-rated-higher', winnerAvg: Math.round(wa * 100) / 100, loserAvg: Math.round(la * 100) / 100, score: `${hs}-${as}` });
+    }
+  }
+  return report;
+}
+
+/** One call: resolve the fixture, read it, attach the ratings. */
+export async function attachTifoRatings({ leagueKey, kickoff, homeName, awayName, lineups, fetchImpl = fetch }) {
+  if (!Array.isArray(lineups) || !lineups.length) return { attached: 0 };
+  const matchId = await resolveTifoMatch({ leagueKey, kickoff, homeName, awayName, fetchImpl });
+  if (!matchId) return { attached: 0, reason: 'no-unambiguous-fixture' };
+  try {
+    const res = await fetchImpl(`${TIFO_BASE}/match/${matchId}.json`, { headers: { accept: 'application/json' }, signal: vendorSignal() });
+    if (!res.ok) return { attached: 0, reason: `tifo ${res.status}` };
+    const body = await res.json();
+    return { matchId, ...applyTifoRatings(lineups, body) };
+  } catch (e) {
+    return { attached: 0, reason: String(e?.message ?? e) };
+  }
+}
