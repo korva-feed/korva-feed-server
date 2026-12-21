@@ -108,6 +108,9 @@ export const LIMITS = {
   reportAccount: [[20, 3_600_000]],
   /** Filter refusals that make a mute, and how long the mute is. */
   filterBurst: [[3, 600_000]],
+  /** Reactions are cheap, but a script with a session could still hammer them. */
+  reactionAccount: [[60, 60_000]],
+  predictAccount: [[30, 60_000]],
 };
 
 /** The strike ladder. Defaults, for Ahmed to change, not policy he agreed to. */

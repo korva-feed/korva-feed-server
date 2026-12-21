@@ -19,6 +19,21 @@ import crypto from 'node:crypto';
 
 const newId = (prefix) => `${prefix}_${crypto.randomUUID().replace(/-/g, '')}`;
 
+/**
+ * A comment row plus its reaction counts and the reader's own reaction.
+ *
+ * The counts ride along with the row, so a thread renders in one request
+ * instead of one per comment. Who reacted is never selected: the only "mine"
+ * that leaves this file is the caller's own, and the counts are just numbers.
+ *
+ * The `?` inside the projection is the viewer id, so it binds before any
+ * filter in the statements below.
+ */
+const COMMENT_COLS = `c.*,
+  (SELECT count(*) FROM reactions r WHERE r.comment_id = c.id AND r.kind = 'like') AS likes,
+  (SELECT count(*) FROM reactions r WHERE r.comment_id = c.id AND r.kind = 'dislike') AS dislikes,
+  (SELECT r.kind FROM reactions r WHERE r.comment_id = c.id AND r.account_id = ?) AS mine`;
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS accounts (
   id            TEXT PRIMARY KEY,
@@ -66,6 +81,16 @@ CREATE TABLE IF NOT EXISTS reports (
   created_at    INTEGER NOT NULL,
   PRIMARY KEY (comment_id, reporter_id)
 );
+-- One reaction per account per comment: the primary key is the rule, so a
+-- second tap is a change and not a second row.
+CREATE TABLE IF NOT EXISTS reactions (
+  comment_id    TEXT NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  account_id    TEXT NOT NULL,
+  kind          TEXT NOT NULL CHECK (kind IN ('like', 'dislike')),
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (comment_id, account_id)
+);
+CREATE INDEX IF NOT EXISTS reactions_by_comment ON reactions(comment_id);
 CREATE TABLE IF NOT EXISTS mod_log (
   id            TEXT PRIMARY KEY,
   kind          TEXT NOT NULL,
@@ -73,6 +98,24 @@ CREATE TABLE IF NOT EXISTS mod_log (
   actor         TEXT NOT NULL,
   note          TEXT,
   created_at    INTEGER NOT NULL
+);
+-- One prediction per account per match, editable until kickoff.
+CREATE TABLE IF NOT EXISTS predictions (
+  match_id      TEXT NOT NULL,
+  account_id    TEXT NOT NULL,
+  home          INTEGER NOT NULL,
+  away          INTEGER NOT NULL,
+  kickoff_at    INTEGER,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  PRIMARY KEY (match_id, account_id)
+);
+CREATE INDEX IF NOT EXISTS predictions_by_match ON predictions(match_id);
+-- The earliest kickoff anyone has told us for a match. The earliest wins, so a
+-- client cannot push the lock later by reporting a later kickoff.
+CREATE TABLE IF NOT EXISTS match_locks (
+  match_id      TEXT PRIMARY KEY,
+  kickoff_at    INTEGER NOT NULL
 );
 `;
 
@@ -95,8 +138,7 @@ export function openStore(file = process.env.COMMENTS_DB ?? './data/comments.db'
   db.exec(SCHEMA);
 
   const q = {
-    accountByPhone: db.prepare('SELECT * FROM accounts WHERE phone = ?'),
-    accountById: db.prepare('SELECT * FROM accounts WHERE id = ?'),
+    accountByPhone: db.prepare('SELECT * FROM accounts WHERE phone = ?'),    accountById: db.prepare('SELECT * FROM accounts WHERE id = ?'),
     insertAccount: db.prepare(`INSERT INTO accounts
       (id, phone, name, pass_hash, pass_salt, sec_q, sec_a_hash, sec_a_salt, created_at, last_seen_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -115,26 +157,49 @@ export function openStore(file = process.env.COMMENTS_DB ?? './data/comments.db'
     insertComment: db.prepare(`INSERT INTO comments
       (id, match_id, event_id, account_id, name_snapshot, body, created_at, status, minute, event_type, event_side, event_player, ip_hash)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'visible', ?, ?, ?, ?, ?)`),
-    commentById: db.prepare('SELECT * FROM comments WHERE id = ?'),
+    commentById: db.prepare(`SELECT ${COMMENT_COLS} FROM comments c WHERE c.id = ?`),
     setCommentStatus: db.prepare('UPDATE comments SET status = ?, hidden_reason = ? WHERE id = ?'),
     duplicate: db.prepare(`SELECT id FROM comments
       WHERE account_id = ? AND body = ? AND created_at > ? AND status != 'deleted' LIMIT 1`),
     countByEvent: db.prepare(`SELECT event_id, count(*) AS n FROM comments
       WHERE match_id = ? AND status = 'visible' GROUP BY event_id`),
     countMatch: db.prepare(`SELECT count(*) AS n FROM comments WHERE match_id = ? AND status = 'visible'`),
-    recentByMatch: db.prepare(`SELECT * FROM comments
-      WHERE match_id = ? AND status = 'visible' AND created_at > ?
-      ORDER BY created_at ASC LIMIT ?`),
-    recentByEvent: db.prepare(`SELECT * FROM comments
-      WHERE match_id = ? AND event_id IS ? AND status = 'visible' AND created_at > ?
-      ORDER BY created_at ASC LIMIT ?`),
-    authorHidden: db.prepare(`SELECT * FROM comments
-      WHERE match_id = ? AND account_id = ? AND status = 'hidden' AND created_at > ?
-      ORDER BY created_at ASC LIMIT ?`),
+    recentByMatch: db.prepare(`SELECT ${COMMENT_COLS} FROM comments c
+      WHERE c.match_id = ? AND c.status = 'visible' AND c.created_at > ?
+      ORDER BY c.created_at ASC LIMIT ?`),
+    recentByEvent: db.prepare(`SELECT ${COMMENT_COLS} FROM comments c
+      WHERE c.match_id = ? AND c.event_id IS ? AND c.status = 'visible' AND c.created_at > ?
+      ORDER BY c.created_at ASC LIMIT ?`),
+    authorHidden: db.prepare(`SELECT ${COMMENT_COLS} FROM comments c
+      WHERE c.match_id = ? AND c.account_id = ? AND c.status = 'hidden' AND c.created_at > ?
+      ORDER BY c.created_at ASC LIMIT ?`),
 
     insertReport: db.prepare('INSERT OR IGNORE INTO reports (comment_id, reporter_id, created_at) VALUES (?, ?, ?)'),
     reportCount: db.prepare('SELECT count(*) AS n FROM reports WHERE comment_id = ?'),
     reportedSince: db.prepare('SELECT 1 AS hit FROM reports WHERE comment_id = ? AND reporter_id = ?'),
+
+    // One statement for a reaction, so a switch is one write and not a delete
+    // followed by an insert.
+    upsertReaction: db.prepare(`INSERT INTO reactions (comment_id, account_id, kind, created_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(comment_id, account_id) DO UPDATE SET kind = excluded.kind, created_at = excluded.created_at`),
+    deleteReaction: db.prepare('DELETE FROM reactions WHERE comment_id = ? AND account_id = ?'),
+    reactionCounts: db.prepare(`SELECT
+        (SELECT count(*) FROM reactions WHERE comment_id = ? AND kind = 'like') AS likes,
+        (SELECT count(*) FROM reactions WHERE comment_id = ? AND kind = 'dislike') AS dislikes`),
+    myReaction: db.prepare('SELECT kind FROM reactions WHERE comment_id = ? AND account_id = ?'),
+
+    upsertPrediction: db.prepare(`INSERT INTO predictions
+      (match_id, account_id, home, away, kickoff_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(match_id, account_id) DO UPDATE SET
+        home = excluded.home, away = excluded.away, updated_at = excluded.updated_at`),
+    predictionFor: db.prepare('SELECT * FROM predictions WHERE match_id = ? AND account_id = ?'),
+    predictionsForMatch: db.prepare('SELECT home, away FROM predictions WHERE match_id = ?'),
+    // MIN() keeps the earliest kickoff: a second report can only tighten the lock.
+    upsertLock: db.prepare(`INSERT INTO match_locks (match_id, kickoff_at) VALUES (?, ?)
+      ON CONFLICT(match_id) DO UPDATE SET kickoff_at = MIN(match_locks.kickoff_at, excluded.kickoff_at)`),
+    lockFor: db.prepare('SELECT kickoff_at FROM match_locks WHERE match_id = ?'),
 
     queueHidden: db.prepare(`SELECT c.*, (SELECT count(*) FROM reports r WHERE r.comment_id = c.id) AS reports
       FROM comments c WHERE c.status = 'hidden' ORDER BY c.created_at DESC LIMIT ?`),
@@ -185,12 +250,12 @@ export function openStore(file = process.env.COMMENTS_DB ?? './data/comments.db'
         id, c.matchId, c.eventId ?? null, c.accountId, c.name, c.body, Date.now(),
         c.minute ?? null, c.eventType ?? null, c.eventSide ?? null, c.eventPlayer ?? null, c.ipHash ?? null,
       );
-      return q.commentById.get(id);
+      return q.commentById.get(c.accountId, id);
     },
-    comment: (id) => q.commentById.get(id) ?? null,
+    comment: (id, viewerId = null) => q.commentById.get(viewerId, id) ?? null,
     setCommentStatus(id, status, reason = null) {
       q.setCommentStatus.run(status, reason, id);
-      return q.commentById.get(id);
+      return q.commentById.get(null, id);
     },
     duplicateWithin: (accountId, body, ms) => q.duplicate.get(accountId, body, Date.now() - ms) ?? null,
     byEvent: (matchId) => q.countByEvent.all(matchId),
@@ -204,11 +269,43 @@ export function openStore(file = process.env.COMMENTS_DB ?? './data/comments.db'
      */
     feed({ matchId, eventId = null, since = 0, limit = 50, viewerId = null }) {
       const rows = eventId
-        ? q.recentByEvent.all(matchId, eventId, since, limit)
-        : q.recentByMatch.all(matchId, since, limit);
+        ? q.recentByEvent.all(viewerId, matchId, eventId, since, limit)
+        : q.recentByMatch.all(viewerId, matchId, since, limit);
       if (!viewerId) return rows;
-      const mine = q.authorHidden.all(matchId, viewerId, since, limit);
+      const mine = q.authorHidden.all(viewerId, matchId, viewerId, since, limit);
       return [...rows, ...mine].sort((a, b) => a.created_at - b.created_at);
+    },
+
+    // -- reactions ------------------------------------------------------
+    /**
+     * Set, switch or clear one account's reaction to one comment.
+     *
+     * `kind` is 'like', 'dislike', or null to remove. Switching is a single
+     * upsert: the primary key (comment, account) is what makes it one reaction
+     * per person rather than a pile.
+     */
+    setReaction(commentId, accountId, kind) {
+      if (kind === null) q.deleteReaction.run(commentId, accountId);
+      else q.upsertReaction.run(commentId, accountId, kind, Date.now());
+      const counts = q.reactionCounts.get(commentId, commentId);
+      const mine = q.myReaction.get(commentId, accountId);
+      return { likes: counts.likes, dislikes: counts.dislikes, mine: mine?.kind ?? null };
+    },
+    reactionOf: (commentId, accountId) => q.myReaction.get(commentId, accountId)?.kind ?? null,
+
+    // -- predictions -----------------------------------------------------
+    savePrediction({ matchId, accountId, home, away, kickoffAt = null }) {
+      const now = Date.now();
+      q.upsertPrediction.run(matchId, accountId, home, away, kickoffAt, now, now);
+      if (kickoffAt != null) q.upsertLock.run(matchId, kickoffAt);
+      return q.predictionFor.get(matchId, accountId) ?? null;
+    },
+    prediction: (matchId, accountId) => q.predictionFor.get(matchId, accountId) ?? null,
+    predictions: (matchId) => q.predictionsForMatch.all(matchId),
+    lockFor: (matchId) => q.lockFor.get(matchId)?.kickoff_at ?? null,
+    recordLock(matchId, kickoffAt) {
+      q.upsertLock.run(matchId, kickoffAt);
+      return q.lockFor.get(matchId)?.kickoff_at ?? null;
     },
 
     // -- reports --------------------------------------------------------
@@ -240,6 +337,13 @@ export function publicComment(row, { viewerId = null } = {}) {
     createdAt: row.created_at,
     hidden: row.status === 'hidden',
     mine: viewerId ? row.account_id === viewerId : false,
+    // Counts only, never who: a reader can see that four people disliked a
+    // comment, and cannot see which four.
+    reactions: {
+      likes: row.likes ?? 0,
+      dislikes: row.dislikes ?? 0,
+      mine: viewerId && row.mine ? row.mine : null,
+    },
     event: row.event_id
       ? { minute: row.minute ?? null, type: row.event_type ?? null, side: row.event_side ?? null, player: row.event_player ?? null }
       : null,

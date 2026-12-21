@@ -69,7 +69,7 @@ function temporaryPassword(len = 10) {
   return [...bytes].map((b) => alphabet[b % alphabet.length]).join('');
 }
 
-export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN ?? '', ipSalt = process.env.IP_SALT ?? 'korva-comments' } = {}) {
+export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN ?? '', ipSalt = process.env.IP_SALT ?? 'korva-comments', kickoffFor = null } = {}) {
   const limiter = createLimiter();
   const ipHashOf = (req) => short(`${clientIp(req)}:${ipSalt}`);
 
@@ -329,6 +329,159 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     return { code: 200, body: { reported: true, alreadyReported: !added, reports: count, hidden } };
   }
 
+  // -- reactions ------------------------------------------------------------
+
+  /**
+   * One reaction per account per comment: like, dislike, or nothing.
+   *
+   * Switching is a change, not a second vote, and tapping the same one again
+   * removes it. The answer carries the counts and the caller's own reaction so
+   * the row updates without a second request, and carries nobody else's name:
+   * who disliked a comment is not a thing this server tells anyone.
+   */
+  async function react(req, commentId) {
+    const auth = accountOf(req);
+    if (!auth) return fail(401, 'سجل دخول الأول', { code: 'auth_required' });
+    if (auth.account.status === 'banned') return fail(403, 'الرقم ده محظور من التعليق', { banned: true });
+
+    const limit = limiter.hit(`react:${auth.account.id}`, LIMITS.reactionAccount);
+    if (!limit.ok) return tooMany(limit.retryAfter, 'تفاعلات كتير، استنى شوية');
+
+    const { value, error } = await readJson(req);
+    if (error) return fail(error.code, error.ar);
+    const kind = value.kind === null || value.kind === undefined ? null : String(value.kind);
+    if (kind !== null && kind !== 'like' && kind !== 'dislike') {
+      return fail(400, 'تفاعل مش معروف', { field: 'kind', code: 'kind_invalid' });
+    }
+
+    const comment = store.comment(commentId);
+    // A hidden or deleted comment takes no votes: a reaction on something nobody
+    // can read is a count waiting to be wrong.
+    if (!comment || comment.status !== 'visible') return fail(404, 'التعليق مش موجود', { code: 'comment_gone' });
+
+    const reactions = store.setReaction(commentId, auth.account.id, kind);
+    return { code: 200, body: { id: commentId, reactions } };
+  }
+
+  // -- predictions ----------------------------------------------------------
+
+  /**
+   * Percentages that always add to 100.
+   *
+   * Three equal shares of 100 cannot all be whole numbers, so the leftover
+   * points go to the largest remainders, largest first. Without that the three
+   * numbers read 33, 33, 33 and someone adds them up.
+   */
+  const splitPercent = (counts) => {
+    const total = counts.home + counts.draw + counts.away;
+    if (!total) return { homeWin: 0, draw: 0, awayWin: 0 };
+    const raw = [counts.home / total * 100, counts.draw / total * 100, counts.away / total * 100];
+    const whole = raw.map((v) => Math.floor(v));
+    let rest = 100 - whole.reduce((a, b) => a + b, 0);
+    const byRemainder = raw
+      .map((v, i) => ({ i, frac: v - Math.floor(v) }))
+      .sort((a, b) => b.frac - a.frac || a.i - b.i);
+    for (let k = 0; rest > 0; k += 1, rest -= 1) whole[byRemainder[k % 3].i] += 1;
+    return { homeWin: whole[0], draw: whole[1], awayWin: whole[2] };
+  };
+
+  /**
+   * When the match starts, from the server's own copy of the feed first.
+   *
+   * The day cache and the match cache are what the app has already read, so the
+   * kickoff usually comes from there. Only when neither holds the fixture does
+   * the client's value get used, and even then the earliest one seen is kept.
+   */
+  const kickoffOf = (matchId, fromClient) => {
+    let fromServer = null;
+    try {
+      if (typeof kickoffFor === 'function') fromServer = kickoffFor(matchId) ?? null;
+    } catch { fromServer = null; }
+    const known = fromServer ?? store.lockFor(matchId) ?? null;
+    const clientMs = fromClient == null ? null : Date.parse(String(fromClient));
+    const client = Number.isFinite(clientMs) ? clientMs : null;
+    if (known && client) return Math.min(known, client);
+    return known ?? client;
+  };
+
+  const predictionSummary = (matchId, viewerId = null, kickoffAt = undefined) => {
+    const rows = store.predictions(matchId);
+    const counts = { home: 0, draw: 0, away: 0 };
+    for (const r of rows) {
+      if (r.home > r.away) counts.home += 1;
+      else if (r.home === r.away) counts.draw += 1;
+      else counts.away += 1;
+    }
+    const pct = splitPercent(counts);
+    const kickoff = kickoffAt === undefined ? store.lockFor(matchId) : kickoffAt;
+    const mineRow = viewerId ? store.prediction(matchId, viewerId) : null;
+    return {
+      matchId,
+      // The count goes out with the percentages, always, even when it is two:
+      // a small sample is the client's to describe, not ours to hide.
+      total: rows.length,
+      homeWin: { count: counts.home, pct: pct.homeWin },
+      draw: { count: counts.draw, pct: pct.draw },
+      awayWin: { count: counts.away, pct: pct.awayWin },
+      kickoff: kickoff ? new Date(kickoff).toISOString() : null,
+      locked: kickoff ? Date.now() >= kickoff : false,
+      // The caller's own pick, never anyone else's.
+      mine: mineRow ? { home: mineRow.home, away: mineRow.away } : null,
+    };
+  };
+
+  async function predict(req) {
+    const auth = accountOf(req);
+    if (!auth) return fail(401, 'سجل دخول الأول', { code: 'auth_required' });
+    if (auth.account.status === 'banned') return fail(403, 'الرقم ده محظور من التعليق', { banned: true });
+
+    const limit = limiter.hit(`predict:${auth.account.id}`, LIMITS.predictAccount);
+    if (!limit.ok) return tooMany(limit.retryAfter, 'توقعات كتير، استنى شوية');
+
+    const { value, error } = await readJson(req);
+    if (error) return fail(error.code, error.ar);
+
+    const matchId = String(value.matchId ?? '').trim();
+    if (!/^[A-Za-z0-9_-]{2,48}$/.test(matchId)) return fail(400, 'الماتش مش معروف', { field: 'matchId', code: 'match_invalid' });
+
+    const goal = (v) => (Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= 99 ? Number(v) : null);
+    const home = goal(value.home);
+    const away = goal(value.away);
+    if (home === null || away === null) return fail(400, 'اكتب نتيجة صحيحة من 0 لـ 99', { field: 'score', code: 'score_invalid' });
+
+    const kickoffAt = kickoffOf(matchId, value.kickoff);
+    if (kickoffAt != null && Date.now() >= kickoffAt) {
+      // Remember the kickoff even though nothing was stored: the page reads the
+      // lock from here next time and stops offering a form that cannot work.
+      store.recordLock(matchId, kickoffAt);
+      return fail(409, 'الماتش بدأ، التوقع اتقفل', {
+        code: 'locked',
+        kickoff: new Date(kickoffAt).toISOString(),
+        summary: predictionSummary(matchId, auth.account.id, kickoffAt),
+      });
+    }
+
+    const saved = store.savePrediction({ matchId, accountId: auth.account.id, home, away, kickoffAt });
+    return {
+      code: 200,
+      body: {
+        prediction: { home: saved.home, away: saved.away, updatedAt: saved.updated_at },
+        summary: predictionSummary(matchId, auth.account.id),
+      },
+    };
+  }
+
+  function predictionsSummary(req, url) {
+    const matchId = String(url.searchParams.get('match') ?? '').trim();
+    if (!/^[A-Za-z0-9_-]{2,48}$/.test(matchId)) return fail(400, 'الماتش مش معروف');
+    const read = limiter.hit(`read:ip:${clientIp(req)}`, [[120, 60_000]]);
+    if (!read.ok) return tooMany(read.retryAfter);
+    const viewer = accountOf(req)?.account ?? null;
+    // Resolve the kickoff here too, so a finished match reads as closed before
+    // anyone taps save rather than after.
+    return { code: 200, body: predictionSummary(matchId, viewer?.id ?? null, kickoffOf(matchId, null)) };
+  }
+
   // -- admin ----------------------------------------------------------------
 
   function adminAllowed(req) {
@@ -473,6 +626,12 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
 
     const reportMatch = /^\/api\/comments\/([A-Za-z0-9_]+)\/report$/.exec(p);
     if (req.method === 'POST' && reportMatch) return report(req, reportMatch[1]);
+
+    const reactionMatch = /^\/api\/comments\/([A-Za-z0-9_]+)\/reaction$/.exec(p);
+    if (req.method === 'POST' && reactionMatch) return react(req, reactionMatch[1]);
+
+    if (req.method === 'POST' && p === '/api/predictions') return predict(req);
+    if (req.method === 'GET' && p === '/api/predictions/summary') return predictionsSummary(req, url);
 
     if (p.startsWith('/api/admin/')) return admin(req, url);
 

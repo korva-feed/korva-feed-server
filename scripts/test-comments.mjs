@@ -137,6 +137,61 @@ try {
     const s = await call('POST', '/api/auth/signup', { body: { name: `مشجع ${i + 1}`, phone, password: 'korva1234', question: 'team', answer: 'الأهلي' } });
     others.push(s.json.token);
   }
+  // -- reactions ------------------------------------------------------------
+  const targetComment = first.json.comment.id;
+  const like1 = await call('POST', `/api/comments/${targetComment}/reaction`, { token: others[0], body: { kind: 'like' } });
+  check('a like is recorded and counted', like1.status === 200 && like1.json?.reactions?.likes === 1 && like1.json?.reactions?.mine === 'like', JSON.stringify(like1.json));
+
+  const switchVote = await call('POST', `/api/comments/${targetComment}/reaction`, { token: others[0], body: { kind: 'dislike' } });
+  check('switching like to dislike moves the one vote, it does not add a second', switchVote.json?.reactions?.likes === 0 && switchVote.json?.reactions?.dislikes === 1, JSON.stringify(switchVote.json));
+
+  const second = await call('POST', `/api/comments/${targetComment}/reaction`, { token: others[1], body: { kind: 'like' } });
+  check('a second account adds its own like', second.json?.reactions?.likes === 1 && second.json?.reactions?.dislikes === 1, JSON.stringify(second.json));
+
+  const cleared = await call('POST', `/api/comments/${targetComment}/reaction`, { token: others[0], body: { kind: null } });
+  check('tapping the same reaction again removes it', cleared.json?.reactions?.dislikes === 0 && cleared.json?.reactions?.mine === null, JSON.stringify(cleared.json));
+
+  const withCounts = await call('GET', '/api/comments?match=fd-560693', { token: others[1] });
+  const row = withCounts.json.comments.find((c) => c.id === targetComment);
+  check('counts come back with the list, in one read', row?.reactions?.likes === 1 && row?.reactions?.dislikes === 0, JSON.stringify(row?.reactions));
+  check('the list shows the caller their own reaction only', row?.reactions?.mine === 'like', JSON.stringify(row?.reactions));
+  check('no reactor identity leaves the server', !JSON.stringify(withCounts.json).includes('acc_') && !JSON.stringify(withCounts.json).includes(others[0].slice(0, 12)), 'a token or account id appeared in the payload');
+
+  const anonReact = await call('POST', `/api/comments/${targetComment}/reaction`, { body: { kind: 'like' } });
+  check('reacting needs a session', anonReact.status === 401);
+  const badKind = await call('POST', `/api/comments/${targetComment}/reaction`, { token: others[1], body: { kind: 'love' } });
+  check('an unknown reaction is refused', badKind.status === 400, JSON.stringify(badKind.json));
+
+  // -- predictions ----------------------------------------------------------
+  const noSession = await call('POST', '/api/predictions', { body: { matchId: 'fd-560693', home: 2, away: 1 } });
+  check('a prediction needs a session', noSession.status === 401);
+
+  const badScore = await call('POST', '/api/predictions', { token: others[0], body: { matchId: 'fd-560693', home: -1, away: 200 } });
+  check('an impossible score is refused', badScore.status === 400, JSON.stringify(badScore.json));
+
+  const empty = await call('GET', '/api/predictions/summary?match=fd-999999');
+  check('an empty match answers zeros, not a division by zero', empty.json?.total === 0 && empty.json?.homeWin?.pct === 0, JSON.stringify(empty.json));
+
+  const future = new Date(Date.now() + 3 * 3600_000).toISOString();
+  const p1 = await call('POST', '/api/predictions', { token: others[0], body: { matchId: 'fd-560693', home: 2, away: 1, kickoff: future } });
+  const p2 = await call('POST', '/api/predictions', { token: others[1], body: { matchId: 'fd-560693', home: 1, away: 1 } });
+  const p3 = await call('POST', '/api/predictions', { token: others[2], body: { matchId: 'fd-560693', home: 0, away: 2 } });
+  check('a prediction is accepted before kickoff', p1.status === 200 && p1.json?.prediction?.home === 2, JSON.stringify(p1.json?.prediction));
+  check('the split counts one home win, one draw, one away win', p3.json?.summary?.total === 3 && p3.json.summary.homeWin.count === 1 && p3.json.summary.draw.count === 1 && p3.json.summary.awayWin.count === 1, JSON.stringify(p3.json?.summary));
+  const pcts = p3.json.summary;
+  check('the percentages sum to 100 with rounding', pcts.homeWin.pct + pcts.draw.pct + pcts.awayWin.pct === 100, `${pcts.homeWin.pct}+${pcts.draw.pct}+${pcts.awayWin.pct}`);
+  check('the caller sees their own pick and only their own', p3.json?.summary?.mine?.home === 0 && p3.json?.summary?.mine?.away === 2, JSON.stringify(p3.json?.summary?.mine));
+  check('the summary carries no predictor identity', !JSON.stringify(p3.json).includes('acc_') && !JSON.stringify(p3.json).includes(others[0].slice(0, 10)));
+
+  const edited = await call('POST', '/api/predictions', { token: others[0], body: { matchId: 'fd-560693', home: 3, away: 0 } });
+  check('a prediction is editable before kickoff, and still one per account', edited.status === 200 && edited.json?.summary?.total === 3 && edited.json?.prediction?.home === 3, JSON.stringify(edited.json?.summary?.total));
+
+  const past = new Date(Date.now() - 60_000).toISOString();
+  const locked = await call('POST', '/api/predictions', { token: others[1], body: { matchId: 'fd-560693', home: 1, away: 0, kickoff: past } });
+  check('a prediction is refused once the match has started', locked.status === 409 && locked.json?.code === 'locked', JSON.stringify(locked.json?.code));
+  check('the refusal still carries the split so the page can render', locked.json?.summary?.total === 3, JSON.stringify(locked.json?.summary?.total));
+
+
   const targetId = first.json.comment.id;
   const r1 = await call('POST', `/api/comments/${targetId}/report`, { token: others[0] });
   const r2 = await call('POST', `/api/comments/${targetId}/report`, { token: others[1] });
@@ -181,7 +236,11 @@ try {
   check('the old password stops working', oldPass.status === 401);
 
   // -- the admin page -------------------------------------------------------
-  const page = await fetch(`${BASE}/admin`);
+  // The console is not public any more: it answers 401 to a caller with no
+  // token and serves the page only to one that holds it.
+  const bare = await fetch(`${BASE}/admin`);
+  check('the admin page refuses a caller with no token', bare.status === 401);
+  const page = await fetch(`${BASE}/admin`, { headers: { 'x-admin-token': ADMIN } });
   const html = await page.text();
   check('the admin page is served', page.ok && html.includes('KORVA') && html.includes('dir="rtl"'));
   check('the admin page writes comment text as text, never as markup', html.includes('textContent') && !html.includes('innerHTML'));

@@ -108,7 +108,28 @@ const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
  * says so, rather than serving an unguarded moderation page.
  */
 const commentsStore = openStore(process.env.COMMENTS_DB ?? './data/comments.db');
-const commentsApi = createCommentsApi({ store: commentsStore, adminToken: process.env.ADMIN_TOKEN ?? '' });
+
+/**
+ * Where a match's kickoff comes from, for the prediction lock.
+ *
+ * Both caches hold fixtures the app has already read, so the answer is usually
+ * already in memory and costs nothing. Returning null is honest: the caller
+ * then falls back to the earliest kickoff it has been told, rather than
+ * pretending a match never starts.
+ */
+const kickoffFromCaches = (matchId) => {
+  try {
+    for (const entry of dayCache._state.values()) {
+      const m = (entry.body?.matches ?? []).find((x) => x.id === matchId);
+      if (m?.kickoff) return Date.parse(m.kickoff) || null;
+    }
+  } catch { /* a cache miss is not an error */ }
+  const hit = matchDetailCache.get(matchId);
+  const kickoff = hit?.body?.fixture?.kickoff ?? hit?.body?.meta?.kickoff ?? null;
+  return kickoff ? Date.parse(kickoff) || null : null;
+};
+
+const commentsApi = createCommentsApi({ store: commentsStore, adminToken: process.env.ADMIN_TOKEN ?? '', kickoffFor: kickoffFromCaches });
 
 /**
  * Where the feed routes go when this box holds no vendor key.
@@ -734,7 +755,7 @@ const server = http.createServer(async (req, res) => {
 
   // Comments, accounts and the admin API. Ours end to end: no vendor is called,
   // so a busy match thread never spends the feed's request budget.
-  if (/^\/api\/(auth|admin)\//.test(url.pathname) || /^\/api\/comments(\/|$)/.test(url.pathname) || url.pathname === '/api/me') {
+  if (/^\/api\/(auth|admin)\//.test(url.pathname) || /^\/api\/(comments|predictions)(\/|$)/.test(url.pathname) || url.pathname === '/api/me') {
     const result = await commentsApi.handle(req, res, url);
     if (!result) return send(404, { error: 'not found' });
     return send(result.code, result.body, result.headers ?? {});
