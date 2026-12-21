@@ -103,6 +103,26 @@ const shortOfName = (name) => {
 
 export const FD_LEAGUE_BY_CODE = Object.fromEntries(Object.entries(CODES).map(([leagueId, code]) => [code, leagueId]));
 
+/**
+ * Our league key for a PitchAPI competition id.
+ *
+ * The rating source is keyed by our own short keys (pl, pd, sa, bl1, fl1, egy,
+ * ksa), while a PitchAPI match carries its vendor league id (l_4WFCIZ for the
+ * Premier League). Passing the vendor id through meant the rating pass ran with
+ * a key nobody recognises and attached nothing - which is why the Premier
+ * League card had line-ups and no numbers while Egypt and Saudi were fine.
+ */
+const PITCH_KEY_BY_VENDOR = Object.fromEntries(
+  Object.entries(PITCH_COMPETITIONS).map(([key, vendorId]) => [vendorId, key]),
+);
+export function tifoLeagueKey(leagueId, vendorLeagueId) {
+  const vendor = String(vendorLeagueId ?? '').trim();
+  if (vendor && PITCH_KEY_BY_VENDOR[vendor]) return PITCH_KEY_BY_VENDOR[vendor];
+  const bare = String(leagueId ?? '').trim().replace(/^pa-/, '').replace(/-.*$/, '');
+  if (PITCH_KEY_BY_VENDOR[bare]) return PITCH_KEY_BY_VENDOR[bare];
+  return bare;
+}
+
 /** "fd-560693" -> { provider: 'football-data.org', vendorId: '560693' }. */
 export function parseMatchId(id) {
   const raw = String(id ?? '').trim();
@@ -882,7 +902,7 @@ export async function buildMatchDetail({
         if (pitch.lineups) {
           try {
             ratingReport = await attachTifoRatings({
-              leagueKey: String(leagueId || '').replace(/^pa-/, '').replace(/-.*$/, ''),
+              leagueKey: tifoLeagueKey(leagueId, m.leagueId),
               kickoff: m.kickoff,
               homeName: m.homeTeam?.name,
               awayName: m.awayTeam?.name,
@@ -892,9 +912,12 @@ export async function buildMatchDetail({
             });
           } catch { ratingReport = null; }
         }
-        // No note here: this path builds a payload without a `notes` array, and
-        // pushing to it threw on every Egyptian and Saudi match detail. The
-        // report rides on the payload instead, where the app already ignores it.
+        // Why the badges are or are not on the card, on the path that serves
+        // every PitchAPI competition. The payload carries `notes`, so the reason
+        // a rating pass came back empty is visible instead of a silent zero.
+        if (ratingReport) {
+          base.notes.push(`tifo ratings: ${ratingReport.reason ?? `attached ${ratingReport.attached ?? 0}`}`);
+        }
         if (ratingReport?.suspicious?.length) ratingReport = { ...ratingReport };
         const paFixture = m.homeTeam && m.awayTeam
           ? {
