@@ -63,7 +63,12 @@ export async function findArabicName({ name, club, vendorTeamId = null, goalKey 
       cache?.set(key, { at: Date.now(), ar: null });
       return null;
     }
-    ar = await findArabicNameFromWikidata({ fullName: lookupName, club, fetchImpl });
+    // Its own try: a Wikidata hiccup must not skip the Wikipedia route below.
+    try {
+      ar = await findArabicNameFromWikidata({ fullName: lookupName, club, fetchImpl });
+    } catch {
+      ar = null;
+    }
     const entity = ar ? null : await resolveWikiEntity({ name: lookupName, club, fetchImpl });
     if (entity?.qid) {
       const body = await jget(

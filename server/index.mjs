@@ -60,6 +60,7 @@ import { fdGate } from './fd-gate.mjs';
 import { buildMatchDetail, createSeasonCache } from './matchdetail.mjs';
 import { createPitchDetailCache, createPitchSeasonCache } from './pitchdetail.mjs';
 import { findScorerPhoto, fetchCredits } from './scorer-photos.mjs';
+import { findArabicName } from './player-names.mjs';
 import { vendorSignal } from './timeout.mjs';
 
 const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
@@ -87,6 +88,8 @@ const pitchCache = createPitchDetailCache();
 const pitchSeasonCache = createPitchSeasonCache();
 // Scorer photos: one decision per player per week, misses included.
 const scorerPhotoCache = new Map();
+// Arabic player names: one decision per player per month, misses included.
+const playerNameCache = new Map();
 const pitchStore = createCache({ fetchLeague: (k) => fetchPitchLeague(k, PITCH_KEY) });
 const leagueCache = new Map();
 const catalogueCache = createCatalogueCache({
@@ -401,7 +404,22 @@ async function attachScorerPhotos(scorers, teams) {
       const photo = await findScorerPhoto({
         name: row.name?.en ?? '', club, vendorTeamId, goalKey: GOAL_KEY, cache: scorerPhotoCache,
       });
-      return { ...row, photoUrl: photo?.url ?? null, ...(photo ? { photo } : {}) };
+      // The Arabic name, from an Arabic source with a provable link to this
+      // player - never generated. Null means the app shows the Latin name.
+      let ar = null;
+      try {
+        ar = await findArabicName({
+          name: row.name?.en ?? '', club, vendorTeamId, goalKey: GOAL_KEY, cache: playerNameCache,
+        });
+      } catch {
+        ar = null;
+      }
+      return {
+        ...row,
+        name: { ar: ar ?? null, en: row.name?.en ?? '' },
+        photoUrl: photo?.url ?? null,
+        ...(photo ? { photo } : {}),
+      };
     } catch {
       return { ...row, photoUrl: null };
     }
