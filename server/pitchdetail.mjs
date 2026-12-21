@@ -30,6 +30,7 @@
  */
 import { vendorSignal } from './timeout.mjs';
 import { findScorerPhoto } from './scorer-photos.mjs';
+import { applyArabicPlayerNames } from './player-names-ar.mjs';
 import { readFileSync } from 'node:fs';
 
 /**
@@ -401,6 +402,9 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
       lineups = lineups.map((side) => ({ ...side, starters: withPhotos(side.starters), bench: withPhotos(side.bench) }));
     }
   }
+  // Arabic names from the offline table, where it has one.
+  applyArabicPlayerNames({ lineups, events });
+
   // The rest of the eleven, from the scorer-photo lookup, matched on name and club.
   if (lineups) {
     lineups = await fillLineupPhotos(lineups, {

@@ -203,6 +203,11 @@ export function applyTifoRatings(lineups, tifoMatch) {
     }
     for (const [ours, r] of pairs) {
       ours.rating = Math.round(r * 10) / 10;
+      // The same matched player carries his Arabic name in the source, which is
+      // the only place a real Arabic name for these squads exists. It is copied
+      // with the rating, under the same name-and-number rule.
+      const arabic = byNumber.get(String(ours.number ?? '')) ?? byName.get(norm(ours.name?.en ?? '').join(' '));
+      if (arabic?.name_ar) ours.name = { ar: arabic.name_ar, en: ours.name?.en ?? ours.name?.ar };
       report.attached += 1;
       // A rating that contradicts the result is worth knowing about before it
       // reaches a screen.
@@ -212,6 +217,28 @@ export function applyTifoRatings(lineups, tifoMatch) {
       }
     }
   }
+  // Events and benches: the same source names every event player in Arabic, so a
+  // timeline that reads "Cody Gakpo" in an Arabic app can read كودي جاكبو.
+  const arByName = new Map();
+  const addName = (p) => {
+    if (p?.name && p?.name_ar) arByName.set(norm(p.name).join(' '), p.name_ar);
+  };
+  for (const side of Object.values(tifoMatch?.lineups ?? {})) {
+    for (const p of [...(side?.starters ?? []), ...(side?.subs ?? [])]) addName(p);
+  }
+  for (const e of tifoMatch?.events ?? []) {
+    addName(e?.player); addName(e?.player_out); addName(e?.assist);
+  }
+  if (arByName.size) {
+    for (const side of lineups) {
+      for (const p of [...(side.starters ?? []), ...(side.bench ?? [])]) {
+        const ar = arByName.get(norm(p.name?.en ?? '').join(' '));
+        if (ar && !p.name?.ar_manual) p.name = { ar, en: p.name?.en ?? ar };
+      }
+    }
+  }
+  report.arabicNames = arByName.size;
+
   // A losing side whose whole eleven outrates the winners is the shape of a
   // source that is not really rating this match. Flag it; the badge stays.
   const avg = (side) => {
@@ -235,7 +262,7 @@ export function applyTifoRatings(lineups, tifoMatch) {
 }
 
 /** One call: resolve the fixture, read it, attach the ratings. */
-export async function attachTifoRatings({ leagueKey, kickoff, homeName, awayName, lineups, fetchImpl = fetch }) {
+export async function attachTifoRatings({ leagueKey, kickoff, homeName, awayName, lineups, events = null, fetchImpl = fetch }) {
   if (!Array.isArray(lineups) || !lineups.length) return { attached: 0 };
   const matchId = await resolveTifoMatch({ leagueKey, kickoff, homeName, awayName, fetchImpl });
   if (!matchId) return { attached: 0, reason: 'no-unambiguous-fixture' };
@@ -243,7 +270,21 @@ export async function attachTifoRatings({ leagueKey, kickoff, homeName, awayName
     const res = await fetchImpl(`${TIFO_BASE}/match/${matchId}.json`, { headers: { accept: 'application/json' }, signal: vendorSignal() });
     if (!res.ok) return { attached: 0, reason: `tifo ${res.status}` };
     const body = await res.json();
-    return { matchId, ...applyTifoRatings(lineups, body) };
+    const report = applyTifoRatings(lineups, body);
+    // Arabic names for the timeline, from the same payload.
+    const arByName = new Map();
+    const addName = (p) => { if (p?.name && p?.name_ar) arByName.set(norm(p.name).join(' '), p.name_ar); };
+    for (const side of Object.values(body?.lineups ?? {})) {
+      for (const p of [...(side?.starters ?? []), ...(side?.subs ?? [])]) addName(p);
+    }
+    for (const e of body?.events ?? []) { addName(e?.player); addName(e?.player_out); addName(e?.assist); }
+    if (Array.isArray(events) && arByName.size) {
+      for (const e of events) {
+        const ar = arByName.get(norm(e?.player?.en ?? '').join(' '));
+        if (ar) e.player = { ar, en: e.player.en };
+      }
+    }
+    return { matchId, arabicNames: arByName.size, ...report };
   } catch (e) {
     return { attached: 0, reason: String(e?.message ?? e) };
   }

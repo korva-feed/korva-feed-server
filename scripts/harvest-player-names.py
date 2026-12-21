@@ -56,6 +56,8 @@ def main():
         if a == '--seconds':
             seconds = int(sys.argv[i + 1])
     players = json.load(open(SRC))
+    order = {'egy': 0, 'ksa': 1}
+    players = dict(sorted(players.items(), key=lambda kv: order.get((kv[1] or {}).get('league'), 9)))
     try:
         out = json.load(open(OUT))
     except Exception:
@@ -85,7 +87,7 @@ def main():
         done += 1
         if not qid:
             out[pid] = {'name': name, 'ar': None, 'why': 'no footballer entity matched'}
-            time.sleep(0.25)
+            time.sleep(0.6)
             continue
         try:
             ent = jget('https://www.wikidata.org/w/api.php?action=wbgetentities&ids=' + qid
@@ -95,7 +97,7 @@ def main():
             title = None
         out[pid] = {'name': name, 'ar': title, 'qid': qid,
                     **({} if title else {'why': 'no arabic wikipedia article'})}
-        time.sleep(0.25)
+        time.sleep(0.6)
 
     json.dump(out, open(OUT, 'w'), ensure_ascii=False, indent=0)
     got = sum(1 for v in out.values() if v.get('ar'))

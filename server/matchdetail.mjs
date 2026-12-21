@@ -864,6 +864,7 @@ export async function buildMatchDetail({
               homeName: m.homeTeam?.name,
               awayName: m.awayTeam?.name,
               lineups: pitch.lineups,
+              events: pitch.events,
               fetchImpl,
             });
           } catch { ratingReport = null; }
@@ -1249,6 +1250,7 @@ export async function buildMatchDetail({
         homeName: raw?.homeTeam?.name,
         awayName: raw?.awayTeam?.name,
         lineups: pitchLineups,
+        events,
         fetchImpl,
       });
     } catch { ratingReport = null; }
