@@ -221,6 +221,10 @@ export function mapPitchSide(side, which) {
     // goal line, so the app can draw the shape instead of inferring one.
     x: typeof p?.pitch_x === 'number' ? p.pitch_x : null,
     y: typeof p?.pitch_y === 'number' ? p.pitch_y : null,
+    // The vendor's own portrait, when the lineup row carries one. It was only
+    // ever read off the events payload, so a starter who took no part in an
+    // event lost the face the vendor had already sent us.
+    ...((p?.image_url ?? p?.photo_url ?? p?.photoUrl) ? { photoUrl: p.image_url ?? p.photo_url ?? p.photoUrl } : {}),
     ...(p?.is_captain ? { captain: true } : {}),
   })).filter((p) => p.playerId);
   const starters = players(side.starters);
