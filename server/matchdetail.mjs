@@ -28,7 +28,7 @@
  *     derived from is one more, cached for half an hour per competition, so a
  *     second match in the same competition costs nothing extra.
  */
-import { CODES, FD_BASE, fdStatus } from './footballdata.mjs';
+import { CODES, FD_BASE, fdStatus, NAMES } from './footballdata.mjs';
 import { fdGate } from './fd-gate.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
@@ -37,7 +37,7 @@ import {
   resolvePitchTwin, PITCH_COMPETITIONS, fetchPitchFixtures, pitchForm, seasonOf,
 } from './pitchdetail.mjs';
 import { AR_CLUBS } from './club-names.mjs';
-import { AR_NAMES as PITCH_AR_NAMES } from './pitchapi.mjs';
+import { AR_NAMES as PITCH_AR_NAMES, LEAGUES as PITCH_LEAGUES } from './pitchapi.mjs';
 import { venueLabel } from './venues.mjs';
 import { normName } from './norm.mjs';
 
@@ -51,6 +51,16 @@ const L = (ar, en) => ({ ar, en });
  * opponent in the form strip in English, which is what the app was showing.
  */
 const AR_NAMES_MERGED = { ...AR_CLUBS, ...PITCH_AR_NAMES };
+
+/** How the details card names each competition in Arabic. */
+const COMPETITION_AR = {
+  pl: 'الدوري الإنجليزي الممتاز',
+  pd: 'الدوري الإسباني',
+  sa: 'الدوري الإيطالي',
+  bl1: 'الدوري الألماني',
+  fl1: 'الدوري الفرنسي',
+  cl: 'دوري أبطال أوروبا',
+};
 const arabicClub = (name) => AR_NAMES_MERGED[normName(name)] ?? name;
 
 export const FD_LEAGUE_BY_CODE = Object.fromEntries(Object.entries(CODES).map(([leagueId, code]) => [code, leagueId]));
@@ -253,7 +263,9 @@ export function deriveForm(matches, { teamId, limit = 5 } = {}) {
         date: m.utcDate,
         result: mine > theirs ? 'W' : mine < theirs ? 'L' : 'D',
         score: `${mine}-${theirs}`,
-        opponent: L(opponent?.name ?? '', opponent?.name ?? ''),
+        // The Arabic club table covers the European clubs too; without it the
+        // form strip read "Manchester City FC" inside an Arabic card.
+        opponent: L(arabicClub(opponent?.name ?? ''), opponent?.name ?? ''),
         // The competition the result came from: the app shows it under each row.
         competition: L('الدوري', 'League'),
         home,
@@ -387,6 +399,10 @@ export async function buildMatchDetail({
         return {
           ...base,
           provider: 'pitchapi',
+          competition: L(
+            PITCH_LEAGUES.find((l) => l.id === m.leagueId)?.name?.ar ?? '',
+            PITCH_LEAGUES.find((l) => l.id === m.leagueId)?.name?.en ?? '',
+          ),
           ...(paFixture ? {
             fixture: paFixture,
             teams: { [paFixture.homeId]: paTeam(m.homeTeam), [paFixture.awayId]: paTeam(m.awayTeam) },
@@ -606,6 +622,9 @@ export async function buildMatchDetail({
     ...base,
     provider: 'football-data.org',
     leagueId: league,
+    // The competition the match belongs to, in both languages: the details card
+    // reads it and football-data fixtures were the ones missing it.
+    competition: L(COMPETITION_AR[league] ?? NAMES[league]?.ar ?? '', NAMES[league]?.en ?? ''),
     fixture,
     teams: {
       [fixture.homeId]: appTeam(raw?.homeTeam),

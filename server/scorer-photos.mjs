@@ -72,7 +72,7 @@ export function commonsFileName(url) {
  * same club the row carries and its name ends in the same surname, with the same
  * first initial when the row has one. Exactly one candidate must survive.
  */
-export async function findGoalPhoto({ name, vendorTeamId, goalKey, fetchImpl = fetch } = {}) {
+export async function findGoalPlayer({ name, vendorTeamId, goalKey, fetchImpl = fetch } = {}) {
   if (!goalKey || !vendorTeamId) return null;
   const parts = tokens(name);
   const surname = parts.slice(-1)[0] ?? '';
@@ -90,10 +90,17 @@ export async function findGoalPhoto({ name, vendorTeamId, goalKey, fetchImpl = f
     const t = tokens(p?.name);
     if (t.slice(-1)[0] !== surname) return false;
     if (initial && t[0] && t[0][0] !== initial) return false;
-    return Boolean(p?.image);
+    return true;
   });
+  // Two records for the same club and surname is ambiguous; only one survives.
   if (hits.length !== 1) return null;
-  return { url: String(hits[0].image), source: 'goal-api', playerId: hits[0].id ?? null };
+  return { fullName: String(hits[0].name ?? ''), image: hits[0].image ?? null, id: hits[0].id ?? null };
+}
+
+export async function findGoalPhoto({ name, vendorTeamId, goalKey, fetchImpl = fetch } = {}) {
+  const player = await findGoalPlayer({ name, vendorTeamId, goalKey, fetchImpl });
+  if (!player?.image) return null;
+  return { url: String(player.image), source: 'goal-api', playerId: player.id ?? null };
 }
 
 /**
@@ -123,6 +130,55 @@ export async function findSportsDbPhoto({ name, club, fetchImpl = fetch } = {}) 
 }
 
 /**
+ * Resolve a player to one Wikipedia entity, with the guards that keep a wrong
+ * person out: the page title must carry the player's surname, the page must
+ * describe a footballer, and the club the row names must appear either in
+ * Wikidata's team list (P54) or in the page's opening paragraph.
+ *
+ * Returns { qid, title, summary } or null. Shared by the photo lookup and the
+ * Arabic-name lookup so both stand on the same entity.
+ */
+export async function resolveWikiEntity({ name, club, fetchImpl = fetch } = {}) {
+  const titles = [];
+  for (const query of [`${name} footballer`, `${name} ${club} footballer`]) {
+    try {
+      const search = await jget(
+        `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=2&format=json`,
+        fetchImpl,
+      );
+      for (const hit of search?.query?.search ?? []) titles.push(hit?.title ?? '');
+    } catch { /* a failed search is one fewer candidate */ }
+  }
+  const surname = tokens(name).slice(-1)[0] ?? '';
+  for (const title of titles) {
+    if (!title || !surname || !tokens(title).includes(surname)) continue;
+    let summary;
+    try {
+      summary = await jget(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`, fetchImpl);
+    } catch { continue; }
+    const description = String(summary?.description ?? '').toLowerCase();
+    const qid = summary?.wikibase_item ?? '';
+    if (!description.includes('football') || !qid) continue;
+    const extract = String(summary?.extract ?? '');
+    try {
+      const claims = await jget(`https://www.wikidata.org/w/api.php?action=wbgetclaims&entity=${qid}&property=P54&format=json`, fetchImpl);
+      const ids = (claims?.claims?.P54 ?? []).map((c) => c?.mainsnak?.datavalue?.value?.id).filter(Boolean);
+      const ents = ids.length
+        ? await jget(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${ids.slice(0, 50).join('|')}&props=labels&languages=en&format=json`, fetchImpl)
+        : null;
+      const teams = Object.values(ents?.entities ?? {}).map((e) => e?.labels?.en?.value).filter(Boolean);
+      // Wikidata's club list can lag a transfer; the page's own first paragraph
+      // naming the club is the second witness, and either one is enough only when
+      // the page is already a footballer with that surname.
+      const firstClubWord = tokens(club).filter((t) => t.length > 3).slice(0, 1)[0];
+      const named = firstClubWord ? tokens(extract).includes(firstClubWord) : false;
+      if (clubMatches(club, teams) || named) return { qid, title, summary };
+    } catch { continue; }
+  }
+  return null;
+}
+
+/**
  * One player's photo, or null. `cache` keeps a decision for a week, misses
  * included, so a scorers build costs nothing after the first.
  */
@@ -143,43 +199,17 @@ export async function findScorerPhoto({ name, club, vendorTeamId = null, goalKey
     photo = null;
   }
   if (!photo) try {
-    // Two searches: the name alone, then the name with the club, which is what
-    // disambiguates a common name ("Adrian") towards the right footballer.
-    const titles = [];
-    for (const query of [`${name} footballer`, `${name} ${club} footballer`]) {
-      try {
-        const search = await jget(
-          `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=2&format=json`,
-          fetchImpl,
-        );
-        for (const hit of search?.query?.search ?? []) titles.push(hit?.title ?? '');
-      } catch { /* a failed search is one fewer candidate */ }
-    }
-    const surname = tokens(name).slice(-1)[0] ?? '';
-    for (const title of titles) {
-      if (!title || !surname || !tokens(title).includes(surname)) continue;
-      const summary = await jget(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`, fetchImpl);
-      const description = String(summary?.description ?? '').toLowerCase();
-      const thumb = summary?.thumbnail?.source ?? '';
-      const qid = summary?.wikibase_item ?? '';
-      const extract = String(summary?.extract ?? '');
-      if (description.includes('football') && qid && thumb.includes('/wikipedia/commons/')) {
-        const claims = await jget(`https://www.wikidata.org/w/api.php?action=wbgetclaims&entity=${qid}&property=P54&format=json`, fetchImpl);
-        const ids = (claims?.claims?.P54 ?? []).map((c) => c?.mainsnak?.datavalue?.value?.id).filter(Boolean);
-        if (ids.length) {
-          const ents = await jget(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${ids.slice(0, 50).join('|')}&props=labels&languages=en&format=json`, fetchImpl);
-          const teams = Object.values(ents?.entities ?? {}).map((e) => e?.labels?.en?.value).filter(Boolean);
-          // Wikidata's club list can lag a transfer; the page's own first
-          // paragraph naming the club is the second witness, and either one is
-          // enough only when the page is already a footballer with that surname.
-          const named = tokens(extract).includes(...tokens(club).filter((t) => t.length > 3).slice(0, 1));
-          if (clubMatches(club, teams) || named) {
-            const file = commonsFileName(thumb);
-            photo = { url: thumb.split('?')[0], file, source: 'wikipedia', page: summary?.content_urls?.desktop?.page ?? null };
-            break;
-          }
-        }
-      }
+    const entity = await resolveWikiEntity({ name, club, fetchImpl });
+    const thumb = entity?.summary?.thumbnail?.source ?? '';
+    // Only Commons files: they are freely licensed, where an English Wikipedia
+    // local upload can be fair use and cannot be reused in an app.
+    if (thumb.includes('/wikipedia/commons/')) {
+      photo = {
+        url: thumb.split('?')[0],
+        file: commonsFileName(thumb),
+        source: 'wikipedia',
+        page: entity.summary?.content_urls?.desktop?.page ?? null,
+      };
     }
   } catch {
     // A lookup that fails is a row without a face, never a broken scorers card.
