@@ -1,0 +1,254 @@
+/**
+ * The domestic cups ESPN publishes, as competitions our app can open.
+ *
+ * Our own two providers serve no domestic cup: football-data's free tier has
+ * the big five and the Champions League, and PitchAPI and GOAL cover the
+ * Egyptian and Saudi leagues. ESPN's site API carries the FA Cup, the Copa del
+ * Rey, the Coppa Italia and the Coupe de France with their fixtures and their
+ * line-ups, no key and no signup, so they are served from here.
+ *
+ * What it is not: a documented, licensed API. It can change shape or vanish,
+ * and it carries no licence to redistribute. So it is used the way the day
+ * feed's ESPN timeline already is - read, cached, and dropped honestly when it
+ * fails, never patched over with invented data. A cup whose source cannot be
+ * read answers with an error and the app shows nothing, rather than an empty
+ * shell that reads as "no matches".
+ *
+ * Shapes, measured live (see the cup spec):
+ *   GET site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates=YYYY&limit=1000
+ *     -> events[] { id, date, name, season.slug (THE ROUND), competitions[0] {
+ *          status.type.state, competitors[] { homeAway, score, team {id, displayName, logo} },
+ *          venue } }
+ *     limit=1000 is required: the default is 100 and it is silent.
+ *     dates= takes ONE calendar year, so a season crossing New Year is merged.
+ *   GET .../summary?event={id}
+ *     -> rosters[] { homeAway, team.displayName, formation,
+ *                    roster[] { starter, jersey, position {abbreviation}, athlete {displayName} } }
+ */
+
+import { vendorSignal } from './timeout.mjs';
+import { AR_CLUBS } from './club-names.mjs';
+import { normName } from './norm.mjs';
+import { roundLabel } from './cups.mjs';
+
+export const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
+/** One page of a cup: ESPN's default is 100 and it does not say so. */
+const PAGE = 1000;
+/** A cup's fixtures change at most a few times a day; one read an hour is plenty. */
+const CACHE_MS = 60 * 60_000;
+
+const L = (ar, en) => ({ ar, en });
+
+const cache = new Map();
+
+/** One calendar year of a cup's fixtures, cached, and an empty list on failure. */
+async function fetchYear(slug, year, { fetchImpl = fetch, force = false } = {}) {
+  const key = `${slug}|${year}`;
+  const hit = cache.get(key);
+  if (!force && hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  const url = `${ESPN_BASE}/${slug}/scoreboard?dates=${year}&limit=${PAGE}`;
+  try {
+    const res = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: vendorSignal() });
+    if (!res.ok) throw new Error(`espn ${res.status}`);
+    const body = await res.json();
+    const events = Array.isArray(body?.events) ? body.events : [];
+    cache.set(key, { at: Date.now(), value: events });
+    return events;
+  } catch (e) {
+    // A stale read beats no read: the fixtures of a cup do not change by the
+    // minute, and a blip should not empty a screen that worked.
+    if (hit) return hit.value;
+    throw e;
+  }
+}
+
+/** "2026-11-06T19:45Z" -> the season year ESPN files it under. */
+function seasonYearOf(event) {
+  const raw = event?.season?.year;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Every fixture of one cup, for the season it is playing now.
+ *
+ * A cup's season crosses New Year, so two calendar years are merged. ESPN does
+ * not season-filter the answer for us, and a calendar year can hold the tail of
+ * one season and the start of the next, so the season with the newest year
+ * wins: that is the one being played.
+ */
+export async function fetchCupEvents(slug, { fetchImpl = fetch, force = false, now = Date.now() } = {}) {
+  const year = new Date(now).getUTCFullYear();
+  const years = [year, year + 1];
+  const lists = await Promise.all(years.map((y) => fetchYear(slug, y, { fetchImpl, force })));
+  const all = lists.flat();
+  const byId = new Map();
+  for (const e of all) if (e?.id && !byId.has(String(e.id))) byId.set(String(e.id), e);
+  const events = [...byId.values()];
+  const years_seen = [...new Set(events.map(seasonYearOf).filter((y) => y !== null))];
+  if (!years_seen.length) return events;
+  const newest = Math.max(...years_seen);
+  return events.filter((e) => seasonYearOf(e) === newest);
+}
+
+const STATE = { pre: 'upcoming', in: 'live', post: 'finished' };
+
+function sideOf(event) {
+  const comps = event?.competitions?.[0]?.competitors ?? [];
+  return {
+    home: comps.find((c) => c?.homeAway === 'home') ?? null,
+    away: comps.find((c) => c?.homeAway === 'away') ?? null,
+  };
+}
+
+/**
+ * A cup's fixtures -> the app's dataset shape.
+ *
+ * The round comes from the provider's own `season.slug` ("round-of-16",
+ * "quarterfinals"), which is the field a cup is grouped by. Nothing is invented:
+ * a fixture with no round is left without one and the app gives it its own
+ * heading.
+ */
+export function mapCupEvents(cup, events) {
+  const leagueId = cup.id;
+  const teams = {};
+  const matches = [];
+  const details = {};
+
+  const touch = (competitor) => {
+    const team = competitor?.team ?? {};
+    const vendorId = String(team.id ?? '');
+    if (!vendorId) return null;
+    const id = `es-${leagueId}-${vendorId}`;
+    if (!teams[id]) {
+      const name = String(team.displayName ?? team.name ?? vendorId);
+      teams[id] = {
+        id, leagueId,
+        name: L(AR_CLUBS[normName(name)] ?? name, name),
+        short: String(team.abbreviation ?? team.shortDisplayName ?? name).replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'CLB',
+        city: L('', ''),
+        colors: ['#2A3140', '#121722'],
+        stadium: L('', ''),
+        founded: 0, coach: L('', ''),
+        ...(team.logo ? { crestUrl: String(team.logo) } : {}),
+      };
+    }
+    return id;
+  };
+
+  for (const event of events) {
+    const { home, away } = sideOf(event);
+    if (!home || !away) continue;
+    const homeId = touch(home);
+    const awayId = touch(away);
+    if (!homeId || !awayId) continue;
+    const comp = event?.competitions?.[0] ?? {};
+    const status = STATE[comp?.status?.type?.state] ?? 'upcoming';
+    const score = (c) => {
+      const n = Number(c?.score);
+      return Number.isFinite(n) ? n : null;
+    };
+    const kickoff = new Date(event?.date ?? comp?.date ?? '');
+    if (!Number.isFinite(kickoff.getTime())) continue;
+    const round = roundLabel(event?.season?.slug) ?? null;
+    const id = `es-${leagueId}-${event.id}`;
+    matches.push({
+      id, leagueId, homeId, awayId,
+      kickoff: kickoff.toISOString(),
+      status,
+      homeScore: status === 'upcoming' ? null : score(home),
+      awayScore: status === 'upcoming' ? null : score(away),
+      round: round ?? L('', ''),
+      venue: L(comp?.venue?.fullName ?? '', comp?.venue?.fullName ?? ''),
+    });
+    details[id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
+  }
+
+  matches.sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff));
+  const league = {
+    id: leagueId, name: cup.name, country: cup.country, short: cup.short,
+    color: cup.color ?? '#121722', colorAlt: cup.colorAlt ?? '#B7FF3C',
+    type: 'cup', freeFeed: true,
+    ...(cup.logoUrl ? { logoUrl: cup.logoUrl } : {}),
+  };
+  return { league, teams, matches, details };
+}
+
+/** One cup, in the shape /api/league and the day feed already consume. */
+export async function espnCupBody(cup, { fetchImpl = fetch, force = false } = {}) {
+  const events = await fetchCupEvents(cup.vendorId, { fetchImpl, force });
+  if (!events.length) throw new Error('espn returned no fixtures for this cup');
+  const part = mapCupEvents(cup, events);
+  return {
+    leagues: [part.league],
+    teams: part.teams,
+    matches: part.matches,
+    details: part.details,
+    standings: { [part.league.id]: [] },
+    scorers: { [part.league.id]: [] },
+    players: {}, news: [],
+    updatedAt: new Date().toISOString(),
+    source: 'espn',
+  };
+}
+
+/** ESPN's position abbreviation -> the band the formation view draws by. */
+const ROLE = {
+  G: 'gk', GK: 'gk',
+  D: 'def', CB: 'def', LB: 'def', RB: 'def', LWB: 'def', RWB: 'def', DF: 'def',
+  M: 'mid', CM: 'mid', DM: 'mid', CDM: 'mid', CAM: 'mid', AM: 'mid', LM: 'mid', RM: 'mid', MF: 'mid',
+  F: 'fwd', ST: 'fwd', CF: 'fwd', LW: 'fwd', RW: 'fwd', FW: 'fwd',
+};
+
+const ORDER = { gk: 0, def: 1, mid: 2, fwd: 3 };
+
+/**
+ * ESPN's line-ups for one fixture, in the shape the app's formation card takes.
+ *
+ * ESPN publishes no player rating at all, so no player gets one: the card draws
+ * the shirt number and the face and leaves the badge off, which is the rule the
+ * app already follows when a source has no ratings. The sheet has no pitch
+ * coordinates either, so the starters are ordered goalkeeper first and the app
+ * lays the formation out itself from the formation string.
+ */
+export async function fetchEspnCupLineups(slug, eventId, { fetchImpl = fetch } = {}) {
+  const url = `${ESPN_BASE}/${slug}/summary?event=${encodeURIComponent(eventId)}`;
+  const res = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: vendorSignal() });
+  if (!res.ok) throw new Error(`espn summary ${res.status}`);
+  const body = await res.json();
+  const rosters = Array.isArray(body?.rosters) ? body.rosters : [];
+  const lineups = [];
+  for (const r of rosters) {
+    const side = r?.homeAway === 'home' ? 'home' : r?.homeAway === 'away' ? 'away' : null;
+    if (!side) continue;
+    const roster = Array.isArray(r?.roster) ? r.roster : [];
+    const player = (p) => {
+      const name = String(p?.athlete?.displayName ?? '').trim();
+      if (!name) return null;
+      const role = ROLE[String(p?.position?.abbreviation ?? '').toUpperCase()] ?? null;
+      return {
+        playerId: `es-${p?.athlete?.id ?? name}`,
+        number: Number.isFinite(Number(p?.jersey)) ? Number(p.jersey) : null,
+        name: L(name, name),
+        position: String(p?.position?.abbreviation ?? ''),
+        positionId: null,
+        role,
+        x: null, y: null,
+      };
+    };
+    const starters = roster.filter((p) => p?.starter === true).map(player).filter(Boolean)
+      .sort((a, b) => (ORDER[a.role] ?? 4) - (ORDER[b.role] ?? 4));
+    const bench = roster.filter((p) => p?.starter !== true).map(player).filter(Boolean);
+    if (starters.length !== 11) continue;
+    lineups.push({
+      side,
+      formation: String(r?.formation ?? ''),
+      confirmed: true,
+      starters,
+      bench,
+      // ESPN's sheet has no coordinates, so the app places the formation itself.
+      placed: false,
+    });
+  }
+  return lineups;
+}

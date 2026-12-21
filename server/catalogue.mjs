@@ -1,4 +1,5 @@
 import { unwrapList } from './unwrap.mjs';
+import { CUPS, cupOf } from './cups.mjs';
 import { vendorSignal } from './timeout.mjs';
 
 /**
@@ -303,6 +304,10 @@ export function mapLeagueRow(row, provider) {
     logo: pick(row, ['logo', 'logoUrl', 'image', 'image_url']) ?? null,
     /** League id already present in the app's dataset, when the adapter serves it. */
     feedId: FEED_IDS[`${provider}:${id}`] ?? null,
+    // A cup has no table and is grouped by rounds; the app needs to know which
+    // competitions those are to file them in their own section and to skip the
+    // table tab. The registry is the one place that decides.
+    type: cupOf({ id: `${provider === 'pitchapi' ? 'pa' : 'go'}-${id}`, provider, vendorId: String(id) }) ? 'cup' : 'league',
     rank: rank(ar),
   };
 }
@@ -348,6 +353,25 @@ export function buildCatalogue({ pitch = [], goal = [] } = {}) {
         if (better(seen, entry) > 0) byName.set(key, entry);
       }
     }
+  }
+  // Cups whose source is not one of the two league providers (the domestic cups
+  // from ESPN and koorayoum) are added from the registry, so every competition
+  // the server serves is in one list the app can draw.
+  for (const cup of CUPS) {
+    if (cup.provider === 'pitchapi' || cup.provider === 'goalapi') continue;
+    const key = `cup:${cup.id}`;
+    if (byName.has(key)) continue;
+    byName.set(key, {
+      id: cup.id,
+      provider: cup.provider,
+      vendorId: cup.vendorId,
+      name: cup.name,
+      country: cup.country,
+      logo: cup.logo ?? null,
+      feedId: cup.id,
+      type: 'cup',
+      rank: rank(cup.name.ar),
+    });
   }
   return Array.from(byName.values()).sort(
     (a, b) => a.rank - b.rank || a.name.ar.localeCompare(b.name.ar, 'ar'),

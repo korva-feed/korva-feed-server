@@ -1,0 +1,184 @@
+/**
+ * Cups: the competitions that are not leagues.
+ *
+ * A cup has no table to draw. It is played in rounds, and the app prints the
+ * round as a heading instead of a table, which is the contract the client
+ * already reads: a cup answers `/api/standings` with an empty table plus a
+ * `rounds` list, and every match keeps the round the provider itself gave it.
+ *
+ * Two rules, because a heading on the wrong matches is worse than no heading:
+ *
+ *  1. the round label is the provider's own field, never invented from the
+ *     date or the competition name;
+ *  2. a round lists the app's own match ids, so the app can put a match under
+ *     its heading without a second lookup.
+ *
+ * The registry is the one place that says which competitions are cups and
+ * which source serves them. Adding a cup here is enough for the catalogue, the
+ * standings endpoint and the day feed to treat it as one.
+ */
+
+const L = (ar, en) => ({ ar, en });
+
+/**
+ * The provider's round names in Arabic.
+ *
+ * football-data and ESPN both name rounds in English, in their own spelling
+ * ("Quarterfinals", "QUARTER_FINALS", "quarterfinals"), so the lookup is on a
+ * folded key rather than on the exact string.
+ */
+const ROUND_AR = {
+  'group stage': 'دور المجموعات',
+  'group stages': 'دور المجموعات',
+  'league stage': 'دور الدوري',
+  'league phase': 'دور الدوري',
+  'league': 'دور الدوري',
+  'preliminary round': 'الدور التمهيدي',
+  'first qualifying round': 'الدور التمهيدي الأول',
+  'second qualifying round': 'الدور التمهيدي الثاني',
+  'third qualifying round': 'الدور التمهيدي الثالث',
+  'play-off round': 'الدور الفاصل',
+  'playoffs': 'الدور الفاصل',
+  'play-off': 'الدور الفاصل',
+  'round of 128': 'دور الـ128',
+  'round of 64': 'دور الـ64',
+  'round of 32': 'دور الـ32',
+  'round of 16': 'دور الـ16',
+  'last 16': 'دور الـ16',
+  'eighth finals': 'دور الـ16',
+  'quarterfinals': 'ربع النهائي',
+  'quarter-finals': 'ربع النهائي',
+  'quarter finals': 'ربع النهائي',
+  'semifinals': 'نصف النهائي',
+  'semi-finals': 'نصف النهائي',
+  'semi finals': 'نصف النهائي',
+  'final': 'النهائي',
+  'third place': 'تحديد المركز الثالث',
+  'third-place': 'تحديد المركز الثالث',
+  '1st round': 'الدور الأول',
+  '2nd round': 'الدور الثاني',
+  '3rd round': 'الدور الثالث',
+  '4th round': 'الدور الرابع',
+  '5th round': 'الدور الخامس',
+  '6th round': 'الدور السادس',
+  '7th round': 'الدور السابع',
+  '8th round': 'الدور الثامن',
+  // ESPN names the early rounds in words, not numbers.
+  'first round': 'الدور الأول',
+  'second round': 'الدور الثاني',
+  'third round': 'الدور الثالث',
+  'fourth round': 'الدور الرابع',
+  'fifth round': 'الدور الخامس',
+  'sixth round': 'الدور السادس',
+  'seventh round': 'الدور السابع',
+  'eighth round': 'الدور الثامن',
+};
+
+/** "round-of-16" -> "Round of 16": a provider slug is not a heading. */
+const pretty = (s) => {
+  const text = String(s ?? '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return text ? text[0].toUpperCase() + text.slice(1) : '';
+};
+
+const fold = (s) => String(s ?? '').toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Arabic for a provider's round name, or the name itself when we do not know it. */
+export function arabicRound(name) {
+  const raw = String(name ?? '').trim();
+  if (!raw) return '';
+  // "Group A" / "Group C": the letter is part of the heading.
+  const group = /^group\s+([a-z])$/i.exec(raw);
+  if (group) return `المجموعة ${group[1].toUpperCase()}`;
+  return ROUND_AR[fold(raw)] ?? pretty(raw);
+}
+
+/**
+ * A provider round field -> our Localized label, or null when there is none.
+ *
+ * Providers hand this over in several shapes: a plain string ("Round of 16"),
+ * an object with both languages, or a numeric matchday. Anything else is not a
+ * round and returns null rather than a guess.
+ */
+export function roundLabel(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'object') {
+    const en = raw.en ?? raw.name_en ?? raw.name ?? raw.label ?? raw.title;
+    const ar = raw.ar ?? raw.name_ar ?? en;
+    if (en === undefined && ar === undefined) return null;
+    const enText = String(en ?? ar).trim();
+    if (!enText) return null;
+    const arText = String(ar ?? '').trim();
+    return L(arText && arText !== enText ? arText : arabicRound(enText), enText);
+  }
+  const text = String(raw).trim();
+  if (!text) return null;
+  if (/^\d+$/.test(text)) return L(`الجولة ${text}`, `Matchday ${text}`);
+  return L(arabicRound(text), pretty(text));
+}
+
+/** A matchday number -> its label. */
+export function matchdayLabel(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return L(`الجولة ${num}`, `Matchday ${num}`);
+}
+
+/**
+ * Matches -> the `rounds` list the app reads.
+ *
+ * Ordered by first appearance, so a cup reads from the earliest round to the
+ * latest. A match with no round is left out of every heading: the app gives it
+ * its own, which is better than filing it under a round it does not belong to.
+ */
+export function roundsFromMatches(matches = []) {
+  const order = [];
+  const byKey = new Map();
+  for (const m of matches) {
+    const label = m?.round;
+    const en = String(label?.en ?? '').trim();
+    const ar = String(label?.ar ?? '').trim();
+    const key = en || ar;
+    if (!key || !m?.id) continue;
+    let row = byKey.get(key);
+    if (!row) {
+      row = { name: L(ar || arabicRound(en), en || ar), matches: [] };
+      byKey.set(key, row);
+      order.push(row);
+    }
+    row.matches.push(m.id);
+  }
+  return order;
+}
+
+/**
+ * The cups the server serves.
+ *
+ * `id` is the app's competition id (what a catalogue row carries and what the
+ * app asks for); `vendorId` is the id the source knows. `provider` says which
+ * source answers, and the same value goes in the catalogue row, so the app
+ * requests a cup the same way it requests a league.
+ */
+export const CUPS = [
+  {
+    // `key` is the id the adapter builds its match ids from: PitchAPI keys a
+    // competition by its vendor id when it is not one of the two leagues the
+    // adapter carries by name, which is how the app already knows these ids.
+    key: 'l_0bfbkO', provider: 'pitchapi', vendorId: 'l_0bfbkO', id: 'pa-l_0bfbkO',
+    name: L('دوري أبطال أوروبا', 'Champions League'), country: L('أوروبا', 'Europe'),
+    short: 'UCL', color: '#0B1E5A', colorAlt: '#C9A227',
+  },
+  {
+    key: 'l_1XLtP0', provider: 'pitchapi', vendorId: 'l_1XLtP0', id: 'pa-l_1XLtP0',
+    name: L('كأس العالم', 'World Cup'), country: L('العالم', 'World'),
+    short: 'WC', color: '#121722', colorAlt: '#C9A227',
+  },
+];
+
+/** The cup a competition id or a provider pair names, if it is one. */
+export function cupOf({ id = '', provider = '', vendorId = '' } = {}) {
+  const raw = String(id ?? '').trim();
+  return CUPS.find((c) => c.id === raw || c.vendorId === raw || (c.provider === provider && c.vendorId === vendorId)) ?? null;
+}
+
+/** The competition's own line about having no table. */
+export const NO_CUP_TABLE = L('الكأس بتتلعب بأدوار، مفيش جدول ترتيب', 'A cup is played in rounds, so there is no table');

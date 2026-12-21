@@ -3,6 +3,7 @@ import { AR_CLUBS } from './club-names.mjs';
 
 import { unwrapList } from './unwrap.mjs';
 import { vendorSignal } from './timeout.mjs';
+import { roundLabel, matchdayLabel } from './cups.mjs';
 
 /**
  * PitchAPI adapter (https://api.pitchapi.dev).
@@ -139,6 +140,7 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
   const matches = [];
   const details = {};
   const table = new Map();
+  let roundCount = 0;
 
   const touch = (t) => {
     const id = teamKey(def.key, t.id);
@@ -174,11 +176,18 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
     const hs = scored && typeof m.score_home === 'number' ? m.score_home : null;
     const as = scored && typeof m.score_away === 'number' ? m.score_away : null;
 
+    // The provider's own round, which is what a cup is grouped by: "Group A",
+    // "Round of 16", or a matchday number. This used to be dropped, so a cup
+    // arrived as one flat list with nothing to head it.
+    const round = roundLabel(m.round ?? m.stage ?? m.group ?? m.stage_name)
+      ?? matchdayLabel(m.matchday)
+      ?? L('', '');
+    if (round.en || round.ar) roundCount += 1;
     matches.push({
       id: `pa-${def.key}-${m.id}`, leagueId, homeId, awayId,
       kickoff: new Date(kickoff).toISOString(), status,
       homeScore: hs, awayScore: as,
-      round: L('', ''), venue: L('', ''),
+      round, venue: L('', ''),
     });
     details[`pa-${def.key}-${m.id}`] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
 
@@ -205,7 +214,11 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
     // only draw a letter badge next to real club crests.
     ...(def.logoUrl ? { logoUrl: def.logoUrl } : {}),
   };
-  return { league, teams, matches, details, standings };
+  // How many fixtures carried a round of their own. A cup with none cannot be
+  // grouped, and saying so is better than an empty `rounds` list that looks
+  // like the competition has no rounds.
+  const roundStats = { withRound: roundCount, of: matches.length };
+  return { league, teams, matches, details, standings, roundStats };
 }
 
 /**

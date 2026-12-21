@@ -60,6 +60,9 @@ import {
   createStandingsCache, canonicalClub, clubIndex,
 } from './standings.mjs';
 import { fdGate } from './fd-gate.mjs';
+import { CUPS, cupOf, roundsFromMatches, NO_CUP_TABLE } from './cups.mjs';
+import { espnCupBody } from './espncups.mjs';
+import { koorayoumCupBody } from './koorayoum.mjs';
 
 /**
  * The gate the background warm-up uses: it waits for a slot instead of failing,
@@ -175,6 +178,40 @@ async function footballLeagueBody(id, def) {
   };
   leagueCache.set(key, { at: Date.now(), body });
   return body;
+}
+
+/**
+ * A cup, in the shape the app already reads for a league, plus its rounds.
+ *
+ * The contract the client reads: a cup answers with an empty table and a
+ * `rounds` list, and every round names the app's own match ids, so the app can
+ * print the round as a heading over its fixtures instead of drawing a table
+ * that does not exist. The round labels are the provider's own, never invented
+ * here.
+ */
+export function decorateCup(body) {
+  const matches = [...(body?.matches ?? [])]
+    .sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff));
+  const rounds = roundsFromMatches(matches);
+  const leagues = (body?.leagues ?? []).map((l) => ({ ...l, type: 'cup' }));
+  return { ...body, leagues, rounds, cup: true };
+}
+
+/** The definition a cup is built from, in the shape the adapters take. */
+function cupDef(cup) {
+  return {
+    key: cup.key, id: cup.vendorId, season: '2026/2027',
+    name: cup.name, country: cup.country, short: cup.short,
+    color: cup.color ?? '#121722', colorAlt: cup.colorAlt ?? '#B7FF3C',
+    logoUrl: cup.logoUrl ?? undefined,
+  };
+}
+
+/** One cup's fixtures, from whichever source owns it. */
+async function cupLeagueBody(cup) {
+  if (cup.provider === 'espn') return decorateCup(await espnCupBody(cup));
+  if (cup.provider === 'koorayoum') return decorateCup(await koorayoumCupBody(cup));
+  return decorateCup(await leagueBody(cup.provider, cup.vendorId, cupDef(cup)));
 }
 
 async function leagueBody(provider, vendorId, def) {
@@ -664,17 +701,29 @@ const server = http.createServer(async (req, res) => {
       if (!CODES[vendorId]) return send(404, { error: `unknown football-data competition: ${vendorId}` });
       if (!KEY) return send(503, { error: 'server has no FOOTBALL_DATA_KEY configured' });
       try {
-        return send(200, await footballLeagueBody(vendorId, def));
+        const body = await footballLeagueBody(vendorId, def);
+        return send(200, cupOf({ id: rawId, provider, vendorId }) ? decorateCup(body) : body);
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         if (/\b429\b/.test(message)) return send(429, { error: 'provider rate limit reached, try again shortly', retryable: true, retryAfterSeconds: 60 });
         return send(502, { error: message });
       }
     }
+    // A cup is asked for by the id the catalogue gave it, whatever source is
+    // behind it, and answers with its rounds attached.
+    const cup = cupOf({ id: rawId, provider, vendorId });
+    if (cup && (cup.provider === 'espn' || cup.provider === 'koorayoum')) {
+      try {
+        return send(200, await cupLeagueBody(cup));
+      } catch (e) {
+        const message = String(e && e.message ? e.message : e);
+        return send(502, { error: message });
+      }
+    }
     const hit = leagueCache.get(`${provider}:${vendorId}`);
     try {
       const body = await leagueBody(provider, vendorId, def);
-      return send(200, body);
+      return send(200, cup ? decorateCup(body) : body);
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       if (hit) return send(200, { ...hit.body, stale: true });
@@ -754,6 +803,49 @@ const server = http.createServer(async (req, res) => {
     const part = url.searchParams.get('part') ?? 'all';
     const force = url.searchParams.get('force') === '1';
     const season = Number(url.searchParams.get('season')) || new Date().getFullYear();
+    // A cup: no table, a rounds list, and an error rather than an empty shell
+    // when its source cannot be read.
+    const cup = cupOf({ id, provider, vendorId });
+    if (cup) {
+      try {
+        const body = await cupLeagueBody(cup);
+        const rounds = body.rounds ?? [];
+        if (!rounds.length && !(body.matches ?? []).length) {
+          return send(503, {
+            error: 'the cup could not be read just now, try again shortly',
+            retryable: true, retryAfterSeconds: 10, id,
+            errors: [`${cup.provider}: no fixtures for this cup`],
+          });
+        }
+        return send(200, {
+          id,
+          leagueId: cup.id,
+          provider: cup.provider,
+          season: `${season}/${String((season + 1) % 100).padStart(2, '0')}`,
+          name: cup.name,
+          country: cup.country,
+          logoUrl: body.leagues?.[0]?.logoUrl ?? cup.logoUrl ?? null,
+          table: [],
+          scorers: [],
+          teams: body.teams ?? {},
+          tableSource: 'none',
+          scorersSource: 'none',
+          rounds,
+          notes: { table: NO_CUP_TABLE },
+          errors: [],
+          cached: Boolean(body.cached),
+          stale: Boolean(body.stale),
+          updatedAt: new Date().toISOString(),
+        });
+      } catch (e) {
+        const message = String(e && e.message ? e.message : e);
+        if (/\b429\b/.test(message)) {
+          return send(429, { error: 'provider rate limit reached, try again shortly', retryable: true, retryAfterSeconds: 60, id });
+        }
+        return send(503, { error: 'the cup could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 10, id, errors: [`${cup.provider}: ${message}`] });
+      }
+    }
+
     const candidates = await standingsCandidates(id, provider, vendorId);
     const errors = [];
     const teams = {};
