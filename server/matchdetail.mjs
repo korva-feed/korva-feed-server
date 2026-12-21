@@ -54,8 +54,12 @@ const AR_NAMES_MERGED = { ...AR_CLUBS, ...PITCH_AR_NAMES };
 
 /** A head-to-head row as the card draws it: both clubs named, and who won. */
 function h2hRow({ date, homeId, awayId, homeName, awayName, homeScore, awayScore, competition }) {
-  const shortOf = (name) => String(name ?? '')
-    .replace(/[^A-Za-z ]/g, '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 3).toUpperCase();
+  const shortOf = (name) => {
+    const words = String(name ?? '').replace(/[^A-Za-z ]/g, '').split(/\s+/).filter(Boolean);
+    // One-word clubs ("Liverpool") would otherwise give a single letter.
+    const short = words.length > 1 ? words.map((w) => w[0]).join('') : (words[0] ?? '').slice(0, 3);
+    return short.slice(0, 3).toUpperCase();
+  };
   const winner = homeScore === null || awayScore === null
     ? null
     : homeScore === awayScore ? 'draw' : homeScore > awayScore ? 'home' : 'away';
@@ -788,6 +792,22 @@ export async function buildMatchDetail({
       h2hAggregate = pair.aggregate;
       h2hWindow = pair.window;
       h2hAvailable = true;
+    }
+    // The last-five strip is its own feature: when the twin answered the h2h, the
+    // club lists were never fetched, so fetch them for the form alone. Two cached
+    // requests per club, half an hour.
+    if (!form.length) {
+      try {
+        const lists = await crossCompetitionH2H({ homeId, awayId, excludeId: raw?.id, fetchImpl, gate, cache: seasonCache, key });
+        if (lists) {
+          form = [
+            { side: 'home', items: deriveForm(lists.homeMatches ?? [], { teamId: homeId }) },
+            { side: 'away', items: deriveForm(lists.awayMatches ?? [], { teamId: awayId }) },
+          ].filter((f) => f.items.length);
+        }
+      } catch (e) {
+        base.notes.push(`club match lists unavailable: ${String(e?.message ?? e)}`);
+      }
     }
     // Only when neither club-list route answered: the competition's season
     // fixtures. This is the call that gets rate limited, so it never gates the
