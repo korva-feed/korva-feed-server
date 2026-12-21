@@ -876,6 +876,18 @@ const server = http.createServer(async (req, res) => {
     if (hit && !force && Date.now() - hit.at < ttl) return send(200, { ...hit.body, cached: true });
     try {
       const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: fdGate, seasonCache, pitchCache, pitchSeasonCache });
+      // A body built around a vendor refusal is not data. Serving it as one would
+      // turn "try again in a minute" into "these clubs never met", and storing it
+      // would make that permanent. The last good body wins; with none, the answer
+      // is a retryable error so the app tries again.
+      if (body.transient) {
+        if (hit) return send(200, { ...hit.body, stale: true, cached: true });
+        return send(429, {
+          error: 'the source is busy just now, try again shortly',
+          retryable: true,
+          retryAfterSeconds: 30,
+        });
+      }
       matchDetailCache.set(id, { at: Date.now(), body });
       return send(200, body);
     } catch (e) {
