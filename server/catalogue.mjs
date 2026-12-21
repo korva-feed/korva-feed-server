@@ -162,6 +162,16 @@ const ISO_COUNTRIES = {
   JPN: ['اليابان', 'Japan'], KOR: ['كوريا الجنوبية', 'South Korea'], AUS: ['أستراليا', 'Australia'],
   IND: ['الهند', 'India'], THA: ['تايلاند', 'Thailand'], QAT: ['قطر', 'Qatar'],
   RSA: ['جنوب أفريقيا', 'South Africa'], INT: ['العالم', 'World'], EUR: ['أوروبا', 'Europe'],
+  // The codes PitchAPI actually sends that were missing here. Without them a row
+  // fell through to the name-based table and came out as the wrong competition:
+  // its Canadian "Premier League" (CAN) was labelled England and swallowed the
+  // real English one, and its Ecuadorian "Serie A" (ECU) did the same to Italy.
+  CAN: ['كندا', 'Canada'], ECU: ['الإكوادور', 'Ecuador'], BOL: ['بوليفيا', 'Bolivia'],
+  VEN: ['فنزويلا', 'Venezuela'], RUS: ['روسيا', 'Russia'], PAR: ['باراغواي', 'Paraguay'],
+  PER: ['بيرو', 'Peru'], CHN: ['الصين', 'China'], IRL: ['أيرلندا', 'Ireland'],
+  SRB: ['صربيا', 'Serbia'], SVK: ['سلوفاكيا', 'Slovakia'], LVA: ['لاتفيا', 'Latvia'],
+  UAE: ['الإمارات', 'United Arab Emirates'], CZE: ['التشيك', 'Czechia'],
+  'INT-2': ['أوروبا', 'Europe'],
 };
 
 /**
@@ -262,15 +272,18 @@ export function mapLeagueRow(row, provider) {
   let countryAr = countryEn ? arabicCountry(countryEn) : '';
   // The vendor often sends only an ISO code, and 66 of 71 live rows send nothing
   // at all: fill from the code, then from what we know about the competition.
-  if (!countryEn) {
-    const code = String(pick(row, ['country_code', 'countryCode', 'countryIso', 'iso']) ?? '').toUpperCase();
+  const code = String(pick(row, ['country_code', 'countryCode', 'countryIso', 'iso']) ?? '').toUpperCase();
+  if (!countryEn && code) {
     const iso = ISO_COUNTRIES[code];
     if (iso) { countryAr = iso[0]; countryEn = iso[1]; }
   }
   // Whether the row knew its own country decides which Arabic name wins.
   const ownCountry = !!countryEn;
   const meta = LEAGUE_META[nname];
-  if (!countryEn && meta?.country) {
+  // A country the row stated itself always wins over one guessed from the
+  // competition's name. An unknown code is left blank rather than borrowed: the
+  // name is not evidence of where the competition is played.
+  if (!countryEn && !code && meta?.country) {
     countryEn = meta.country;
     countryAr = arabicCountry(meta.country);
   }

@@ -227,7 +227,7 @@ export function applyTifoArabic({ lineups = [], events = null, tifoMatch = null 
     }
     const theirCoach = theirs.coach;
     const ourCoachEn = side?.coach?.en ?? side?.coach?.name?.en ?? null;
-    if (theirCoach?.name_ar && ourCoachEn && normKey(theirCoach.name) === normKey(ourCoachEn)) {
+    if (theirCoach?.name_ar && ourCoachEn && sameCoachName(theirCoach.name, ourCoachEn)) {
       side.coach = side.coach.name
         ? { ...side.coach, name: { ar: String(theirCoach.name_ar).trim(), en: ourCoachEn } }
         : { ar: String(theirCoach.name_ar).trim(), en: ourCoachEn };
@@ -250,6 +250,22 @@ export function applyTifoArabic({ lineups = [], events = null, tifoMatch = null 
     }
   }
   return report;
+}
+
+/**
+ * Is the source's coach the same coach we list? No shirt number to lean on here,
+ * so the name has to carry it: identical, or the same first name with a surname
+ * within two edits of ours ("Gomaa Mashour" for our "Gomaa Mashhour").
+ */
+function sameCoachName(theirs, ours) {
+  const a = normKey(theirs);
+  const b = normKey(ours);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const ta = a.split(' ');
+  const tb = b.split(' ');
+  if (ta[0] !== tb[0]) return false;
+  return editDistance(ta[ta.length - 1], tb[tb.length - 1]) <= 2;
 }
 
 /** Same UTC day, and the two club names agree. */
@@ -294,17 +310,14 @@ export function applyTifoRatings(lineups, tifoMatch) {
   for (const side of lineups) {
     const theirs = tifoMatch.lineups?.[side.side]?.starters ?? [];
     if (!theirs.length) continue;
-    const byNumber = new Map(theirs.filter((p) => p?.number).map((p) => [String(p.number), p]));
-    const byName = new Map(theirs.filter((p) => p?.name).map((p) => [norm(p.name).join(' '), p]));
     const pairs = [];
     for (const ours of side.starters ?? []) {
-      const num = String(ours.number ?? '');
-      const nameKey = norm(ours.name?.en ?? '').join(' ');
-      const cand = byNumber.get(num) ?? byName.get(nameKey);
-      // Both have to agree: same shirt number AND the name has to be the same man.
+      // The same matcher the names use: the shirt number must agree and the name
+      // must still be the same man. A strict spelling match left whole leagues
+      // without ratings - every Premier League name matched but an accent or an
+      // extra initial in one of them dropped the side.
+      const cand = theirs.find((t) => sameSourcePlayer(ours, t));
       if (!cand) continue;
-      if (num && cand.number && String(cand.number) !== num) continue;
-      if (nameKey && norm(cand.name).join(' ') !== nameKey) continue;
       const r = Number(cand.rating);
       if (!Number.isFinite(r)) continue;
       pairs.push([ours, r]);
@@ -330,10 +343,6 @@ export function applyTifoRatings(lineups, tifoMatch) {
     }
     for (const [ours, r] of pairs) {
       ours.rating = Math.round(r * 10) / 10;
-      // The Arabic name rides with the rating here because the player is already
-      // proven ours; applyTifoArabic covers the eleven that carry no rating.
-      const arabic = byNumber.get(String(ours.number ?? '')) ?? byName.get(norm(ours.name?.en ?? '').join(' '));
-      if (arabic?.name_ar && !ours.name?.ar) ours.name = { ar: String(arabic.name_ar).trim(), en: ours.name?.en ?? ours.name?.ar };
       report.attached += 1;
       // A rating that contradicts the result is worth knowing about before it
       // reaches a screen.
