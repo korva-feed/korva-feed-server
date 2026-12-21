@@ -869,6 +869,11 @@ export async function buildMatchDetail({
             });
           } catch { ratingReport = null; }
         }
+        // The reason a rating pass came back empty is worth having in the payload:
+        // a silent zero is indistinguishable from a source that has no ratings.
+        if (ratingReport) {
+          notes.push(`tifo ratings: ${ratingReport.reason ?? `attached ${ratingReport.attached ?? 0}`}`);
+        }
         const paFixture = m.homeTeam && m.awayTeam
           ? {
             id,
