@@ -720,6 +720,17 @@ const server = http.createServer(async (req, res) => {
       short: (en || 'LG').replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
       color: '#121722', colorAlt: '#B7FF3C',
     };
+    // A cup is asked for by the id the catalogue gave it, whatever source is
+    // behind it, and answers with its rounds attached.
+    const cup = cupOf({ id: rawId, provider, vendorId });
+    if (cup && (cup.provider === 'espn' || cup.provider === 'koorayoum')) {
+      try {
+        return send(200, await cupLeagueBody(cup));
+      } catch (e) {
+        const message = String(e && e.message ? e.message : e);
+        return send(502, { error: message });
+      }
+    }
     const isFd = provider === 'football-data' || Boolean(CODES[vendorId]);
     if (!isFd && provider !== 'pitchapi' && provider !== 'goalapi') return send(400, { error: 'unknown provider' });
     if (isFd) {
@@ -731,17 +742,6 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         if (/\b429\b/.test(message)) return send(429, { error: 'provider rate limit reached, try again shortly', retryable: true, retryAfterSeconds: 60 });
-        return send(502, { error: message });
-      }
-    }
-    // A cup is asked for by the id the catalogue gave it, whatever source is
-    // behind it, and answers with its rounds attached.
-    const cup = cupOf({ id: rawId, provider, vendorId });
-    if (cup && (cup.provider === 'espn' || cup.provider === 'koorayoum')) {
-      try {
-        return send(200, await cupLeagueBody(cup));
-      } catch (e) {
-        const message = String(e && e.message ? e.message : e);
         return send(502, { error: message });
       }
     }
