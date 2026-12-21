@@ -505,7 +505,11 @@ export function nameTokens(name) {
     .toLowerCase()
     .replace(/[^a-z0-9 ]+/g, ' ')
     .split(/\s+/)
-    .filter((t) => t && !STOPWORDS.has(t));
+    // A one-letter token is noise in a club name, not a name: La Liga's
+    // "Deportivo La Coruna" is "Deportivo A Coruna" to PitchAPI, and the stray
+    // article was enough to stop the twin lookup and cost the match its lineups
+    // and its ratings.
+    .filter((t) => t.length > 1 && !STOPWORDS.has(t));
 }
 
 /**

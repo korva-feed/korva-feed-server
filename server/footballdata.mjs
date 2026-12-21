@@ -80,7 +80,7 @@ async function get(path, key, fetchImpl, gate, scope) {
  */
 export async function buildDataset({
   key, now = Date.now(), concurrency = 2, fetchImpl = fetch, daysBack = 3, daysForward = 7,
-  gate = fdGate,
+  gate = fdGate, retryBudgetMs = 4_000,
 } = {}) {
   const from = new Date(now - daysBack * 864e5).toISOString().slice(0, 10);
   const to = new Date(now + daysForward * 864e5).toISOString().slice(0, 10);
@@ -99,9 +99,11 @@ export async function buildDataset({
     out.scorers[id] = [];
   }
 
-  await mapLimit(Object.entries(CODES), concurrency, async ([id, code]) => {
-    try {
-      const ms = await get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`, key, fetchImpl, gate, id);
+  // One competition, one request. Split out of the loop below so a competition
+  // the window refused can be asked for again without rebuilding the rest.
+  const loadOne = async (id, code, gateOptions = null) => {
+    const useGate = gateOptions ? (scope) => gate(scope, gateOptions) : gate;
+    const ms = await get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`, key, fetchImpl, useGate, id);
       for (const m of ms.matches ?? []) {
         const homeId = `${id}-${m.homeTeam.id}`;
         const awayId = `${id}-${m.awayTeam.id}`;
@@ -137,10 +139,44 @@ export async function buildDataset({
         out.matches.push(match);
         out.details[match.id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
       }
+  };
+
+  const failures = new Map();
+  await mapLimit(Object.entries(CODES), concurrency, async ([id, code]) => {
+    try {
+      await loadOne(id, code);
     } catch (e) {
+      failures.set(id, e);
       errors.push(`${id}: ${e && e.message ? e.message : e}`);
     }
   });
+
+  /**
+   * A rate limit is the account's window, not this competition's fault, and the
+   * day view must not lose a competition because another screen spent a slot.
+   * Every competition the window refused is asked for once more, sequentially
+   * and inside a small budget, with a gate that waits for a slot instead of
+   * refusing. The vendor's own 429 for one competition is remembered by the
+   * gate, so that one is given up quickly rather than slept on.
+   */
+  const retryable = [...failures.entries()]
+    .filter(([, e]) => e?.retryable || /\b429\b/.test(String(e?.message ?? e)));
+  if (retryable.length && retryBudgetMs > 0) {
+    const until = Date.now() + retryBudgetMs;
+    for (const [id, first] of retryable) {
+      const left = until - Date.now();
+      if (left < 500) break;
+      try {
+        await loadOne(id, CODES[id], { wait: true, maxWaitMs: left });
+        const i = errors.findIndex((m) => String(m).startsWith(`${id}:`));
+        if (i !== -1) errors.splice(i, 1);
+        failures.delete(id);
+      } catch {
+        // Keep the original reason: it is the one the reader is told about.
+        if (!errors.some((m) => String(m).startsWith(`${id}:`))) errors.push(`${id}: ${first?.message ?? first}`);
+      }
+    }
+  }
 
   return {
     ...out,
@@ -148,6 +184,38 @@ export async function buildDataset({
     updatedAt: new Date(now).toISOString(),
     source: 'football-data.org',
   };
+}
+
+/**
+ * A competition the vendor refused still has its fixtures from the build before.
+ *
+ * The window we serve is three days back and seven forward, so the previous
+ * build's fixtures for that competition are a minute old and still true. Losing
+ * them because another screen spent a slot is what made Ligue 1 and the
+ * Champions League disappear from a day they were playing on. The carried
+ * fixtures are marked, so the day can still say which competition was not read
+ * this time, and nothing invented is added: only rows that were already served.
+ */
+function carryForward(prev, next) {
+  if (!prev || !next) return next;
+  const failed = new Set((next.errors ?? [])
+    .map((m) => String(m).split(':')[0].trim())
+    .filter((id) => CODES[id]));
+  if (!failed.size) return next;
+  const out = { ...next, teams: { ...next.teams }, matches: [...next.matches], details: { ...next.details } };
+  const carried = [];
+  for (const id of failed) {
+    const matches = (next.matches ?? []).some((m) => m.leagueId === id)
+      ? []
+      : (prev.matches ?? []).filter((m) => m.leagueId === id);
+    if (!matches.length) continue;
+    out.matches.push(...matches);
+    for (const m of matches) if (prev.details?.[m.id]) out.details[m.id] = prev.details[m.id];
+    for (const [tid, t] of Object.entries(prev.teams ?? {})) if (t?.leagueId === id) out.teams[tid] = t;
+    carried.push(id);
+  }
+  if (!carried.length) return next;
+  return { ...out, carried, notes: [`carried forward from the last build: ${carried.join(', ')}`] };
 }
 
 /**
@@ -160,7 +228,7 @@ export function createFootballCache({ ttlMs = 60_000, now = () => Date.now() } =
   async function get(loader, { force = false } = {}) {
     if (state.body && !force && now() - state.at < ttlMs) return state.body;
     try {
-      const body = await loader();
+      const body = carryForward(state.body, await loader());
       state = { at: now(), body };
       return body;
     } catch (e) {
