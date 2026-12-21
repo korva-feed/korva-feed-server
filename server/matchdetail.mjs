@@ -32,7 +32,10 @@ import { CODES, FD_BASE, fdStatus } from './footballdata.mjs';
 import { fdGate } from './fd-gate.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
-import { fetchPitchDetail, parsePitchMatchId, createPitchDetailCache } from './pitchdetail.mjs';
+import {
+  fetchPitchDetail, parsePitchMatchId, createPitchDetailCache, createPitchSeasonCache,
+  resolvePitchTwin, PITCH_COMPETITIONS,
+} from './pitchdetail.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 
@@ -284,6 +287,7 @@ async function fdGet(path, { key, fetchImpl, gate }) {
 export async function buildMatchDetail({
   id, leagueId = '', key = '', pitchKey = '', fetchImpl = fetch, gate = fdGate,
   seasonCache = createSeasonCache(), espnCache = createEspnCache(), pitchCache = null,
+  pitchSeasonCache = createPitchSeasonCache(),
 } = {}) {
   const parsed = parseMatchId(id);
   const base = {
@@ -359,10 +363,50 @@ export async function buildMatchDetail({
   // score, status, form - stays football-data. A failure here is not an error
   // the reader sees: it means the screen says the source publishes the score
   // only, which is true.
+  // PitchAPI first, for the big five as well as Egypt: it carries the events,
+  // the eleven statistics rows including xG, and confirmed lineups, which ESPN
+  // does not. A football-data fixture is matched to its PitchAPI twin by the
+  // UTC day and both club names; when there is no clear twin, or PitchAPI has
+  // nothing for that match, ESPN answers as before. Nothing is invented either
+  // way: a miss just falls through to the next source.
+  let pitchEvents = [];
+  let pitchStats = null;
+  let pitchLineups = null;
+  let pitchTwinId = null;
+  if (pitchKey && code && PITCH_COMPETITIONS[String(code).toLowerCase()]) {
+    try {
+      const twin = await resolvePitchTwin({
+        code,
+        kickoff: raw?.utcDate,
+        homeName: raw?.homeTeam?.name,
+        awayName: raw?.awayTeam?.name,
+        season: season ? `${season}/${season + 1}` : null,
+        key: pitchKey,
+        cache: pitchSeasonCache,
+        fetchImpl,
+      });
+      if (twin) {
+        pitchTwinId = twin.id;
+        const pd = await fetchPitchDetail({
+          matchId: twin.id, key: pitchKey, cache: pitchCache, fetchImpl,
+          finished: mapped.meta.status === 'finished',
+        });
+        pitchEvents = pd.events ?? [];
+        pitchStats = pd.stats ?? null;
+        pitchLineups = pd.lineups ?? null;
+        base.notes.push(...(pd.notes ?? []));
+      } else {
+        base.notes.push('no pitchapi twin for this fixture');
+      }
+    } catch (e) {
+      base.notes.push(`pitchapi twin unavailable: ${String(e?.message ?? e)}`);
+    }
+  }
+
   let espnEvents = [];
   let espnStats = null;
   let espnSource = 'none';
-  if (ESPN_LEAGUES[league]) {
+  if (!pitchEvents.length && ESPN_LEAGUES[league]) {
     try {
       const espn = await buildEspnTimeline({
         leagueId: league,
@@ -392,11 +436,16 @@ export async function buildMatchDetail({
   const ftScore = raw?.score?.fullTime ?? {};
   const finalHome = fdStatus(raw?.status) === 'upcoming' ? null : num(ftScore.home);
   const finalAway = fdStatus(raw?.status) === 'upcoming' ? null : num(ftScore.away);
+  // Whichever provider supplied the timeline, it answers to football-data's
+  // final score. The events used are PitchAPI's when it had them, ESPN's
+  // otherwise.
+  let events = pitchEvents.length ? pitchEvents : espnEvents;
+  const eventsSource = pitchEvents.length ? 'pitchapi' : espnEvents.length ? 'espn' : 'none';
   let reconciled = null;
-  if (espnEvents.length && finalHome !== null && finalAway !== null) {
+  if (events.length && finalHome !== null && finalAway !== null) {
     // ESPN credits an own goal to the team it counts for, the same way
     // football-data does, so every goal type counts for its own side.
-    const counted = (side) => espnEvents
+    const counted = (side) => events
       .filter((e) => (e.type === 'goal' || e.type === 'penalty' || e.type === 'own-goal') && e.side === side).length;
     const home = counted('home');
     const away = counted('away');
@@ -404,13 +453,13 @@ export async function buildMatchDetail({
       const bad = new Set();
       if (home !== finalHome) bad.add('home');
       if (away !== finalAway) bad.add('away');
-      const before = espnEvents.length;
-      espnEvents = espnEvents.filter((e) => {
+      const before = events.length;
+      events = events.filter((e) => {
         if ((e.type === 'goal' || e.type === 'penalty' || e.type === 'own-goal') && bad.has(e.side)) return false;
         return true;
       });
-      reconciled = { finalHome, finalAway, counted: { home, away }, dropped: before - espnEvents.length };
-      base.notes.push(`timeline did not add up (${home}-${away} against ${finalHome}-${finalAway}); dropped ${before - espnEvents.length} goal events`);
+      reconciled = { finalHome, finalAway, counted: { home, away }, dropped: before - events.length };
+      base.notes.push(`timeline did not add up (${home}-${away} against ${finalHome}-${finalAway}); dropped ${before - events.length} goal events`);
     }
   }
 
@@ -440,12 +489,12 @@ export async function buildMatchDetail({
     .map((e) => ({ ...e, sortKey: e.type === 'ht' ? 45.95 : 90.95 }));
   // ESPN's events when it has them; otherwise whatever the score provider gave
   // us, which on this plan is the break markers and nothing else.
-  const timeline = espnEvents.length
+  const timeline = events.length
     // Every event sorts by its own minute; the markers carry a fractional
     // sortKey so the half-time line lands after a 45th-minute event and the
     // full-time line after everything. Without the minute fallback every event
     // scored 999 and the two markers came out first.
-    ? [...espnEvents, ...markers].sort((a, b) => (a.sortKey ?? a.minute ?? 999) - (b.sortKey ?? b.minute ?? 999))
+    ? [...events, ...markers].sort((a, b) => (a.sortKey ?? a.minute ?? 999) - (b.sortKey ?? b.minute ?? 999))
     : mapped.detail.events;
 
   // The fixture itself, in the app's own shape, so a deep link to a match the
@@ -488,16 +537,24 @@ export async function buildMatchDetail({
       [fixture.homeId]: appTeam(raw?.homeTeam),
       [fixture.awayId]: appTeam(raw?.awayTeam),
     },
-    detail: { ...mapped.detail, events: timeline, stats: espnStats, h2h, form },
-    timelineSource: espnEvents.length ? 'espn' : 'none',
+    detail: { ...mapped.detail, events: timeline, stats: pitchStats ?? espnStats, lineups: pitchLineups, h2h, form },
+    timelineSource: eventsSource,
+    pitchTwinId,
     timelineReconciled: reconciled,
     // Head to head is only available when there is at least one past meeting to
     // show: an empty list that claims to be available is a lie the screen would
     // repeat back to the reader.
     sections: {
       ...mapped.sections,
-      events: espnEvents.length ? { available: true, source: 'espn' } : mapped.sections.events,
-      stats: espnStats ? { available: true, source: 'espn' } : mapped.sections.stats,
+      events: events.length ? { available: true, source: eventsSource } : mapped.sections.events,
+      stats: pitchStats
+        ? { available: true, source: 'pitchapi' }
+        : espnStats
+          ? { available: true, source: 'espn' }
+          : mapped.sections.stats,
+      lineups: pitchLineups
+        ? { available: true, source: 'pitchapi' }
+        : { available: false, reason: 'provider-no-lineups' },
       h2h: h2h.length
         ? { available: true }
         : { available: false, reason: h2hAvailable ? 'no-meetings-this-season' : 'no-season-fixtures' },

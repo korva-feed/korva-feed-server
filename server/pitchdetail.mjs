@@ -316,3 +316,109 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
     },
   };
 }
+
+/**
+ * The five European competitions we serve from football-data, as PitchAPI ids.
+ *
+ * Read from PitchAPI's own /v1/leagues list (country_code ENG, ESP, ITA, GER,
+ * FRA) on 21 December 2026, not guessed from the name: four competitions share
+ * the name "Premier League" and three share "Serie A", so a name match would
+ * pick the wrong one.
+ */
+export const PITCH_COMPETITIONS = {
+  pl: 'l_4WFCIZ',
+  pd: 'l_0ErfuF',
+  sa: 'l_0ALvwF',
+  bl1: 'l_1Isor4',
+  fl1: 'l_3FJFUl',
+};
+
+const STOPWORDS = new Set(['fc', 'cf', 'sc', 'ac', 'afc', 'club', 'the', 'de', 'do', 'of']);
+
+/** Tokens of a club name, normalised: no accents, no punctuation, no club words. */
+export function nameTokens(name) {
+  return String(name ?? '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t && !STOPWORDS.has(t));
+}
+
+/**
+ * How likely two club names are the same club, 0 to 1.
+ *
+ * Exact token sets score 1. One name containing the other's tokens scores 0.8
+ * ("Wolves" against "Wolverhampton Wanderers" does not reach that, and a twin
+ * is better missed than wrong). Shared-token overlap scores lower, and the
+ * caller only accepts a clear winner.
+ */
+export function nameScore(a, b) {
+  const x = nameTokens(a);
+  const y = nameTokens(b);
+  if (!x.length || !y.length) return 0;
+  const sx = x.join(' ');
+  const sy = y.join(' ');
+  if (sx === sy) return 1;
+  const small = x.length <= y.length ? x : y;
+  const big = x.length <= y.length ? y : x;
+  if (small.every((t) => big.includes(t))) return 0.8;
+  const shared = x.filter((t) => y.includes(t)).length;
+  return shared ? (2 * shared) / (x.length + y.length) * 0.6 : 0;
+}
+
+/** "2026-08-22T17:00:00Z" -> "2026-08-22". */
+const dayOf = (iso) => String(iso ?? '').slice(0, 10);
+
+/**
+ * The PitchAPI match that is the same fixture as this football-data one: the
+ * same UTC day and both clubs matched by name, with a clear winner. Anything
+ * less and there is no twin, because a wrong twin would print another match's
+ * goals under this score.
+ */
+export function findTwin(matches, { kickoff, homeName, awayName, minScore = 0.8 } = {}) {
+  const day = dayOf(kickoff);
+  if (!day) return null;
+  const candidates = [];
+  for (const m of matches ?? []) {
+    if (dayOf(m?.date) !== day && dayOf(m?.time_utc) !== day) continue;
+    const home = nameScore(homeName, m?.home_team?.name);
+    const away = nameScore(awayName, m?.away_team?.name);
+    if (home < minScore || away < minScore) continue;
+    candidates.push({ match: m, score: home + away });
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => b.score - a.score);
+  // Two fixtures on the same day that both match this well means the names are
+  // too generic to tell apart, and a guess would be a different match.
+  if (candidates.length > 1 && candidates[0].score - candidates[1].score < 0.2) return null;
+  return candidates[0].match;
+}
+
+/** The competition's season fixtures, cached half an hour: one request per league. */
+export function createPitchSeasonCache({ ttlMs = 30 * 60_000, now = () => Date.now() } = {}) {
+  const store = new Map();
+  return {
+    async get(leagueId, season, loader) {
+      const key = `${leagueId}:${season}`;
+      const hit = store.get(key);
+      if (hit && now() - hit.at < ttlMs) return hit.value;
+      const value = await loader();
+      store.set(key, { at: now(), value });
+      return value;
+    },
+    clear() { store.clear(); },
+  };
+}
+
+/** Resolve a football-data fixture to its PitchAPI twin, or null. */
+export async function resolvePitchTwin({ code, kickoff, homeName, awayName, season, key, cache, fetchImpl = fetch }) {
+  // football-data speaks "PL", "BL1"; our keys are lowercase.
+  const leagueId = PITCH_COMPETITIONS[String(code ?? '').toLowerCase()];
+  if (!leagueId || !key || !season || !kickoff) return null;
+  const path = `/leagues/${leagueId}/matches?season=${encodeURIComponent(season)}&status=all`;
+  const raw = cache
+    ? await cache.get(leagueId, season, () => pitchGet(path, { key, fetchImpl }))
+    : await pitchGet(path, { key, fetchImpl });
+  return findTwin(raw?.matches ?? [], { kickoff, homeName, awayName });
+}
