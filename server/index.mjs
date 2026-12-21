@@ -99,7 +99,7 @@ import { fdFixtureHint, rememberDayFixtures } from './fd-hints.mjs';
 import { fdNoteRateLimit } from './fd-gate.mjs';
 import { createLiveHub, minuteFor } from './live.mjs';
 import { createPitchDetailCache, createPitchSeasonCache } from './pitchdetail.mjs';
-import { findScorerPhoto, fetchCredits } from './scorer-photos.mjs';
+import { findScorerPhoto, fetchCredits, creditComplete } from './scorer-photos.mjs';
 import { findArabicName } from './player-names.mjs';
 import { ESPN_TABLE_LEAGUES, fetchEspnStandings, mapEspnTable } from './espn-standings.mjs';
 import { vendorSignal } from './timeout.mjs';
@@ -629,9 +629,34 @@ async function attachScorerPhotos(scorers, teams) {
   const withPhoto = rows.filter((r) => r.photo);
   if (!withPhoto.length) return rows;
   const credits = await fetchCredits(withPhoto.map((r) => r.photo));
-  return rows.map((r) => (r.photo
-    ? { ...r, photo: { ...r.photo, credit: credits.get(r.photo.file) ?? { author: 'Wikimedia Commons', license: 'free licence' } } }
-    : r));
+  return rows.map((r) => {
+    if (!r.photo) return r;
+    const credit = credits.get(r.photo.file) ?? null;
+    // A Commons file we cannot credit is a file we may not show. The row keeps
+    // its name and the app draws a silhouette, which is the honest answer; a
+    // generic "from Wikimedia Commons" line does not satisfy the licence.
+    if (!creditComplete(credit)) {
+      return { ...r, photoUrl: null, photo: null, photoCreditMissing: true };
+    }
+    return {
+      ...r,
+      photo: {
+        ...r.photo,
+        credit: {
+          ...credit,
+          // We serve Commons' own thumbnail, which is a resized copy of the
+          // original; nothing here is cropped.
+          resized: /\/thumb\//.test(String(r.photo.url ?? '')),
+          cropped: false,
+        },
+      },
+      photoCredit: {
+        ...credit,
+        resized: /\/thumb\//.test(String(r.photo.url ?? '')),
+        cropped: false,
+      },
+    };
+  });
 }
 
 async function standingsScorers(cand, season, teams, force) {

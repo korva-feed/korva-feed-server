@@ -110,13 +110,23 @@ export function mapPitchEvents(raw, { homeTeamId, awayTeamId } = {}) {
     // The vendor hands every event player a CDN portrait. It is the only photo
     // source we have for a big-five or Egyptian player, and the formation view
     // joins on it, so it rides along on the event too.
-    if (ev?.player?.image_url) item.photoUrl = ev.player.image_url;
+    if (ev?.player?.image_url) {
+      item.photoUrl = ev.player.image_url;
+      // The vendor's own portrait: no third-party licence rides with it, so the
+      // credit fields are null and the source says where it came from.
+      item.photoSource = 'pitchapi';
+      item.photoCredit = null;
+    }
     if (type === 'sub' && ev?.sub_in_player?.name) {
       // PitchAPI lists the player going off in `player` and the one coming on
       // in `sub_in_player`, the opposite of the app's convention.
       item.player = L(ev.sub_in_player.name, ev.sub_in_player.name);
       item.playerId = ev.sub_in_player.id ?? item.playerId;
-      if (ev?.sub_in_player?.image_url) item.photoUrl = ev.sub_in_player.image_url;
+      if (ev?.sub_in_player?.image_url) {
+        item.photoUrl = ev.sub_in_player.image_url;
+        item.photoSource = 'pitchapi';
+        item.photoCredit = null;
+      }
       item.detail = L(`خرج: ${playerName}`, `Off: ${playerName}`);
     }
     out.push(item);
@@ -226,7 +236,13 @@ export function mapPitchSide(side, which) {
     // The vendor's own portrait, when the lineup row carries one. It was only
     // ever read off the events payload, so a starter who took no part in an
     // event lost the face the vendor had already sent us.
-    ...((p?.image_url ?? p?.photo_url ?? p?.photoUrl) ? { photoUrl: p.image_url ?? p.photo_url ?? p.photoUrl } : {}),
+    ...((p?.image_url ?? p?.photo_url ?? p?.photoUrl)
+      ? {
+        photoUrl: p.image_url ?? p.photo_url ?? p.photoUrl,
+        photoSource: 'pitchapi',
+        photoCredit: null,
+      }
+      : {}),
     ...(p?.is_captain ? { captain: true } : {}),
   })).filter((p) => p.playerId);
   const starters = players(side.starters);
@@ -285,7 +301,11 @@ export function fillLineupPhotos(lineups) {
     for (const p of [...(side.starters ?? []), ...(side.bench ?? [])]) {
       if (p.photoUrl || !p.playerId) continue;
       const known = table.get(p.playerId);
-      if (known) p.photoUrl = known;
+      if (known) {
+        p.photoUrl = known;
+        p.photoSource = 'pitchapi';
+        p.photoCredit = null;
+      }
     }
   }
   return lineups;
@@ -377,7 +397,9 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
       if (id && url && !photos.has(id)) photos.set(id, url);
     }
     if (photos.size) {
-      const withPhotos = (list) => list.map((p) => (photos.has(p.playerId) ? { ...p, photoUrl: photos.get(p.playerId) } : p));
+      const withPhotos = (list) => list.map((p) => (photos.has(p.playerId)
+        ? { ...p, photoUrl: photos.get(p.playerId), photoSource: 'pitchapi', photoCredit: null }
+        : p));
       lineups = lineups.map((side) => ({ ...side, starters: withPhotos(side.starters), bench: withPhotos(side.bench) }));
     }
   }

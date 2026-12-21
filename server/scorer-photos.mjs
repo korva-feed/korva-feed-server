@@ -221,8 +221,14 @@ export async function findScorerPhoto({ name, club, vendorTeamId = null, goalKey
 }
 
 /**
- * The author and licence of each photo, in one Commons request for the whole
- * card, so the app can print the credit CC BY-SA requires.
+ * The per-file credit each Commons portrait needs, in one request for the whole
+ * card: who made it, where the file page is, which licence it is under and where
+ * that licence is written.
+ *
+ * Nothing here is filled in with a default. A generic "from Wikimedia Commons"
+ * line does not satisfy a CC BY-SA file, and a guessed creator is worse than a
+ * missing one, so a field the source does not give stays null and the caller
+ * drops the face rather than showing an image it cannot attribute.
  */
 export async function fetchCredits(photos, { fetchImpl = fetch } = {}) {
   const files = [...new Set(photos.map((p) => p?.file).filter(Boolean))];
@@ -231,24 +237,33 @@ export async function fetchCredits(photos, { fetchImpl = fetch } = {}) {
   try {
     const titles = files.map((f) => `File:${f}`).join('|');
     const body = await jget(
-      `https://commons.wikimedia.org/w/api.php?action=query&titles=${encodeURIComponent(titles)}&prop=imageinfo&iiprop=extmetadata&format=json`,
+      `https://commons.wikimedia.org/w/api.php?action=query&titles=${encodeURIComponent(titles)}&prop=imageinfo&iiprop=extmetadata%7Curl&format=json`,
       fetchImpl,
     );
     for (const page of Object.values(body?.query?.pages ?? {})) {
-      const meta = page?.imageinfo?.[0]?.extmetadata ?? {};
-      const strip = (v) => String(v ?? '').replace(/<[^>]*>/g, '').trim();
+      const info = page?.imageinfo?.[0] ?? null;
+      const meta = info?.extmetadata ?? {};
+      const strip = (v) => String(v ?? '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
       // The API answers with spaces where the file name has underscores, so both
       // spellings are stored; the caller holds the underscore form.
       const name = String(page?.title ?? '').replace(/^File:/, '');
       const credit = {
-        author: strip(meta?.Artist?.value) || 'Wikimedia Commons',
-        license: strip(meta?.LicenseShortName?.value) || 'free licence',
+        source: 'wikimedia-commons',
+        creator: strip(meta?.Artist?.value) || null,
+        fileUrl: info?.descriptionurl ?? null,
+        licenseName: strip(meta?.LicenseShortName?.value) || null,
+        licenseUrl: strip(meta?.LicenseUrl?.value) || null,
       };
       out.set(name, credit);
       out.set(name.replace(/ /g, '_'), credit);
     }
   } catch {
-    // No credit data means the app falls back to naming Commons as the source.
+    // No credit data is a row without a face, not a face without a credit.
   }
   return out;
+}
+
+/** A credit is usable only when it names a creator, a file and a licence. */
+export function creditComplete(credit) {
+  return Boolean(credit && credit.creator && credit.fileUrl && credit.licenseName);
 }

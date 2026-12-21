@@ -304,6 +304,28 @@ export function createStandingsCache({ ttlMs = 10 * 60_000, now = () => Date.now
     const t = now();
     const ttl = entryTtlMs ?? ttlMs;
     if (s && !force && t - s.at < ttl) return { ...s.body, cached: true, stale: false };
+    // Expired but present: the reader gets the table we have, marked stale, and
+    // the rebuild happens behind them. A ten-minute expiry used to mean a
+    // twenty-second wait - and, once the wait was capped, a "try again" - every
+    // time a table aged out. A table that exists is never withheld.
+    if (s && !force) {
+      if (!inflight.has(key)) {
+        const run = (async () => {
+          try {
+            const body = await loader();
+            state.set(key, { at: now(), body });
+            return body;
+          } catch {
+            return s.body;
+          } finally {
+            inflight.delete(key);
+          }
+        })();
+        run.catch(() => {});
+        inflight.set(key, run);
+      }
+      return { ...s.body, cached: true, stale: true, revalidating: true };
+    }
     if (inflight.has(key)) return inflight.get(key);
     const run = (async () => {
       try {
