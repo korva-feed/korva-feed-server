@@ -115,13 +115,36 @@ export function mapCupEvents(cup, events) {
   const matches = [];
   const details = {};
 
+  /**
+   * A competitor that is not a club yet.
+   *
+   * ESPN fills an undecided tie with records literally named "TBD Home" and
+   * "TBD Away". Serving those as clubs put a fake team name on the screen, so a
+   * placeholder becomes one shared record the app can print as "لم يُحدَّد بعد".
+   * The fixture itself is kept: it is a real tie, only its clubs are unknown.
+   */
+  const PLACEHOLDER = /^(tbd|tba|tbc)\b|^tbd (home|away)$|^winner\b|^loser\b/i;
+  const placeholder = () => {
+    const id = `es-${leagueId}-tbd`;
+    if (!teams[id]) {
+      teams[id] = {
+        id, leagueId, tbd: true,
+        name: L('لم يُحدَّد بعد', 'TBD'),
+        short: 'TBD', city: L('', ''), colors: ['#2A3140', '#121722'],
+        stadium: L('', ''), founded: 0, coach: L('', ''),
+      };
+    }
+    return id;
+  };
+
   const touch = (competitor) => {
     const team = competitor?.team ?? {};
     const vendorId = String(team.id ?? '');
-    if (!vendorId) return null;
+    const rawName = String(team.displayName ?? team.name ?? '').trim();
+    if (!vendorId || !rawName || PLACEHOLDER.test(rawName)) return placeholder();
     const id = `es-${leagueId}-${vendorId}`;
     if (!teams[id]) {
-      const name = String(team.displayName ?? team.name ?? vendorId);
+      const name = rawName;
       teams[id] = {
         id, leagueId,
         name: L(AR_CLUBS[normName(name)] ?? name, name),
