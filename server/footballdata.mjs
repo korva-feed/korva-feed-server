@@ -22,6 +22,7 @@ import { normName } from './norm.mjs';
 import { fdGate, fdNoteRateLimit } from './fd-gate.mjs';
 import { rememberFdFixture } from './fd-hints.mjs';
 import { vendorSignal } from './timeout.mjs';
+import { minuteFor } from './live.mjs';
 
 export const FD_BASE = 'https://api.football-data.org/v4';
 
@@ -130,7 +131,14 @@ export async function buildDataset({
         });
         const match = {
           id: `fd-${m.id}`, leagueId: id, homeId, awayId, kickoff: m.utcDate, status: st,
-          minute: m.minute ?? undefined,
+          // The vendor's minute when it sends one; otherwise the elapsed
+          // minutes since kick-off, marked so the screen can present it as
+          // approximate. A live row with no minute at all is what made the day
+          // view show a match in play with nothing counting.
+          ...((() => {
+            const { minute, minuteComputed } = minuteFor({ vendorMinute: m.minute, kickoff: m.utcDate, status: st, now });
+            return minute === null ? {} : { minute, minuteComputed };
+          })()),
           homeScore: st === 'upcoming' ? null : m.score.fullTime.home,
           awayScore: st === 'upcoming' ? null : m.score.fullTime.away,
           round: L(`الجولة ${m.matchday ?? ''}`, `Matchday ${m.matchday ?? ''}`),

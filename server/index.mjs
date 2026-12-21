@@ -68,7 +68,7 @@ import { tifoScorersFor } from './tifo.mjs';
 import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
-import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES } from './footballdata.mjs';
+import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
@@ -93,7 +93,11 @@ import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
  */
 const warmGate = (scope) => fdGate(scope, { wait: true });
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-import { buildMatchDetail, createSeasonCache } from './matchdetail.mjs';
+import { buildMatchDetail, createSeasonCache, parseMatchId } from './matchdetail.mjs';
+import { buildEspnTimeline, createEspnCache } from './espn.mjs';
+import { fdFixtureHint } from './fd-hints.mjs';
+import { fdNoteRateLimit } from './fd-gate.mjs';
+import { createLiveHub, minuteFor } from './live.mjs';
 import { createPitchDetailCache, createPitchSeasonCache } from './pitchdetail.mjs';
 import { findScorerPhoto, fetchCredits } from './scorer-photos.mjs';
 import { findArabicName } from './player-names.mjs';
@@ -709,6 +713,138 @@ async function extraParts() {
   });
 }
 
+/* ------------------------------------------------------------------ *
+ * Live matches.
+ *
+ * One snapshot per match, refreshed on a 30-second cadence while it is in play,
+ * served from memory to every reader. See server/live.mjs for the rules; this
+ * section is the part that talks to the vendors.
+ * ------------------------------------------------------------------ */
+
+const espnLiveCache = createEspnCache();
+
+/** football-data's single-match resource: the score and the minute, one call. */
+async function fdLiveMatch(id) {
+  if (!KEY) throw new Error('server has no FOOTBALL_DATA_KEY configured');
+  const hint = fdFixtureHint(id);
+  const scope = hint?.leagueId ?? '*';
+  await fdGate(scope);
+  const res = await fetch(`https://api.football-data.org/v4/matches/${encodeURIComponent(String(id).replace(/^fd-/, ''))}`, {
+    headers: { 'X-Auth-Token': KEY },
+    signal: vendorSignal(),
+  });
+  if (res.status === 429) {
+    const retryAfter = Number(res.headers?.get?.('retry-after')) || 60;
+    fdNoteRateLimit(scope, retryAfter);
+    const err = new Error(`football-data 429: retry in ${retryAfter}s`);
+    err.retryable = true;
+    err.retryAfterSeconds = retryAfter;
+    throw err;
+  }
+  if (!res.ok) throw new Error(`football-data ${res.status}`);
+  return res.json();
+}
+
+const numOrNull = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+
+/**
+ * One match's live state, from whichever source owns it.
+ *
+ * What each source can actually give, which is the whole point of saying it
+ * plainly: football-data gives the score and the minute on its single-match
+ * resource and no events on this plan, so the events come from ESPN's timeline
+ * for the same fixture; PitchAPI gives events, statistics and the score from one
+ * match resource; the two cup sources publish no live events at all, so a cup
+ * tie reports its status and says the source has no live feed rather than
+ * showing a still screen as if it were live.
+ */
+async function liveOne(id) {
+  const parsed = parseMatchId(id);
+  const asOf = new Date().toISOString();
+
+  if (parsed.provider === 'football-data.org') {
+    const raw = await fdLiveMatch(id);
+    const status = fdStatus(raw?.status);
+    const hint = fdFixtureHint(id);
+    const leagueId = hint?.leagueId ?? String(raw?.competition?.code ?? '').toLowerCase();
+    let events = [];
+    let eventsSource = 'none';
+    if (raw?.homeTeam?.name && raw?.awayTeam?.name) {
+      try {
+        const espn = await buildEspnTimeline({
+          leagueId,
+          kickoff: raw.utcDate,
+          homeName: raw.homeTeam.name,
+          awayName: raw.awayTeam.name,
+          cache: espnLiveCache,
+          finished: false,
+        });
+        events = espn.events ?? [];
+        eventsSource = espn.source ?? 'none';
+      } catch { /* the score still stands on its own */ }
+    }
+    const { minute, minuteComputed } = minuteFor({ vendorMinute: raw?.minute, kickoff: raw?.utcDate, status });
+    return {
+      id, provider: 'football-data.org', leagueId, status, minute, minuteComputed,
+      homeScore: status === 'upcoming' ? null : numOrNull(raw?.score?.fullTime?.home),
+      awayScore: status === 'upcoming' ? null : numOrNull(raw?.score?.fullTime?.away),
+      kickoff: raw?.utcDate ?? null,
+      home: { name: { ar: AR_CLUBS[normName(raw?.homeTeam?.name)] ?? raw?.homeTeam?.name ?? '', en: raw?.homeTeam?.name ?? '' } },
+      away: { name: { ar: AR_CLUBS[normName(raw?.awayTeam?.name)] ?? raw?.awayTeam?.name ?? '', en: raw?.awayTeam?.name ?? '' } },
+      events, eventsSource,
+      liveSource: 'football-data.org',
+      asOf,
+    };
+  }
+
+  if (/^pa-/.test(id)) {
+    if (!PITCH_KEY) throw new Error('server has no PITCHAPI_KEY configured');
+    const pd = await fetchPitchDetail({ matchId: String(id).replace(/^pa-/, ''), key: PITCH_KEY, cache: pitchCache, finished: false });
+    const m = pd?.match ?? {};
+    const status = m.status === 'finished' ? 'finished'
+      : m.status === 'live' || m.status === 'in_play' || m.status === 'halftime' ? 'live'
+        : m.status ? 'upcoming' : 'upcoming';
+    const { minute, minuteComputed } = minuteFor({ vendorMinute: m.minute, kickoff: m.kickoff ?? m.time_utc, status });
+    return {
+      id, provider: 'pitchapi', leagueId: m.leagueId ?? '', status, minute, minuteComputed,
+      homeScore: status === 'upcoming' ? null : numOrNull(m.score_home),
+      awayScore: status === 'upcoming' ? null : numOrNull(m.score_away),
+      kickoff: m.kickoff ?? m.time_utc ?? null,
+      home: { name: { ar: AR_CLUBS[normName(m.homeTeam?.name)] ?? m.homeTeam?.name ?? '', en: m.homeTeam?.name ?? '' } },
+      away: { name: { ar: AR_CLUBS[normName(m.awayTeam?.name)] ?? m.awayTeam?.name ?? '', en: m.awayTeam?.name ?? '' } },
+      events: pd?.events ?? [],
+      eventsSource: (pd?.events ?? []).length ? 'pitchapi' : 'none',
+      liveSource: 'pitchapi',
+      ...(pd?.reconciled ? { timelineReconciled: pd.reconciled } : {}),
+      asOf,
+    };
+  }
+
+  // A cup: the source publishes no live feed, so the snapshot says so instead of
+  // pretending a stale card is a live one.
+  const cup = CUPS.find((c) => id.startsWith(`es-${c.id}-`) || id.startsWith(`ko-${c.id}-`));
+  if (cup) {
+    const body = await cupLeagueBody(cup);
+    const match = (body.matches ?? []).find((m) => m.id === id);
+    if (!match) throw new Error('this cup match is not in the cup any more');
+    const { minute, minuteComputed } = minuteFor({ kickoff: match.kickoff, status: match.status });
+    return {
+      id, provider: cup.provider, leagueId: cup.id, status: match.status, minute, minuteComputed,
+      homeScore: match.homeScore, awayScore: match.awayScore, kickoff: match.kickoff,
+      home: { name: body.teams?.[match.homeId]?.name ?? { ar: '', en: '' } },
+      away: { name: body.teams?.[match.awayId]?.name ?? { ar: '', en: '' } },
+      events: [], eventsSource: 'none', liveSource: 'none',
+      liveNote: { ar: 'المصدر ده مش بينشر أحداث مباشرة', en: 'this source publishes no live events' },
+      asOf,
+    };
+  }
+
+  throw new Error('this competition has no live source yet');
+}
+
+const liveHub = createLiveHub({ fetchOne: liveOne });
+liveHub.start();
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   // The web build is served from a different origin, so every answer carries the
@@ -1150,6 +1286,21 @@ const server = http.createServer(async (req, res) => {
       cached,
       stale,
       updatedAt: new Date().toISOString(),
+    });
+  }
+
+  if (url.pathname === '/api/live') {
+    const ids = (url.searchParams.get('matches') ?? url.searchParams.get('ids') ?? '')
+      .split(',').map((x) => x.trim()).filter(Boolean).slice(0, 12);
+    if (!ids.length) return send(400, { error: 'missing matches' });
+    liveHub.track(ids);
+    return send(200, {
+      updatedAt: new Date().toISOString(),
+      // What the client should poll at. The server refreshes at the same
+      // cadence, so polling faster only costs the phone's battery.
+      pollAfterSeconds: 20,
+      refreshSeconds: liveHub._config.intervalMs / 1000,
+      matches: ids.map((id) => liveHub.snapshot(id)),
     });
   }
 

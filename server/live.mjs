@@ -1,0 +1,176 @@
+/**
+ * Live matches: one snapshot per match, refreshed on a cadence the vendors can
+ * afford, served to any number of readers from memory.
+ *
+ * The problem this solves: a match page that updates itself is a screen that
+ * polls, and a vendor on a 10-requests-a-minute budget cannot be polled by
+ * every phone. So the server holds the live state for each match that somebody
+ * is actually watching, refreshes it at a fixed interval, and every client
+ * reads the same cached snapshot. Ten readers of one match cost one upstream
+ * call, not ten.
+ *
+ * Three rules, all learned from the day feed:
+ *
+ *  1. A reader never waits on a vendor. `snapshot()` answers from memory
+ *     immediately, with the age of what it holds. If a match has never been
+ *     read it answers `pending` and the refresher picks it up on its next tick.
+ *  2. A refusal never blanks a screen. When a refresh fails, the last good
+ *     snapshot stays and is marked `catchingUp`, with the time it was taken and
+ *     the vendor's reason. The reader keeps showing the last state and says it
+ *     is catching up.
+ *  3. Nothing is invented. The minute is the vendor's when it sends one; when it
+ *     does not, the minute is computed from the kick-off and marked
+ *     `minuteComputed`, so the screen can present it as approximate. Events are
+ *     whatever the source publishes - if it publishes none, the snapshot says
+ *     so instead of guessing.
+ *
+ * Cadence: 30 seconds per match while it is in play. Two matches in play is
+ * four upstream calls a minute; the day feed's own build is six a minute and
+ * both share the one gate in server/fd-gate.mjs. A refusal doubles the wait for
+ * that match (30s -> 60s -> 120s) rather than spending the budget on requests
+ * that will be refused again.
+ */
+
+const DEFAULTS = {
+  /** Refresh a match in play this often. */
+  intervalMs: 30_000,
+  /** Keep a match in the live set this long after the last reader asked. */
+  demandMs: 180_000,
+  /** Never track more than this at once, whatever the clients ask for. */
+  maxTracked: 12,
+  /** How often the hub looks for work. */
+  tickMs: 5_000,
+  /** A snapshot older than this is reported as catching up, not as current. */
+  staleAfterMs: 90_000,
+  /** Backoff after a refused refresh. */
+  backoffMs: 60_000,
+  backoffMaxMs: 120_000,
+};
+
+export function createLiveHub({ fetchOne, now = () => Date.now(), ...options } = {}) {
+  const cfg = { ...DEFAULTS, ...options };
+  /** id -> { at, body, error, demand, nextAt, backoff, attempts } */
+  const entries = new Map();
+  let timer = null;
+  let running = false;
+
+  function entry(id) {
+    let e = entries.get(id);
+    if (!e) {
+      e = { id, at: 0, body: null, error: null, demand: 0, nextAt: 0, backoff: cfg.backoffMs, attempts: 0 };
+      entries.set(id, e);
+    }
+    return e;
+  }
+
+  /** Mark demand for these ids, so the hub keeps them fresh. */
+  function track(ids) {
+    const t = now();
+    for (const raw of ids ?? []) {
+      const id = String(raw ?? '').trim();
+      if (!id) continue;
+      const e = entry(id);
+      e.demand = t;
+      // A new reader on a stale match gets it refreshed on the next tick.
+      if (!e.at) e.nextAt = 0;
+    }
+    // Over the cap, the least recently asked-for matches go: the hub serves the
+    // matches people are watching, not every match in the world.
+    if (entries.size > cfg.maxTracked) {
+      const oldest = [...entries.values()].sort((a, b) => a.demand - b.demand);
+      for (const e of oldest.slice(0, entries.size - cfg.maxTracked)) entries.delete(e.id);
+    }
+  }
+
+  /** What we hold for one match, right now, without touching the network. */
+  function snapshot(id) {
+    const e = entries.get(id);
+    const t = now();
+    if (!e || !e.body) {
+      return { id, pending: true, catchingUp: true, stale: true, ageMs: null, error: e?.error ?? null };
+    }
+    const ageMs = t - e.at;
+    return {
+      ...e.body,
+      ageMs,
+      stale: ageMs > cfg.staleAfterMs,
+      catchingUp: Boolean(e.error) || ageMs > cfg.staleAfterMs,
+      ...(e.error ? { error: e.error } : {}),
+    };
+  }
+
+  async function refresh(e) {
+    try {
+      const body = await fetchOne(e.id);
+      e.at = now();
+      e.body = body;
+      e.error = null;
+      e.attempts = 0;
+      e.backoff = cfg.backoffMs;
+      // A match that is over does not need refreshing again; one that has not
+      // started yet is checked rarely, so a queued match does not spend the
+      // budget that a live one needs.
+      const status = body?.status;
+      e.nextAt = now() + (status === 'finished' || status === 'postponed'
+        ? 6 * 60 * 60_000
+        : status === 'live' || status === 'ht' ? cfg.intervalMs : 120_000);
+    } catch (err) {
+      e.error = String(err && err.message ? err.message : err);
+      e.attempts += 1;
+      // Keep the last good body and try again later, more slowly each time.
+      e.nextAt = now() + Math.min(cfg.backoffMaxMs, e.backoff * 2 ** (e.attempts - 1));
+    }
+  }
+
+  async function tick() {
+    if (running) return;
+    running = true;
+    try {
+      const t = now();
+      // Drop matches nobody has asked about for a while: the hub is demand
+      // driven, so an abandoned match stops costing vendor calls.
+      for (const [id, e] of entries) if (t - e.demand > cfg.demandMs) entries.delete(id);
+      const due = [...entries.values()].filter((e) => t >= e.nextAt).sort((a, b) => a.nextAt - b.nextAt);
+      for (const e of due) {
+        // Sequential on purpose: this is a background refresher on a shared
+        // budget, not a burst.
+        // eslint-disable-next-line no-await-in-loop
+        await refresh(e);
+      }
+    } finally {
+      running = false;
+    }
+  }
+
+  function start() {
+    if (timer) return;
+    timer = setInterval(() => { tick().catch(() => {}); }, cfg.tickMs);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+
+  function stop() {
+    if (timer) clearInterval(timer);
+    timer = null;
+  }
+
+  return { track, snapshot, start, stop, tick, _entries: entries, _config: cfg };
+}
+
+/**
+ * The minute to show for a match.
+ *
+ * The vendor's own minute when it sends one. When it does not, the elapsed
+ * minutes since kick-off - marked, because it is arithmetic and not the
+ * referee's watch: stoppage time and a long drinks break both make it wrong by
+ * a few minutes, and the screen is allowed to say so.
+ */
+export function minuteFor({ vendorMinute = null, kickoff = null, status = null, now = Date.now() } = {}) {
+  if (status !== 'live' && status !== 'ht') return { minute: null, minuteComputed: false };
+  const v = Number(vendorMinute);
+  if (Number.isFinite(v) && v > 0) return { minute: v, minuteComputed: false };
+  const t = Date.parse(kickoff ?? '');
+  if (!Number.isFinite(t)) return { minute: null, minuteComputed: false };
+  const elapsed = Math.floor((now - t) / 60_000);
+  if (elapsed < 0) return { minute: null, minuteComputed: false };
+  return { minute: Math.max(1, Math.min(120, elapsed)), minuteComputed: true };
+}
