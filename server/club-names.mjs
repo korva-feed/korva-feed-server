@@ -376,6 +376,10 @@ export const AR_CLUBS = {
   'es troyes ac': 'تروا',
   'rc strasbourg alsace': 'ستراسبورج',
 
+  // spellings the live feeds use for clubs the table had only partly covered
+  'al qanah': 'أولمبيك القناة', 'kahrabaa ismailia': 'كهرباء الإسماعيلية',
+  'al taawon': 'التعاون', 'al taawoun': 'التعاون',
+
 };
 
 /** Clubs left in English because I could not stand behind a transliteration. */
