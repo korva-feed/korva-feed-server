@@ -229,6 +229,7 @@ const COMPUTED_TABLE = L('الجدول محسوب من نتايج الماتشا
 /** The ids the app already draws a competition with, resolved to its provider. */
 const FEED_TARGETS = {
   'pa-egy': { provider: 'pitchapi', vendorId: 'l_46aZMC', key: 'egy', name: L('الدوري المصري', 'Egyptian Premier League'), country: L('مصر', 'Egypt') },
+  'pa-ksa': { provider: 'pitchapi', vendorId: 'l_0Lpz1f', key: 'ksa', name: L('دوري روشن السعودي', 'Saudi Pro League'), country: L('السعودية', 'Saudi Arabia') },
   'go-ksa': { provider: 'goalapi', vendorId: 'cmr77dvw600b9rx06euixf818', key: 'ksa', name: L('دوري روشن السعودي', 'Saudi Pro League'), country: L('السعودية', 'Saudi Arabia') },
   'go-egy': { provider: 'goalapi', vendorId: 'cmr77dwd000irrx06go0ax033', key: 'egy', name: L('الدوري المصري', 'Egyptian Premier League'), country: L('مصر', 'Egypt') },
 };

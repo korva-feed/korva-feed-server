@@ -37,9 +37,20 @@ import {
   resolvePitchTwin, PITCH_COMPETITIONS, fetchPitchFixtures, pitchForm, seasonOf,
 } from './pitchdetail.mjs';
 import { AR_CLUBS } from './club-names.mjs';
+import { AR_NAMES as PITCH_AR_NAMES } from './pitchapi.mjs';
 import { normName } from './norm.mjs';
 
 const L = (ar, en) => ({ ar, en });
+
+/**
+ * The Arabic name of a club, from whichever table knows it.
+ *
+ * club-names.mjs holds the European aliases; the Egyptian and Saudi clubs live in
+ * the PitchAPI adapter's own table. Reading only the first left every Egyptian
+ * opponent in the form strip in English, which is what the app was showing.
+ */
+const AR_NAMES_MERGED = { ...AR_CLUBS, ...PITCH_AR_NAMES };
+const arabicClub = (name) => AR_NAMES_MERGED[normName(name)] ?? name;
 
 export const FD_LEAGUE_BY_CODE = Object.fromEntries(Object.entries(CODES).map(([leagueId, code]) => [code, leagueId]));
 
@@ -325,7 +336,7 @@ export async function buildMatchDetail({
         const paTeam = (t) => ({
           id: paAppId(t?.id),
           leagueId,
-          name: L(AR_CLUBS[normName(t?.name)] ?? t?.name ?? '', t?.name ?? ''),
+          name: L(arabicClub(t?.name ?? ''), t?.name ?? ''),
           short: String(t?.name ?? '').replace(/[^A-Za-z ]/g, '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 3).toUpperCase(),
           city: L('', ''),
           colors: ['#2A3140', '#121722'],
@@ -347,7 +358,7 @@ export async function buildMatchDetail({
               cache: pitchSeasonCache,
               fetchImpl,
             });
-            const arabic = (n) => AR_CLUBS[normName(n)] ?? n;
+            const arabic = arabicClub;
             const comp = { ar: 'الدوري المصري', en: 'Egyptian Premier League' };
             paForm = [
               { side: 'home', items: pitchForm(fixtures, { teamId: m.homeTeam.id, arabicName: arabic, competition: comp }) },
