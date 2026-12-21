@@ -57,6 +57,7 @@
  * or a spin-down. That is a known limit of this release, not a bug.
  */
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { openStore } from './comments-store.mjs';
 import { createCommentsApi } from './comments-api.mjs';
 import { ADMIN_HTML } from './comments-admin-page.mjs';
@@ -711,7 +712,23 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/admin' || url.pathname === '/admin/') {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...CORS });
+    // The console is not a public page. A shell anyone can load still tells a
+    // stranger where the console is and what it does, so the HTML is served
+    // only to a caller that already holds ADMIN_TOKEN - as ?token=... or as the
+    // x-admin-token header the page's own requests use - and everyone else gets
+    // a bare 401 that says nothing.
+    const adminToken = process.env.ADMIN_TOKEN ?? '';
+    const given = String(url.searchParams.get('token') ?? req.headers['x-admin-token'] ?? '');
+    if (!adminToken) {
+      res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end('admin console is not configured');
+    }
+    const digest = (v) => crypto.createHash('sha256').update(String(v)).digest();
+    if (!given || !crypto.timingSafeEqual(digest(given), digest(adminToken))) {
+      res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'www-authenticate': 'Bearer', 'cache-control': 'no-store' });
+      return res.end('401');
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...CORS });
     return res.end(ADMIN_HTML);
   }
 
