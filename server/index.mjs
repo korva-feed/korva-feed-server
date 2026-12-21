@@ -894,7 +894,11 @@ const server = http.createServer(async (req, res) => {
       const message = String(e && e.message ? e.message : e);
       // The provider's own rate limit is not a broken server: it is "come back
       // in a minute", and it answers like one so the app can say so.
+      // A rate limit is "come back in a minute", never a stored fact - and if we
+      // already hold a good body for this match, the reader gets that instead of
+      // an error.
       if (/\b429\b/.test(message)) {
+        if (hit) return send(200, { ...hit.body, stale: true, cached: true });
         return send(429, {
           error: 'provider rate limit reached, try again shortly',
           retryable: true,
