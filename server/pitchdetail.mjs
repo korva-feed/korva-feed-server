@@ -82,6 +82,7 @@ export function mapPitchEvents(raw, { homeTeamId, awayTeamId } = {}) {
       side,
       player: L(playerName, playerName),
     };
+    if (ev?.period) item.period = ev.period;
     if (ev?.player?.id) item.playerId = ev.player.id;
     if (type === 'sub' && ev?.sub_in_player?.name) {
       // PitchAPI lists the player going off in `player` and the one coming on
@@ -176,6 +177,9 @@ export function mapPitchSide(side, which) {
   return {
     side: which,
     formation: String(side.formation ?? ''),
+    // Explicit, so the app can gate on the lineup itself instead of inferring
+    // it from the section. Only confirmed sheets reach here.
+    confirmed: true,
     starters,
     bench: players(side.subs),
     ...(side.coach?.name ? { coach: L(side.coach.name, side.coach.name) } : {}),
@@ -277,10 +281,41 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
     }
   }
 
+  /**
+   * The break lines, so an Egyptian or European timeline reads like the others.
+   *
+   * PitchAPI publishes no half-time score on any resource we can reach: the
+   * match resource carries score_home and score_away only, and the fixtures list
+   * the same two fields. What it does publish is each event's period, so the
+   * half-time line is counted from the goals in the first half of the timeline
+   * the app is already drawing, and it is marked `derived` so nobody mistakes it
+   * for a score the provider stated. It is only added when the timeline's goals
+   * add up to the final score, which is the same condition the guard above
+   * enforces: then the first-half count is exactly the goals in the first half
+   * of this timeline. The full-time line restates the provider's own score.
+   */
+  const markers = [];
+  if (finishedMatch && finalHome !== null && finalAway !== null && !reconciled) {
+    const scored = (side, period) => events.filter((e) => (e.type === 'goal' || e.type === 'penalty' || e.type === 'own-goal') && e.side === side && e.period === period).length;
+    const htHome = scored('home', 'FirstHalf');
+    const htAway = scored('away', 'FirstHalf');
+    markers.push({
+      id: `pa-ht-${matchRaw?.id ?? matchId}`, minute: 45, sortKey: 45.95, type: 'ht', side: 'home', derived: true,
+      player: L(`نهاية الشوط الأول ${htHome}-${htAway}`, `Half time ${htHome}-${htAway}`),
+    });
+    markers.push({
+      id: `pa-ft-${matchRaw?.id ?? matchId}`, minute: 90, sortKey: 90.95, type: 'ft', side: 'home',
+      player: L(`نهاية الماتش ${finalHome}-${finalAway}`, `Full time ${finalHome}-${finalAway}`),
+    });
+    events = [...events, ...markers].sort((a, b) => (a.sortKey ?? a.minute ?? 999) - (b.sortKey ?? b.minute ?? 999));
+  }
+
   return {
+    markers,
     match: matchRaw
       ? {
         id: matchRaw.id,
+        leagueId: matchRaw.league?.id ?? null,
         status: matchRaw.status,
         kickoff: matchRaw.time_utc ?? matchRaw.date ?? null,
         scoreHome: finalHome,

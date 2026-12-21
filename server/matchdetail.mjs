@@ -316,9 +316,43 @@ export async function buildMatchDetail({
         });
         const m = pitch.match ?? {};
         const status = m.status === 'finished' ? 'finished' : m.status === 'live' || m.status === 'in_play' ? 'live' : m.status ? 'upcoming' : null;
+        // The fixture and its two clubs, in the app's own shape, so a deep link
+        // to a match the loaded day feed does not carry still has a match to
+        // open. The ids match the dataset's: <leagueId>-<vendorTeamId>.
+        const paAppId = (vendorTeamId) => `${leagueId || `pa-${m.leagueId ?? ''}`}-${vendorTeamId}`;
+        const paTeam = (t) => ({
+          id: paAppId(t?.id),
+          leagueId,
+          name: L(AR_CLUBS[normName(t?.name)] ?? t?.name ?? '', t?.name ?? ''),
+          short: String(t?.name ?? '').replace(/[^A-Za-z ]/g, '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 3).toUpperCase(),
+          city: L('', ''),
+          colors: ['#2A3140', '#121722'],
+          stadium: L(m.venue ?? '', m.venue ?? ''),
+          founded: 0,
+          coach: L('', ''),
+          crestUrl: t?.image_url ?? undefined,
+        });
+        const paFixture = m.homeTeam && m.awayTeam
+          ? {
+            id,
+            leagueId,
+            homeId: paAppId(m.homeTeam.id),
+            awayId: paAppId(m.awayTeam.id),
+            kickoff: m.kickoff ?? null,
+            status,
+            homeScore: status === 'upcoming' ? null : m.scoreHome,
+            awayScore: status === 'upcoming' ? null : m.scoreAway,
+            round: L(m.round ? `الجولة ${m.round}` : '', m.round ? `Matchday ${m.round}` : ''),
+            venue: L(m.venue ?? '', m.venue ?? ''),
+          }
+          : null;
         return {
           ...base,
           provider: 'pitchapi',
+          ...(paFixture ? {
+            fixture: paFixture,
+            teams: { [paFixture.homeId]: paTeam(m.homeTeam), [paFixture.awayId]: paTeam(m.awayTeam) },
+          } : {}),
           detail: { ...emptyDetail(), events: pitch.events, stats: pitch.stats, lineups: pitch.lineups },
           timelineSource: pitch.events.length ? 'pitchapi' : 'none',
           timelineReconciled: pitch.reconciled,
@@ -482,7 +516,7 @@ export async function buildMatchDetail({
 
   // Interleave ESPN's events with the half-time and full-time markers so the
   // list reads in order and the break lines stay where they belong.
-  const markers = mapped.detail.events
+  const markers = (eventsSource === 'pitchapi' ? [] : mapped.detail.events)
     .filter((e) => e.type === 'ht' || e.type === 'ft')
     // The half-time line belongs after every first-half event, including one in
     // 45+4, and the full-time line after everything.

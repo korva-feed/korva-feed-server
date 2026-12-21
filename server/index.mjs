@@ -531,15 +531,34 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/api/league') {
     const provider = url.searchParams.get('provider') ?? '';
-    const vendorId = url.searchParams.get('id') ?? '';
-    const en = url.searchParams.get('name') ?? vendorId;
-    const ar = url.searchParams.get('ar') ?? en;
+    const rawId = url.searchParams.get('id') ?? '';
+    // The app asks for a competition by the id it holds, which is ours ("pa-egy")
+    // or the vendor's ("pa-l_46aZMC"). PitchAPI only answers to the vendor id, so
+    // "pa-egy" used to reach them as-is and come back 400 - the Egyptian fixtures
+    // tab was dead while the data was there. Map both forms to the vendor id.
+    const pitchBare = rawId.trim().replace(/^pa-/, '');
+    const pitchKnown = provider === 'pitchapi'
+      ? PITCH_LEAGUES.find((l) => l.key === pitchBare || l.id === pitchBare)
+      : null;
+    const vendorId = provider === 'pitchapi'
+      ? (pitchKnown ? pitchKnown.id : pitchBare)
+      : provider === 'goalapi'
+        ? rawId.trim().replace(/^go(?:al)?-/, '')
+        : rawId;
+    // The app's own competition key ("egy"), so the ids it gets back are the
+    // ones it already holds: pa-egy, pa-egy-m_4eeLsT, pa-egy-t_3alVVc.
+    const appKey = provider === 'pitchapi' ? (pitchKnown ? pitchKnown.key : pitchBare) : vendorId;
+    // The name the app sends wins; without one, a competition we know keeps its
+    // own name instead of answering with its vendor id as the title.
+    const knownName = (provider === 'pitchapi' ? PITCH_LEAGUES.find((l) => l.key === rawId.trim().replace(/^pa-/, '') || l.id === rawId.trim().replace(/^pa-/, '')) : null)?.name;
+    const en = url.searchParams.get('name') ?? knownName?.en ?? vendorId;
+    const ar = url.searchParams.get('ar') ?? knownName?.ar ?? en;
     const countryEn = url.searchParams.get('country') ?? '';
     if (!vendorId) return send(400, { error: 'missing id' });
     if (provider === 'pitchapi' && !PITCH_KEY) return send(503, { error: 'server has no PITCHAPI_KEY configured' });
     if (provider === 'goalapi' && !GOAL_KEY) return send(503, { error: 'server has no GOAL_API_KEY configured' });
     const def = {
-      key: vendorId, id: vendorId, season: '2026/2027',
+      key: appKey, id: vendorId, season: '2026/2027',
       name: { ar, en }, country: { ar: countryEn, en: countryEn },
       short: (en || 'LG').replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
       color: '#121722', colorAlt: '#B7FF3C',
