@@ -28,6 +28,8 @@ import { CODES, FD_BASE, fdStatus } from './footballdata.mjs';
 import { fdGate } from './fd-gate.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
+import { AR_CLUBS } from './club-names.mjs';
+import { normName } from './norm.mjs';
 
 const L = (ar, en) => ({ ar, en });
 
@@ -365,10 +367,46 @@ export async function buildMatchDetail({
     })
     : mapped.detail.events;
 
+  // The fixture itself, in the app's own shape, so a deep link to a match the
+  // day feed no longer carries still has a match to open.
+  const appId = (vendorId) => `${league}-${vendorId}`;
+  const appTeam = (t) => ({
+    id: appId(t?.id),
+    leagueId: league,
+    name: L(AR_CLUBS[normName(t?.name)] ?? t?.name ?? '', t?.name ?? ''),
+    short: t?.tla ?? String(t?.name ?? '').slice(0, 3).toUpperCase(),
+    city: L('', ''),
+    colors: ['#2A3140', '#121722'],
+    stadium: L(raw?.venue ?? '', raw?.venue ?? ''),
+    founded: 0,
+    coach: L('', ''),
+    crestUrl: t?.crest ?? undefined,
+  });
+  const ft = raw?.score?.fullTime ?? {};
+  const upcoming = fdStatus(raw?.status) === 'upcoming';
+  const fixture = {
+    id: `fd-${raw?.id ?? ''}`,
+    leagueId: league,
+    homeId: appId(raw?.homeTeam?.id),
+    awayId: appId(raw?.awayTeam?.id),
+    kickoff: raw?.utcDate ?? null,
+    status: fdStatus(raw?.status),
+    minute: num(raw?.minute) ?? undefined,
+    homeScore: upcoming ? null : num(ft.home),
+    awayScore: upcoming ? null : num(ft.away),
+    round: L(raw?.matchday ? `الجولة ${raw.matchday}` : '', raw?.matchday ? `Matchday ${raw.matchday}` : ''),
+    venue: L(raw?.venue ?? '', raw?.venue ?? ''),
+  };
+
   return {
     ...base,
     provider: 'football-data.org',
     leagueId: league,
+    fixture,
+    teams: {
+      [fixture.homeId]: appTeam(raw?.homeTeam),
+      [fixture.awayId]: appTeam(raw?.awayTeam),
+    },
     detail: { ...mapped.detail, events: timeline, h2h, form },
     timelineSource: espnEvents.length ? 'espn' : 'none',
     // Head to head is only available when there is at least one past meeting to
