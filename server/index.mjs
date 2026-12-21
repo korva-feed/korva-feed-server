@@ -956,7 +956,12 @@ async function warmFinishedDetails({ days = 2, cap = 20, dayGapMs = 70_000, gapM
         const deadline = Date.now() + DAY_BUDGET_MS;
         const parts = [
           ...(await withinBudget(arabParts().catch(() => []), deadline, [])),
-          ...(await withinBudget(footballDataParts({ gate: warmGate }).catch(() => []), deadline, [])),
+          // Fail fast here, not in wait mode: a day build has an eight-second
+          // budget, and a gate that sleeps past it drops every part and caches
+          // an empty day. The stagger above is what keeps this inside the
+          // window, and a competition that refuses is reported in the day's
+          // errors instead of emptying it.
+          ...(await withinBudget(footballDataParts().catch(() => []), deadline, [])),
           ...(await withinBudget(extraParts().catch(() => []), deadline, [])),
         ];
         return { ...buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) }), cap: DAY_LEAGUE_CAP };
