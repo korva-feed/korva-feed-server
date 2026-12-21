@@ -810,6 +810,121 @@ async function buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitch
 }
 
 /**
+ * The same fixture, from ESPN, when football-data refuses and PitchAPI has no
+ * twin for it.
+ *
+ * This is the last route before an error page. A finished match that answers
+ * "the source is busy" is an empty screen for the reader, and ESPN holds the
+ * goals, the score and the previous meetings for every big-five fixture. What it
+ * does not hold is line-ups, so there are no ratings on this path - the sections
+ * say that rather than pretending.
+ */
+async function buildFromEspnFallback({ id, leagueId, fetchImpl, espnCache }) {
+  const hint = fdFixtureHint(id);
+  if (!hint?.homeName || !hint?.awayName) return null;
+  const league = hint.leagueId || leagueId;
+  if (!ESPN_LEAGUES[league]) return null;
+  const ko = hint.kickoff ? Date.parse(hint.kickoff) : NaN;
+  const finished = hint.status === 'finished' || (Number.isFinite(ko) && Date.now() - ko > 3 * 3600_000);
+  let espn = null;
+  try {
+    espn = await buildEspnTimeline({
+      leagueId: league,
+      kickoff: hint.kickoff,
+      homeName: hint.homeName,
+      awayName: hint.awayName,
+      fetchImpl,
+      cache: espnCache,
+      finished,
+    });
+  } catch { return null; }
+  const events = espn?.events ?? [];
+  const h2hRows = espn?.headToHead ?? [];
+  if (!events.length && !h2hRows.length && !espn?.score) return null;
+
+  const state = espn?.status?.state ?? null;
+  const status = state === 'in' ? 'live' : state === 'post' ? 'finished' : 'upcoming';
+  const homeId = hint.homeId || `${league}-${normName(hint.homeName)}`;
+  const awayId = hint.awayId || `${league}-${normName(hint.awayName)}`;
+  const sideOf = (name) => (nameScore(name, hint.homeName) >= nameScore(name, hint.awayName) ? homeId : awayId);
+  const h2h = h2hRows.map((r) => h2hRow({
+    date: r.date, homeName: r.homeName, awayName: r.awayName,
+    homeId: sideOf(r.homeName), awayId: sideOf(r.awayName),
+    homeScore: r.homeScore, awayScore: r.awayScore, competition: { ar: null, en: null },
+  }));
+  let homeScore = null;
+  let awayScore = null;
+  if (espn?.score && status !== 'upcoming') {
+    const espnHomeIsHome = nameScore(espn.score.homeName, hint.homeName) >= nameScore(espn.score.awayName, hint.homeName);
+    homeScore = espnHomeIsHome ? espn.score.home : espn.score.away;
+    awayScore = espnHomeIsHome ? espn.score.away : espn.score.home;
+  }
+  const startYear = hint.kickoff ? Number(String(hint.kickoff).slice(0, 4)) : null;
+  const compLabel = L(COMPETITION_AR[league] ?? NAMES[league]?.ar ?? '', NAMES[league]?.en ?? '');
+  const teamOf = (tid, name, short, crest) => ({
+    id: tid, leagueId: league,
+    name: L(AR_CLUBS[normName(name)] ?? name, name),
+    short: String(short || '').slice(0, 3).toUpperCase(), city: L('', ''), colors: ['#2A3140', '#121722'],
+    stadium: venueLabel(hint.venue), founded: 0, coach: L('', ''),
+    crestUrl: crest || undefined,
+  });
+  const fixture = {
+    id, leagueId: league, homeId, awayId,
+    kickoff: hint.kickoff ?? null,
+    status,
+    minute: status === 'live' ? (espn?.status?.minute ?? undefined) : undefined,
+    homeScore,
+    awayScore,
+    round: L('', ''),
+    venue: venueLabel(hint.venue),
+  };
+  return {
+    id,
+    provider: 'football-data.org',
+    leagueId: league,
+    competition: compLabel,
+    fixture,
+    teams: {
+      [homeId]: teamOf(homeId, hint.homeName, hint.homeShort, hint.homeCrest),
+      [awayId]: teamOf(awayId, hint.awayName, hint.awayShort, hint.awayCrest),
+    },
+    detail: {
+      ...emptyDetail(), events, stats: espn?.stats ?? null, lineups: null,
+      h2h, h2hAggregate: null, h2hWindow: null, form: [],
+    },
+    timelineSource: events.length ? 'espn' : 'none',
+    timelineReconciled: null,
+    sections: {
+      ...SECTIONS_EMPTY,
+      events: events.length ? { available: true, source: 'espn' } : { available: false, reason: 'source-has-no-events' },
+      stats: espn?.stats ? { available: true, source: 'espn' } : { available: false, reason: 'source-has-no-stats' },
+      lineups: {
+        available: false,
+        reason: 'provider-no-lineups',
+        note: {
+          ar: 'المصدر الذي خدم هذه المباراة لا ينشر التشكيلات، فلا يوجد تشكيل ولا تقييمات.',
+          en: 'The source that served this match publishes no line-ups, so there is no formation and no ratings.',
+        },
+      },
+      h2h: h2h.length ? { available: true } : { available: false, reason: 'source-unavailable' },
+    },
+    meta: {
+      leagueId: league, status, kickoff: fixture.kickoff,
+      venue: hint.venue ?? '', referee: '', matchday: null,
+    },
+    season: startYear ? `${startYear}/${String((startYear + 1) % 100).padStart(2, '0')}` : null,
+    fallback: { source: 'espn', reason: 'football-data refused this match' },
+    notes: [
+      'football-data refused this match; served from ESPN',
+      events.length ? `events from espn: ${events.length}` : 'espn has no events for this fixture',
+      ...(h2h.length ? [`head to head from espn: ${h2h.length}`] : []),
+    ],
+    cached: false,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
  * One match's detail, from whichever provider can answer.
  *
  * `fetchImpl` and `gate` are injected so the mapping can be tested without a
@@ -1069,10 +1184,23 @@ export async function buildMatchDetail({
   } catch (e) {
     // A rate limit is not "this match does not exist". PitchAPI can answer the
     // same fixture under the same app id, so the reader gets the match.
-    const limited = e?.status === 429 || /\b429\b/.test(String(e?.message ?? e));
-    if (!limited) throw e;
+    // A refusal is a rate limit, a timeout or a dropped connection - not "this
+    // match does not exist". A 404 is the vendor answering about the fixture
+    // itself, and that is the one case that is still an error.
+    const message = String(e?.message ?? e);
+    const refused = e?.status === 429
+      || e?.status === 503
+      || e?.status >= 500
+      || e?.name === 'AbortError'
+      || /\b429\b|\b5\d\d\b|timed out|timeout|fetch failed|ECONNRESET|socket hang up/i.test(message);
+    if (!refused) throw e;
     const fromPitch = await buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitchCache, pitchSeasonCache });
     if (fromPitch) return fromPitch;
+    // PitchAPI has no twin for this fixture. ESPN does, for every big-five
+    // competition, and it is not the vendor that just refused us: a finished
+    // match should never answer "the source is busy".
+    const fromEspn = await buildFromEspnFallback({ id, leagueId, fetchImpl, espnCache });
+    if (fromEspn) return fromEspn;
     throw e;
   }
   const mapped = mapFdMatch(raw, { leagueId });
