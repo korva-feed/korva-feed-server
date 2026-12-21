@@ -43,7 +43,7 @@ import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs
 import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
 import { pitchSaudiPart } from './ksa-fallback.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
-import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, DEFAULT_TZ } from './dayfeed.mjs';
+import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
 import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS } from './club-names.mjs';
@@ -476,7 +476,7 @@ async function footballDataParts({ gate } = {}) {
   return parts;
 }
 
-async function arabParts() {
+async function arabParts({ date = null, tz = DEFAULT_TZ } = {}) {
   const out = [];
   if (PITCH_KEY) {
     try {
@@ -499,7 +499,11 @@ async function arabParts() {
     } catch (e) {
       goalError = String(e?.message ?? e);
     }
-    if (goalPart) {
+    // GOAL answering is not the same as GOAL having this day. A partial answer
+    // left the league out of the day entirely, so the test is whether GOAL has a
+    // fixture ON THIS DAY, and the fallback covers the day it does not.
+    const goalHasDay = goalPart && (!date || (goalPart.matches ?? []).some((m) => m.kickoff && dayKey(m.kickoff, tz) === date));
+    if (goalPart && goalHasDay) {
       out.push(goalPart);
     } else {
       const fb = await pitchSaudiPart({ key: PITCH_KEY, cache: pitchSeasonCache });
@@ -686,7 +690,7 @@ const server = http.createServer(async (req, res) => {
         const deadline = Date.now() + DAY_BUDGET_MS;
         const partError = (id, provider, e) => ({ id, provider, name: L('', ''), country: L('', ''), matches: [], teams: {}, error: String(e?.message ?? e) });
         const [arab, football, extra] = await Promise.all([
-          withinBudget(arabParts().catch((e) => [partError('arab', 'arab', e)]), deadline, [partError('arab', 'arab', 'timed out inside the day budget')]),
+          withinBudget(arabParts({ date, tz }).catch((e) => [partError('arab', 'arab', e)]), deadline, [partError('arab', 'arab', 'timed out inside the day budget')]),
           withinBudget(footballDataParts().catch((e) => [partError('football-data', 'football-data.org', e)]), deadline, [partError('football-data', 'football-data.org', 'timed out inside the day budget')]),
           withinBudget(extraParts(), deadline, []),
         ]);
@@ -975,7 +979,7 @@ async function warmFinishedDetails({ days = 2, cap = 20, dayGapMs = 70_000, gapM
       const body = await dayCache.get(date, async () => {
         const deadline = Date.now() + DAY_BUDGET_MS;
         const parts = [
-          ...(await withinBudget(arabParts().catch(() => []), deadline, [])),
+          ...(await withinBudget(arabParts({ date, tz }).catch(() => []), deadline, [])),
           // Fail fast here, not in wait mode: a day build has an eight-second
           // budget, and a gate that sleeps past it drops every part and caches
           // an empty day. The stagger above is what keeps this inside the
