@@ -43,6 +43,7 @@ import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs
 import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
 import { pitchSaudiPart } from './ksa-fallback.mjs';
 import { tifoScorersFor } from './tifo.mjs';
+import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
 import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES } from './footballdata.mjs';
@@ -871,6 +872,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    applyClubColours(teams);
     const base = served ?? candidates[0] ?? null;
     const notes = {};
     if (!table?.length) notes.table = NO_TABLE;

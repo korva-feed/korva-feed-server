@@ -17,6 +17,8 @@
  * timezone (default Africa/Cairo, the app's audience).
  */
 
+import { applyClubColours } from './club-colours.mjs';
+
 export const DEFAULT_TZ = 'Africa/Cairo';
 
 /**
@@ -145,6 +147,8 @@ export function buildDay({
       matches.push(named);
     }
 
+    // Verified club colours, so the kit-coloured ring on each player is real.
+    applyClubColours(part.teams ?? {});
     competitions.push({
       id: part.id,
       name: part.name,

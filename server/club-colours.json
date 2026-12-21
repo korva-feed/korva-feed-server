@@ -1,0 +1,237 @@
+{
+ "built": "2026-12-21",
+ "clubs": {
+  "pa-egy-t_2mSe65": {
+   "club": "ZED FC",
+   "primary": "#000000",
+   "source": "https://en.wikipedia.org/wiki/ZED_FC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_4Ir0oi": {
+   "club": "Al Ittihad Alexandria",
+   "primary": "#294C3C",
+   "alt": "#FFFFFF",
+   "source": "https://en.wikipedia.org/wiki/Al_Ittihad_Alexandria_Club",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_2bmeVV": {
+   "club": "Asyut Petroleum",
+   "primary": "#048341",
+   "source": "https://en.wikipedia.org/wiki/Asyut_Petroleum_SC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_4fTQXk": {
+   "club": "Suez Petrojet",
+   "primary": "#C21126",
+   "alt": "#041A49",
+   "source": "https://en.wikipedia.org/wiki/Petrojet_SC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_3MOerq": {
+   "club": "Al Masry SC",
+   "primary": "#00924F",
+   "source": "https://en.wikipedia.org/wiki/Al_Masry_SC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_06Sz7f": {
+   "club": "Ceramica Cleopatra",
+   "primary": "#880000",
+   "alt": "#000000",
+   "source": "https://en.wikipedia.org/wiki/Ceramica_Cleopatra_FC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_4Ce3fA": {
+   "club": "Olympic El Qanah FC",
+   "primary": "#FF0000",
+   "source": "https://en.wikipedia.org/wiki/Olympic_Club_%28Egypt%29",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_4MYXjE": {
+   "club": "Al Ahly SC",
+   "primary": "#CC0000",
+   "alt": "#FFFFFF",
+   "source": "https://en.wikipedia.org/wiki/Al_Ahly_SC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_11bUft": {
+   "club": "Al Ahli",
+   "primary": "#008456",
+   "alt": "#FFFFFF",
+   "source": "https://en.wikipedia.org/wiki/Al-Ahli_Saudi_FC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "note": "white home shirt; the ring uses the secondary",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_2jwuK5": {
+   "club": "Neom SC",
+   "primary": "#0000FF",
+   "source": "https://en.wikipedia.org/wiki/Neom_SC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_3ZMZNl": {
+   "club": "Al-Ettifaq",
+   "primary": "#006B3C",
+   "alt": "#FFFFFF",
+   "source": "https://en.wikipedia.org/wiki/Al-Ettifaq_FC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_1nhtp3": {
+   "club": "Al Riyadh",
+   "primary": "#FF0000",
+   "alt": "#000000",
+   "source": "https://en.wikipedia.org/wiki/Al-Riyadh_SC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_2r8ytM": {
+   "club": "Al Hilal",
+   "primary": "#0000DF",
+   "alt": "#0040FF",
+   "source": "https://en.wikipedia.org/wiki/Al_Hilal_SFC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_2JaVsB": {
+   "club": "Al-Faisaly",
+   "primary": "#600020",
+   "source": "https://en.wikipedia.org/wiki/Al-Faisaly_FC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_3sZ7Ha": {
+   "club": "Al Nassr FC",
+   "primary": "#000044",
+   "alt": "#FFFF00",
+   "source": "https://en.wikipedia.org/wiki/Al_Nassr_FC",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "note": "white home shirt; the ring uses the secondary",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_4BG5Jn": {
+   "club": "Al Ittihad",
+   "primary": "#FFDD00",
+   "alt": "#000000",
+   "source": "https://en.wikipedia.org/wiki/Al-Ittihad_Club_%28Jeddah%29",
+   "read": "home kit infobox (body1/leftarm1/shorts1)",
+   "checked": "2026-12-21"
+  }
+ },
+ "skipped": [
+  {
+   "club": "Wadi Degla FC",
+   "why": "no football-club article found"
+  },
+  {
+   "club": "Abo Qir Semad",
+   "why": "no kit colours in the infobox",
+   "article": "Abou Qir Fertilizers SC"
+  },
+  {
+   "club": "National Bank",
+   "why": "no kit colours in the infobox",
+   "article": "National Bank of Egypt SC"
+  },
+  {
+   "club": "Zamalek SC",
+   "why": "white home shirt and no usable secondary",
+   "article": "Zamalek SC"
+  },
+  {
+   "club": "Tala'ea El Gaish",
+   "why": "no kit colours in the infobox",
+   "article": "Tala'ea El Gaish SC"
+  },
+  {
+   "club": "Al Mokawloon Al Arab",
+   "why": "no kit colours in the infobox",
+   "article": "Al Mokawloon Al Arab SC"
+  },
+  {
+   "club": "Ghazl Al Mahalla",
+   "why": "no kit colours in the infobox",
+   "article": "Ghazl El Mahalla SC"
+  },
+  {
+   "club": "Pyramids FC",
+   "why": "white home shirt and no usable secondary",
+   "article": "Pyramids FC"
+  },
+  {
+   "club": "Smouha SC",
+   "why": "no football-club article found"
+  },
+  {
+   "club": "El Gouna FC",
+   "why": "no kit colours in the infobox",
+   "article": "El Gouna FC"
+  },
+  {
+   "club": "Modern Sport FC",
+   "why": "no kit colours in the infobox",
+   "article": "Modern Sport FC"
+  },
+  {
+   "club": "Al Sharkeyah-ENPPI",
+   "why": "no kit colours in the infobox",
+   "article": "ENPPI SC"
+  },
+  {
+   "club": "Abha",
+   "why": "no kit colours in the infobox",
+   "article": "Abha Club"
+  },
+  {
+   "club": "Al Hazem",
+   "why": "no kit colours in the infobox",
+   "article": "Al-Hazem F.C."
+  },
+  {
+   "club": "Al Diriyah",
+   "why": "no football-club article found"
+  },
+  {
+   "club": "Al Shabab",
+   "why": "white home shirt and no usable secondary",
+   "article": "Al Shabab FC (Riyadh)"
+  },
+  {
+   "club": "Al Qadsiah",
+   "why": "no football-club article found"
+  },
+  {
+   "club": "Al-Fayha",
+   "why": "no kit colours in the infobox",
+   "article": "Al-Fayha FC"
+  },
+  {
+   "club": "Al-Taawoun",
+   "why": "no kit colours in the infobox",
+   "article": "Al Taawoun FC"
+  },
+  {
+   "club": "Al Khaleej",
+   "why": "white home shirt and no usable secondary",
+   "article": "Al-Khaleej FC"
+  },
+  {
+   "club": "Al Fateh FC",
+   "why": "no kit colours in the infobox",
+   "article": "Al-Fateh SC"
+  },
+  {
+   "club": "Al Kholood",
+   "why": "white home shirt and no usable secondary",
+   "article": "Al-Kholood Club"
+  }
+ ]
+}
