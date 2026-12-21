@@ -124,6 +124,115 @@
    "source": "https://en.wikipedia.org/wiki/Al-Ittihad_Club_%28Jeddah%29",
    "read": "home kit infobox (body1/leftarm1/shorts1)",
    "checked": "2026-12-21"
+  },
+  "pa-egy-t_1Qicvt": {
+   "club": "Zamalek SC",
+   "primary": "#000055",
+   "alt": "#FFFFFF",
+   "source": "https://ar.wikipedia.org/wiki/نادي_الزمالك",
+   "read": "away kit body2/leftarm2",
+   "note": "white home kit; ring uses the away kit colour",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_0ypWPG": {
+   "club": "Pyramids FC",
+   "primary": "#00FFEE",
+   "alt": "#000000",
+   "source": "https://ar.wikipedia.org/wiki/نادي_بيراميدز",
+   "read": "away kit body2/leftarm2",
+   "note": "white home kit; ring uses the away kit colour",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_3tVCWY": {
+   "club": "Al Sharkeyah-ENPPI",
+   "primary": "#031C54",
+   "alt": "#FFFFFF",
+   "source": "https://ar.wikipedia.org/wiki/نادي_إنبي",
+   "read": "home kit body1/leftarm1",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_072VfF": {
+   "club": "Smouha SC",
+   "primary": "#011AD3",
+   "alt": "#0F2F70",
+   "source": "https://ar.wikipedia.org/wiki/نادي_سموحة",
+   "read": "home kit body1/leftarm1",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_0jpRhC": {
+   "club": "Al Mokawloon Al Arab",
+   "primary": "#FFEA00",
+   "alt": "#000000",
+   "source": "https://ar.wikipedia.org/wiki/نادي_المقاولون_العرب",
+   "read": "home kit body1",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_3n5kbU": {
+   "club": "El Gouna FC",
+   "primary": "#000000",
+   "alt": "#FFFFFF",
+   "source": "https://ar.wikipedia.org/wiki/نادي_الجونة",
+   "read": "away kit body2/leftarm2",
+   "note": "white home kit; ring uses the away kit colour",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_2gdTKw": {
+   "club": "Al Shabab",
+   "primary": "#FF8000",
+   "alt": "#FFFFFF",
+   "source": "https://ar.wikipedia.org/wiki/نادي_الشباب_(السعودية)",
+   "read": "away kit body2/leftarm2",
+   "note": "white home kit; ring uses the away kit colour",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_1QQ2Rd": {
+   "club": "Al Fateh FC",
+   "primary": "#3D4E94",
+   "alt": "#039000",
+   "source": "https://ar.wikipedia.org/wiki/نادي_الفتح_(السعودية)",
+   "read": "home kit body1/leftarm1",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_3ME0TB": {
+   "club": "Al Khaleej",
+   "primary": "#FFFF00",
+   "alt": "#177245",
+   "source": "https://en.wikipedia.org/wiki/Al-Khaleej_FC",
+   "read": "home kit body1/leftarm1",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_3rDSe9": {
+   "club": "Al Diriyah",
+   "primary": "#D2BA9C",
+   "alt": "#D2BA9C",
+   "source": "https://ar.wikipedia.org/wiki/نادي_الدرعية",
+   "read": "home kit body1/leftarm1",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_2TmqKN": {
+   "club": "Al-Fayha",
+   "primary": "#0044FF",
+   "alt": "#F36532",
+   "source": "https://ar.wikipedia.org/wiki/نادي_الفيحاء",
+   "read": "home kit shorts1",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_398m23": {
+   "club": "Al Qadsiah",
+   "primary": "#FC1C14",
+   "alt": "#FFFFFF",
+   "source": "https://ar.wikipedia.org/wiki/نادي_القادسية_(السعودية)",
+   "read": "home kit body1/leftarm1",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_1LMW5W": {
+   "club": "Al Kholood",
+   "primary": "#800000",
+   "alt": "#F5F5DC",
+   "source": "https://ar.wikipedia.org/wiki/نادي_الخلود",
+   "read": "away kit body2/leftarm2",
+   "note": "cream home kit; ring uses the away kit colour",
+   "checked": "2026-12-21"
   }
  },
  "skipped": [
@@ -233,5 +342,17 @@
    "why": "white home shirt and no usable secondary",
    "article": "Al-Kholood Club"
   }
- ]
+ ],
+ "neutral": {
+  "pa-egy-t_3gmGNR": {
+   "club": "National Bank",
+   "why": "no article with kit colours found in Arabic or English",
+   "checked": "2026-12-21"
+  },
+  "pa-ksa-t_4YFW8w": {
+   "club": "Al-Taawoun",
+   "why": "only a third-kit colour in the infobox; home kit has none",
+   "checked": "2026-12-21"
+  }
+ }
 }
