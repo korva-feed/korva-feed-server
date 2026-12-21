@@ -424,6 +424,7 @@ export async function buildMatchDetail({
         // lookup already caches. Head-to-head answers a different question: what
         // these two did to each other, not how each is playing.
         let paForm = [];
+        let paFixtures = [];
         if (m.homeTeam?.id && m.awayTeam?.id) {
           try {
             const fixtures = await fetchPitchFixtures({
@@ -433,6 +434,7 @@ export async function buildMatchDetail({
               cache: pitchSeasonCache,
               fetchImpl,
             });
+            paFixtures = fixtures;
             const arabic = arabicClub;
             const comp = { ar: 'الدوري المصري', en: 'Egyptian Premier League' };
             paForm = [
@@ -455,15 +457,45 @@ export async function buildMatchDetail({
           });
           if (h2hBody) {
             paH2HAggregate = h2hBody.aggregate;
+            // A meeting is labelled with its competition only when the same
+            // fixture - same day, same two clubs - is in a competition list we
+            // already hold. Everything else stays null rather than guessed, and
+            // the card shows those rows without a competition chip.
+            // Two seasons of this competition, not one: PitchAPI keeps the
+            // current season and the one before, and a meeting from last season
+            // is exactly the kind a reader wants labelled.
+            const seasons = new Set([seasonOf(m.kickoff)]);
+            const prev = seasonOf(m.kickoff);
+            if (prev) {
+              const startYear = Number(prev.slice(0, 4)) - 1;
+              seasons.add(`${startYear}/${startYear + 1}`);
+            }
+            const byFixture = new Map();
+            for (const season of [...seasons].filter(Boolean)) {
+              try {
+                const list = season === seasonOf(m.kickoff)
+                  ? paFixtures
+                  : await fetchPitchFixtures({ leagueId: m.leagueId, season, key: pitchKey, cache: pitchSeasonCache, fetchImpl });
+                for (const f of list) {
+                  const day = String(f?.time_utc ?? f?.date ?? '').slice(0, 10);
+                  if (!day) continue;
+                  byFixture.set(`${day}|${f?.home_team?.id}|${f?.away_team?.id}`, f);
+                }
+              } catch { /* an older season we cannot read is one fewer label */ }
+            }
+            const compLabel = {
+              ar: PITCH_LEAGUES.find((l) => l.id === m.leagueId)?.name?.ar ?? null,
+              en: PITCH_LEAGUES.find((l) => l.id === m.leagueId)?.name?.en ?? null,
+            };
             paH2H = h2hBody.recent.map((mm) => ({
               date: mm.date,
               homeId: `${leagueId || `pa-${m.leagueId ?? ''}`}-${mm.homeId}`,
               awayId: `${leagueId || `pa-${m.leagueId ?? ''}`}-${mm.awayId}`,
               homeScore: mm.homeScore,
               awayScore: mm.awayScore,
-              // PitchAPI's h2h does not say which competition a meeting was in, so
-              // it is sent as null rather than guessed.
-              competition: { ar: null, en: null },
+              competition: byFixture.has(`${String(mm.date ?? '').slice(0, 10)}|${mm.homeId}|${mm.awayId}`)
+                ? compLabel
+                : { ar: null, en: null },
             }));
           }
         } catch (e) {
