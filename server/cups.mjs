@@ -195,6 +195,21 @@ export const CUPS = [
     name: L('كأس إيطاليا', 'Coppa Italia'), country: L('إيطاليا', 'Italy'),
     short: 'CI', color: '#0B1E5A', colorAlt: '#FFFFFF',
   },
+  // The two Arabic cups, from the one Arabic source that carries them. `page` is
+  // the competition's fixture page; it is read a few times a day, never per
+  // request.
+  {
+    key: 'egy-cup', provider: 'koorayoum', vendorId: 'egy-cup', id: 'egy-cup',
+    page: '/league/%D9%83%D8%A3%D8%B3-%D9%85%D8%B5%D8%B1/matches',
+    name: L('كأس مصر', 'Egypt Cup'), country: L('مصر', 'Egypt'),
+    short: 'EC', color: '#C8102E', colorAlt: '#FFFFFF',
+  },
+  {
+    key: 'ksa-cup', provider: 'koorayoum', vendorId: 'ksa-cup', id: 'ksa-cup',
+    page: '/league/%D9%83%D8%A3%D8%B3-%D8%AE%D8%A7%D8%AF%D9%85-%D8%A7%D9%84%D8%AD%D8%B1%D9%85%D9%8A%D9%86-%D8%A7%D9%84%D8%B4%D8%B1%D9%8A%D9%81%D9%8A%D9%86/matches',
+    name: L('كأس خادم الحرمين الشريفين', "King's Cup"), country: L('السعودية', 'Saudi Arabia'),
+    short: 'KC', color: '#00563F', colorAlt: '#FFFFFF',
+  },
 ];
 
 /** The cup a competition id or a provider pair names, if it is one. */

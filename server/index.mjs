@@ -566,18 +566,18 @@ async function footballDataParts({ gate } = {}) {
  * is worse than a missing competition.
  */
 async function cupParts({ date, tz = DEFAULT_TZ } = {}) {
-  const espnCups = CUPS.filter((c) => c.provider === 'espn');
-  return mapLimit(espnCups, 3, async (cup) => {
+  const sourceCups = CUPS.filter((c) => c.provider === 'espn' || c.provider === 'koorayoum');
+  return mapLimit(sourceCups, 3, async (cup) => {
     const def = {
-      id: cup.id, name: cup.name, country: cup.country, provider: 'espn',
+      id: cup.id, name: cup.name, country: cup.country, provider: cup.provider,
       short: cup.short, color: cup.color, colorAlt: cup.colorAlt,
       matches: [], teams: {},
     };
     try {
-      const body = await espnCupBody(cup);
+      const body = await cupLeagueBody(cup);
       return { ...def, matches: body.matches, teams: body.teams };
     } catch (e) {
-      return { ...def, error: `espn: ${String(e?.message ?? e)}` };
+      return { ...def, error: `${cup.provider}: ${String(e?.message ?? e)}` };
     }
   });
 }
