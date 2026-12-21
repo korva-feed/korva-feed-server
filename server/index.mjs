@@ -836,6 +836,77 @@ async function espnLiveSnapshot(id) {
   };
 }
 
+/**
+ * The day list, with the matches in play taken from the live hub.
+ *
+ * The carried football-data body is the authority on fixtures and finished
+ * results, and this leaves both alone. It is not the authority on whether a
+ * match is being played right now: a rate-limited day feed was still saying
+ * "upcoming" at 81 minutes, and that is the first thing a reader sees on the
+ * home screen. So every fd match that is in play, or whose kick-off has passed
+ * within the last three hours, takes its status, score and minute from the same
+ * ESPN path the match page reads.
+ */
+async function overlayLive(body) {
+  const matches = Array.isArray(body?.matches) ? body.matches : [];
+  const nowMs = Date.now();
+  const candidates = matches
+    .filter((m) => typeof m?.id === 'string' && m.id.startsWith('fd-'))
+    .filter((m) => {
+      if (m.status === 'live' || m.status === 'ht') return true;
+      if (m.status !== 'upcoming') return false;
+      const ko = Date.parse(m.kickoff ?? '');
+      return Number.isFinite(ko) && ko <= nowMs && nowMs - ko < 3 * 3600_000;
+    })
+    .slice(0, 8);
+  if (!candidates.length) return body;
+
+  liveHub.track(candidates.map((m) => m.id));
+  const patch = new Map();
+  for (const m of candidates) {
+    const snap = liveHub.snapshot(m.id);
+    if (snap && !snap.pending && snap.status) patch.set(m.id, snap);
+  }
+  // A hub that has not filled its first snapshot yet would leave the old word
+  // on screen for one cycle, and the first reader after a restart is exactly
+  // the reader this is for. So those few are answered directly, inside a short
+  // budget: the ESPN summary behind them is cached, so the hub's own refresh
+  // that follows costs nothing extra.
+  const missing = candidates.filter((m) => !patch.has(m.id)).slice(0, 4);
+  if (missing.length) {
+    const settled = await Promise.allSettled(missing.map((m) => Promise.race([
+      liveOne(m.id),
+      new Promise((resolve) => setTimeout(() => resolve(null), 2500)),
+    ])));
+    settled.forEach((r, i) => {
+      const snap = r.status === 'fulfilled' ? r.value : null;
+      if (snap && snap.status) patch.set(missing[i].id, snap);
+    });
+  }
+  if (!patch.size) return body;
+
+  const out = matches.map((m) => {
+    const s = patch.get(m.id);
+    if (!s) return m;
+    const next = { ...m, status: s.status };
+    if (s.minute != null) next.minute = s.minute;
+    if (s.minuteComputed) next.minuteComputed = true;
+    if (s.homeScore != null && s.awayScore != null) {
+      next.homeScore = s.homeScore;
+      next.awayScore = s.awayScore;
+    }
+    if (s.liveSource) next.liveSource = s.liveSource;
+    return next;
+  });
+  const live = out.filter((m) => m.status === 'live' || m.status === 'ht').length;
+  return {
+    ...body,
+    matches: out,
+    counts: body?.counts ? { ...body.counts, live } : body?.counts,
+    liveOverlay: { patched: patch.size, at: new Date().toISOString() },
+  };
+}
+
 async function liveOne(id) {
   const parsed = parseMatchId(id);
   const asOf = new Date().toISOString();
@@ -1114,7 +1185,7 @@ const server = http.createServer(async (req, res) => {
           cap: DAY_LEAGUE_CAP,
         };
       }, { force: url.searchParams.get('force') === '1' });
-      return send(200, body);
+      return send(200, await overlayLive(body));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
     }
