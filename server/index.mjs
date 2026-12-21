@@ -59,6 +59,7 @@ import {
 import { fdGate } from './fd-gate.mjs';
 import { buildMatchDetail, createSeasonCache } from './matchdetail.mjs';
 import { createPitchDetailCache, createPitchSeasonCache } from './pitchdetail.mjs';
+import { findScorerPhoto, fetchCredits } from './scorer-photos.mjs';
 import { vendorSignal } from './timeout.mjs';
 
 const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
@@ -84,6 +85,8 @@ const matchDetailCache = new Map();
 const seasonCache = createSeasonCache();
 const pitchCache = createPitchDetailCache();
 const pitchSeasonCache = createPitchSeasonCache();
+// Scorer photos: one decision per player per week, misses included.
+const scorerPhotoCache = new Map();
 const pitchStore = createCache({ fetchLeague: (k) => fetchPitchLeague(k, PITCH_KEY) });
 const leagueCache = new Map();
 const catalogueCache = createCatalogueCache({
@@ -373,6 +376,43 @@ async function standingsTable(cand, season, force) {
 }
 
 /** One competition's top scorers. PitchAPI publishes none, so it is skipped. */
+/**
+ * A face for each scorer row, from Wikipedia and Wikidata (see
+ * scorer-photos.mjs). Neither provider publishes one: football-data's scorer
+ * object has no photo field and GOAL's top-scorers rows have no photo field, so
+ * every competition got the same treatment rather than only the Spanish one.
+ *
+ * A row that cannot be matched keeps no photo field at all - not an empty string
+ * and not a guessed face - so the app can draw initials and nobody sees a
+ * stranger's photograph over a player's name.
+ */
+/** A competition shows faces only when most of its rows have one. */
+const SCORER_PHOTO_MIN_SHARE = 0.6;
+
+async function attachScorerPhotos(scorers, teams) {
+  if (!Array.isArray(scorers) || !scorers.length) return scorers;
+  const rows = await mapLimit(scorers, 4, async (row) => {
+    const club = teams?.[row.teamId]?.name?.en ?? '';
+    // A GOAL-sourced row carries go-<key>-<vendorTeamId>; the vendor id is what
+    // their player search matches on.
+    const vendorTeamId = /^go-.+-(.+)$/.exec(String(row.teamId ?? ''))?.[1] ?? null;
+    try {
+      const photo = await findScorerPhoto({
+        name: row.name?.en ?? '', club, vendorTeamId, goalKey: GOAL_KEY, cache: scorerPhotoCache,
+      });
+      return { ...row, photoUrl: photo?.url ?? null, ...(photo ? { photo } : {}) };
+    } catch {
+      return { ...row, photoUrl: null };
+    }
+  });
+  const withPhoto = rows.filter((r) => r.photo);
+  if (!withPhoto.length) return rows;
+  const credits = await fetchCredits(withPhoto.map((r) => r.photo));
+  return rows.map((r) => (r.photo
+    ? { ...r, photo: { ...r.photo, credit: credits.get(r.photo.file) ?? { author: 'Wikimedia Commons', license: 'free licence' } } }
+    : r));
+}
+
 async function standingsScorers(cand, season, teams, force) {
   const ttlMs = cand.provider === 'football-data' ? TABLE_TTL_FD : TABLE_TTL;
   return standingsCache.get(`scorers:${cand.provider}:${cand.vendorId}:${season}`, async () => {
@@ -381,10 +421,12 @@ async function standingsScorers(cand, season, teams, force) {
       const code = cand.code ?? CODES[cand.key];
       await fdGate();
       const body = await get(`/competitions/${code}/scorers?season=${season}&limit=20`);
-      return { scorers: mapFdScorers(cand.key, body, own, cand.country), teams: own, scorersSource: 'official' };
+      const scorers = mapFdScorers(cand.key, body, own, cand.country);
+      return { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official' };
     }
     const raw = await fetchGoalTopScorers(cand.vendorId, GOAL_KEY);
-    return { scorers: mapGoalScorers(cand.key, raw, own, cand.country), teams: own, scorersSource: 'official' };
+    const scorers = mapGoalScorers(cand.key, raw, own, cand.country);
+    return { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official' };
   }, { force, ttlMs });
 }
 
@@ -668,9 +710,26 @@ const server = http.createServer(async (req, res) => {
     let cached = false;
     let stale = false;
 
+    // A cold instance is the first request's problem, not the reader's: a vendor
+    // call that fails on the way up (a socket that was not there yet, a DNS miss
+    // while the box wakes) is retried once before the league is called empty.
+    const withOneRetry = async (fn) => {
+      try {
+        return await fn();
+      } catch (first) {
+        await new Promise((r) => setTimeout(r, 600));
+        try {
+          return await fn();
+        } catch {
+          throw first;
+        }
+      }
+    };
+
+    let failed = false;
     for (const cand of candidates) {
       try {
-        const body = await standingsTable(cand, season, force);
+        const body = await withOneRetry(() => standingsTable(cand, season, force));
         if (body.table?.length) {
           const aligned = await alignToAppClubs(cand, body.table, body.teams ?? {});
           table = aligned.table;
@@ -684,11 +743,13 @@ const server = http.createServer(async (req, res) => {
         Object.assign(teams, body.teams ?? {});
         errors.push(`${cand.provider}: no table`);
       } catch (e) {
+        failed = true;
         errors.push(`${cand.provider}: ${String(e?.message ?? e)}`);
       }
     }
 
     let scorers = null;
+    let scorersFailed = false;
     let scorersSource = 'none';
     if (part !== 'table') {
       // Scorers come from the same competition the table came from when one
@@ -706,16 +767,49 @@ const server = http.createServer(async (req, res) => {
           }
           errors.push(`${cand.provider}: no scorers`);
         } catch (e) {
+          scorersFailed = true;
           errors.push(`${cand.provider} scorers: ${String(e?.message ?? e)}`);
         }
       }
+    }
+
+    // No table AND at least one provider error is not "this competition has no
+    // table": it is "try again in a moment". A 200 with an empty table made the
+    // app draw "no table for this competition" on a cold start, which is a lie
+    // about a league that has one.
+    if (!table?.length && failed) {
+      return send(503, {
+        error: 'the table could not be built just now, try again shortly',
+        retryable: true,
+        retryAfterSeconds: 5,
+        id,
+        errors,
+      });
     }
 
     const base = served ?? candidates[0] ?? null;
     const notes = {};
     if (!table?.length) notes.table = NO_TABLE;
     if (tableSource === 'computed') notes.tableComputed = COMPUTED_TABLE;
-    if (part !== 'table' && !scorers?.length) notes.scorers = NO_SCORERS;
+    if (part !== 'table' && !scorers?.length && !scorersFailed) notes.scorers = NO_SCORERS;
+    // The scorers list is here but no face could be matched for this
+    // competition, so the app draws initials and says why instead of leaving a
+    // half-filled field.
+    if (part !== 'table' && scorers?.length && !scorers.some((r) => r.photoUrl)) {
+      notes.scorerPhotos = L('صور اللاعبين مش متاحة للبطولة دي', 'Player photos are not available for this competition');
+    }
+
+    // The table is there but the scorers list failed: say retryable rather than
+    // telling the app this competition has no scorers.
+    if (part !== 'table' && !scorers?.length && scorersFailed) {
+      return send(503, {
+        error: 'the scorers list could not be built just now, try again shortly',
+        retryable: true,
+        retryAfterSeconds: 5,
+        id,
+        errors,
+      });
+    }
 
     return send(200, {
       id,
