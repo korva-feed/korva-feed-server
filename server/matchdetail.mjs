@@ -718,6 +718,27 @@ async function buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitch
         eventsSource = 'espn';
         notes.push(`events from espn: ${events.length}`);
       }
+      // ESPN is also the freshest thing we have for where the match is: the
+      // fixture list behind this path is a carried snapshot, so a live match
+      // was being drawn with no score and the word "upcoming".
+      if (espn?.status && (espn.status.state === 'in' || espn.status.state === 'post')) {
+        const st = espn.status.state === 'post' ? 'finished' : 'live';
+        if (fixture.status !== st) {
+          notes.push(`status from espn: ${st}`);
+          fixture.status = st;
+        }
+        if (espn.status.minute && st === 'live') fixture.minute = espn.status.minute;
+        if (espn.score) {
+          const espnHomeIsHome = nameScore(espn.score.homeName, hint.homeName) >= nameScore(espn.score.awayName, hint.homeName);
+          const h = espnHomeIsHome ? espn.score.home : espn.score.away;
+          const a = espnHomeIsHome ? espn.score.away : espn.score.home;
+          if (Number.isFinite(h) && Number.isFinite(a)) {
+            notes.push(`score from espn (${h}-${a})`);
+            fixture.homeScore = h;
+            fixture.awayScore = a;
+          }
+        }
+      }
       if (!h2h.length && (espn?.headToHead ?? []).length) {
         const sideOf = (name) => (nameScore(name, hint.homeName) >= nameScore(name, hint.awayName) ? homeId : awayId);
         h2h = espn.headToHead.map((r) => h2hRow({
@@ -1121,6 +1142,7 @@ export async function buildMatchDetail({
   let espnStats = null;
   let espnHeadToHead = [];
   let espnScore = null;
+  let espnStatus = null;
   let espnSource = 'none';
   if (!pitchEvents.length && ESPN_LEAGUES[league]) {
     try {
@@ -1137,6 +1159,7 @@ export async function buildMatchDetail({
       espnStats = espn.stats ?? null;
       espnHeadToHead = espn.headToHead ?? [];
       espnScore = espn.score ?? null;
+      espnStatus = espn.status ?? null;
       espnSource = espn.source ?? 'none';
     } catch (e) {
       base.notes.push(`espn timeline unavailable: ${String(e?.message ?? e)}`);
@@ -1422,6 +1445,10 @@ export async function buildMatchDetail({
       fixture.homeScore = h;
       fixture.awayScore = a;
     }
+  }
+  if (live && eventsSource === 'espn' && espnStatus?.minute && fixture.minute !== espnStatus.minute) {
+    base.notes.push(`minute from espn: ${espnStatus.minute}`);
+    fixture.minute = espnStatus.minute;
   }
 
   // A vendor that refused or timed out left a hole in this body. It must never be

@@ -296,6 +296,16 @@ export async function buildEspnTimeline({
         away: Number(espnAway.score),
       }
       : null;
-    return { events, stats, headToHead, score, source: 'espn', espnEventId: event.id };
+    // Where the match is in time, from the same scoreboard row. A live match
+    // built from a stale fixture list otherwise shows "upcoming" with no score
+    // while its own timeline is drawing goals.
+    const st = event.status ?? {};
+    const clockMin = Number(String(st.displayClock ?? '').replace(/[^0-9]/g, ''));
+    const status = {
+      state: st.type?.state ?? null,
+      completed: Boolean(st.type?.completed),
+      minute: Number.isFinite(clockMin) && clockMin > 0 ? clockMin : null,
+    };
+    return { events, stats, headToHead, score, status, source: 'espn', espnEventId: event.id };
   }, { finished });
 }
