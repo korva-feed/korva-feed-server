@@ -58,6 +58,7 @@ import {
 } from './standings.mjs';
 import { fdGate } from './fd-gate.mjs';
 import { buildMatchDetail, createSeasonCache } from './matchdetail.mjs';
+import { createPitchDetailCache } from './pitchdetail.mjs';
 import { vendorSignal } from './timeout.mjs';
 
 const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
@@ -81,6 +82,7 @@ const footballCache = createFootballCache({ ttlMs: CACHE_MS });
 // head-to-head and recent form is cached half an hour per competition.
 const matchDetailCache = new Map();
 const seasonCache = createSeasonCache();
+const pitchCache = createPitchDetailCache();
 const pitchStore = createCache({ fetchLeague: (k) => fetchPitchLeague(k, PITCH_KEY) });
 const leagueCache = new Map();
 const catalogueCache = createCatalogueCache({
@@ -732,7 +734,7 @@ const server = http.createServer(async (req, res) => {
     const ttl = hit?.body?.meta?.status === 'finished' && !noTimeline ? 6 * 60 * 60_000 : noTimeline ? 2 * 60_000 : 60_000;
     if (hit && !force && Date.now() - hit.at < ttl) return send(200, { ...hit.body, cached: true });
     try {
-      const body = await buildMatchDetail({ id, leagueId, key: KEY, gate: fdGate, seasonCache });
+      const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: fdGate, seasonCache, pitchCache });
       matchDetailCache.set(id, { at: Date.now(), body });
       return send(200, body);
     } catch (e) {

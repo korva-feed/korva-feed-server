@@ -9,9 +9,13 @@
  *    single-match resource. That is the whole events timeline. It publishes no
  *    match statistics on the free tier and no lineups at all, so those two
  *    sections report themselves unavailable instead of drawing zeros.
- *  - PitchAPI (Egypt) and GOAL API (Saudi) publish fixtures, scores and tables.
- *    Neither carries a single in-match event, so an Egyptian or Saudi match
- *    says so in Arabic rather than pretending the match was quiet.
+ *  - PitchAPI (Egypt, and any other competition it covers) is the primary
+ *    source for match detail: events with minute and added time, the eleven
+ *    statistics rows including xG, and confirmed lineups with formation. See
+ *    pitchdetail.mjs for the live payload shapes.
+ *  - GOAL API (Saudi) publishes fixtures, scores and tables and no in-match
+ *    event, so a GOAL match says so in Arabic rather than pretending it was
+ *    quiet.
  *
  * Two rules this module keeps:
  *
@@ -28,6 +32,7 @@ import { CODES, FD_BASE, fdStatus } from './footballdata.mjs';
 import { fdGate } from './fd-gate.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
+import { fetchPitchDetail, parsePitchMatchId, createPitchDetailCache } from './pitchdetail.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 
@@ -277,8 +282,8 @@ async function fdGet(path, { key, fetchImpl, gate }) {
  * key, and so production keeps sharing the one rate budget.
  */
 export async function buildMatchDetail({
-  id, leagueId = '', key = '', fetchImpl = fetch, gate = fdGate, seasonCache = createSeasonCache(),
-  espnCache = createEspnCache(),
+  id, leagueId = '', key = '', pitchKey = '', fetchImpl = fetch, gate = fdGate,
+  seasonCache = createSeasonCache(), espnCache = createEspnCache(), pitchCache = null,
 } = {}) {
   const parsed = parseMatchId(id);
   const base = {
@@ -294,8 +299,46 @@ export async function buildMatchDetail({
   };
 
   if (parsed.provider !== 'football-data.org') {
-    // Egypt (PitchAPI) and Saudi (GOAL API): fixtures, scores and tables, and
-    // nothing in-match. Say it once, in one place, so the app can print it.
+    const vendorMatch = parsePitchMatchId(id);
+    if (vendorMatch) {
+      // PitchAPI is the primary source for match detail on every competition it
+      // covers: Egypt today, and any other PitchAPI league the app serves. Its
+      // free key carries events, statistics and lineups; until this, an
+      // Egyptian match said the source had nothing while the source had three
+      // goals with scorer and minute.
+      try {
+        const pitch = await fetchPitchDetail({
+          matchId: vendorMatch, key: pitchKey, cache: pitchCache, fetchImpl, finished: false,
+        });
+        const m = pitch.match ?? {};
+        const status = m.status === 'finished' ? 'finished' : m.status === 'live' || m.status === 'in_play' ? 'live' : m.status ? 'upcoming' : null;
+        return {
+          ...base,
+          provider: 'pitchapi',
+          detail: { ...emptyDetail(), events: pitch.events, stats: pitch.stats, lineups: pitch.lineups },
+          timelineSource: pitch.events.length ? 'pitchapi' : 'none',
+          timelineReconciled: pitch.reconciled,
+          sections: { ...SECTIONS_EMPTY, ...pitch.sections },
+          meta: {
+            leagueId,
+            status,
+            kickoff: m.kickoff ?? null,
+            venue: m.venue ?? '',
+            referee: m.referee ?? '',
+            matchday: m.round ? num(m.round) : null,
+          },
+          notes: pitch.notes,
+        };
+      } catch (e) {
+        return {
+          ...base,
+          provider: 'pitchapi',
+          notes: [`pitchapi match detail unavailable: ${String(e?.message ?? e)}`],
+        };
+      }
+    }
+    // GOAL API ids: fixtures, scores and tables, and nothing in-match on the
+    // free plan we hold. Say it once, in one place, so the app can print it.
     return {
       ...base,
       notes: ['this provider carries no match events, statistics or lineups'],
