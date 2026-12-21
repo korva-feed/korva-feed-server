@@ -84,11 +84,16 @@ export function mapPitchEvents(raw, { homeTeamId, awayTeamId } = {}) {
     };
     if (ev?.period) item.period = ev.period;
     if (ev?.player?.id) item.playerId = ev.player.id;
+    // The vendor hands every event player a CDN portrait. It is the only photo
+    // source we have for a big-five or Egyptian player, and the formation view
+    // joins on it, so it rides along on the event too.
+    if (ev?.player?.image_url) item.photoUrl = ev.player.image_url;
     if (type === 'sub' && ev?.sub_in_player?.name) {
       // PitchAPI lists the player going off in `player` and the one coming on
       // in `sub_in_player`, the opposite of the app's convention.
       item.player = L(ev.sub_in_player.name, ev.sub_in_player.name);
       item.playerId = ev.sub_in_player.id ?? item.playerId;
+      if (ev?.sub_in_player?.image_url) item.photoUrl = ev.sub_in_player.image_url;
       item.detail = L(`خرج: ${playerName}`, `Off: ${playerName}`);
     }
     out.push(item);
@@ -161,15 +166,40 @@ export function mapPitchStats(raw) {
 }
 
 /** One side's lineup, and only when PitchAPI marks it confirmed. */
+/**
+ * PitchAPI's position_id, as the group it belongs to.
+ *
+ * The vendor sends an opaque number and no name. Reading the ids off two
+ * confirmed sheets (Arsenal and Coventry, the same shape on both sides) gives
+ * four bands: 11 is the goalkeeper, 32-38 the back line, 73-77 the middle,
+ * 103-107 the front three. The bands below are that reading, not a guess at a
+ * vocabulary we cannot see, and `positionId` is passed through raw beside it so
+ * nothing depends on the grouping being right.
+ */
+export function positionGroup(positionId) {
+  const id = num(positionId);
+  if (id === null) return null;
+  if (id < 20) return 'gk';
+  if (id < 60) return 'def';
+  if (id < 100) return 'mid';
+  return 'fwd';
+}
+
 export function mapPitchSide(side, which) {
   if (!side || side.confirmed !== true) return null;
   const players = (list) => (list ?? []).map((p) => ({
     playerId: p?.player_id ?? '',
     number: num(p?.shirt_number) ?? null,
     name: L(p?.name ?? '', p?.name ?? ''),
-    // PitchAPI gives an opaque numeric position_id and no name for it, so the
-    // position is left empty rather than mapped by guesswork.
+    // The vendor's own code, and the group it falls in. `position` stays the
+    // empty string it has always been so nothing that reads it changes.
     position: '',
+    positionId: num(p?.position_id) ?? null,
+    role: positionGroup(p?.position_id),
+    // Where the vendor places the player on its own pitch, 0..1 from its own
+    // goal line, so the app can draw the shape instead of inferring one.
+    x: typeof p?.pitch_x === 'number' ? p.pitch_x : null,
+    y: typeof p?.pitch_y === 'number' ? p.pitch_y : null,
     ...(p?.is_captain ? { captain: true } : {}),
   })).filter((p) => p.playerId);
   const starters = players(side.starters);
@@ -183,6 +213,9 @@ export function mapPitchSide(side, which) {
     starters,
     bench: players(side.subs),
     ...(side.coach?.name ? { coach: L(side.coach.name, side.coach.name) } : {}),
+    // Said plainly for the app: this sheet can be drawn on a pitch, because
+    // every starter came with the vendor's coordinates.
+    placed: starters.every((p) => p.x !== null && p.y !== null),
   };
 }
 
@@ -253,7 +286,29 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
   const awayTeamId = lineupsRaw?.away_team?.id ?? null;
   let events = mapPitchEvents(eventsRaw, { homeTeamId, awayTeamId });
   const stats = mapPitchStats(statsRaw);
-  const lineups = mapPitchLineups(lineupsRaw);
+  let lineups = mapPitchLineups(lineupsRaw);
+
+  /**
+   * Photos for the formation view.
+   *
+   * The lineups payload carries no player image, but the events payload carries
+   * one for every player involved in an event, keyed by the same player_id. So a
+   * starter who scored, was booked or came on gets their photo, and the rest keep
+   * no photo rather than a made-up one. The app already falls back to a shirt
+   * number when photoUrl is absent.
+   */
+  if (lineups && events.length) {
+    const photos = new Map();
+    for (const e of events) {
+      const id = e.playerId ?? e.player_id;
+      const url = e.photoUrl ?? e.photo_url;
+      if (id && url && !photos.has(id)) photos.set(id, url);
+    }
+    if (photos.size) {
+      const withPhotos = (list) => list.map((p) => (photos.has(p.playerId) ? { ...p, photoUrl: photos.get(p.playerId) } : p));
+      lineups = lineups.map((side) => ({ ...side, starters: withPhotos(side.starters), bench: withPhotos(side.bench) }));
+    }
+  }
 
   /**
    * The guard, the same one the ESPN path keeps: the score is the number we
