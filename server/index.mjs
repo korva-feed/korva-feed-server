@@ -863,8 +863,16 @@ const server = http.createServer(async (req, res) => {
     // answer the next time, and caching that miss for six hours is what made the
     // timeline vanish on the live server while the same code worked a minute
     // later. Two minutes, then try again.
+    // A finished match never changes again: score, scorers, statistics, lineups,
+    // form and head to head are settled at the whistle. It is cached for a week,
+    // which is why opening one is a memory read and not a vendor round trip.
+    // A finished match WITHOUT a timeline is the exception: a provider can miss
+    // a fixture once and answer the next time, so that miss is re-tried after two
+    // minutes. Live and scheduled matches are not cached beyond a minute because
+    // they genuinely change.
     const noTimeline = hit?.body?.timelineSource === 'none';
-    const ttl = hit?.body?.meta?.status === 'finished' && !noTimeline ? 6 * 60 * 60_000 : noTimeline ? 2 * 60_000 : 60_000;
+    const finished = hit?.body?.meta?.status === 'finished';
+    const ttl = finished && !noTimeline ? 7 * 24 * 60 * 60_000 : noTimeline ? 2 * 60_000 : 60_000;
     if (hit && !force && Date.now() - hit.at < ttl) return send(200, { ...hit.body, cached: true });
     try {
       const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: fdGate, seasonCache, pitchCache, pitchSeasonCache });
@@ -901,6 +909,58 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+
+/**
+ * Warm the match cache from the last few days of finished fixtures.
+ *
+ * A finished match's detail cannot change, so the only cost is the first read.
+ * This pass pays it at boot, a few matches at a time, so the first person to open
+ * a match from yesterday finds it already built. It never blocks the server: the
+ * listen callback returns immediately and the pass runs behind it.
+ */
+async function warmFinishedDetails({ days = 3, cap = 40 } = {}) {
+  const tz = DEFAULT_TZ;
+  const ids = new Map();
+  for (let i = 0; i < days; i += 1) {
+    const date = new Date(Date.now() - i * 24 * 60 * 60_000).toISOString().slice(0, 10);
+    try {
+      const body = await dayCache.get(date, async () => {
+        const deadline = Date.now() + DAY_BUDGET_MS;
+        const parts = [
+          ...(await withinBudget(arabParts().catch(() => []), deadline, [])),
+          ...(await withinBudget(footballDataParts().catch(() => []), deadline, [])),
+          ...(await withinBudget(extraParts().catch(() => []), deadline, [])),
+        ];
+        return { ...buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) }), cap: DAY_LEAGUE_CAP };
+      });
+      for (const m of body.matches ?? []) {
+        if (m.status === 'finished' && m.id && !matchDetailCache.has(m.id)) ids.set(m.id, m.leagueId ?? '');
+        if (ids.size >= cap) break;
+      }
+    } catch { /* a day that will not build costs nothing here */ }
+    if (ids.size >= cap) break;
+  }
+  if (!ids.size) return 0;
+  let built = 0;
+  let stop = false;
+  await mapLimit([...ids.entries()].slice(0, cap), 2, async ([id, leagueId]) => {
+    if (stop || matchDetailCache.has(id)) return;
+    try {
+      const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: fdGate, seasonCache, pitchCache, pitchSeasonCache });
+      matchDetailCache.set(id, { at: Date.now(), body });
+      built += 1;
+    } catch (e) {
+      // Warm-up must never eat the shared football-data budget a reader is
+      // waiting on: the first rate-limit answer ends the pass, and the rest is
+      // warmed on the next boot or built on demand.
+      if (/\b429\b/.test(String(e?.message ?? e))) stop = true;
+    }
+  });
+  console.log(`[warm] match cache: ${built} finished matches prebuilt of ${ids.size} seen`);
+  return built;
+}
 server.listen(PORT, () => {
   console.log(`vortex feed server on :${PORT} (vendor key ${KEY ? 'set' : 'NOT set'})`);
+  // Behind the listen: the server answers immediately, the warm-up follows.
+  setTimeout(() => { warmFinishedDetails().catch((e) => console.warn('[warm] failed:', e?.message ?? e)); }, 1500);
 });
