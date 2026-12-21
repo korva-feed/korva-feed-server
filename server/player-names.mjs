@@ -50,6 +50,12 @@ export async function findArabicName({ name, club, vendorTeamId = null, goalKey 
 
   let ar = null;
   try {
+    // A single-word Latin name ("Adrian", "Isaac") names more than one footballer
+    // and nothing in the row tells them apart, so it never resolves. This is the
+    // same rule as the one-word Arabic title below, on the other side.
+    const latinTokens = String(name ?? '').trim().split(/\s+/).filter(Boolean);
+    const firstLatin = latinTokens[0] ?? '';
+    if (latinTokens.length < 2 && !/^[A-Za-z]\.$/.test(firstLatin)) return null;
     // GOAL names its scorers by initial and surname ("S. Awujoola"), and an
     // initial cannot be resolved to one person. Their own player search, matched
     // on club id, surname and first initial, gives the full name - and only when
