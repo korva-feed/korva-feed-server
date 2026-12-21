@@ -94,7 +94,7 @@ import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 const warmGate = (scope) => fdGate(scope, { wait: true });
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 import { buildMatchDetail, createSeasonCache, parseMatchId } from './matchdetail.mjs';
-import { buildEspnTimeline, createEspnCache } from './espn.mjs';
+import { buildEspnTimeline, createEspnCache, fetchScoreboard, fetchSummary, pickEvent, mapKeyEvents, ESPN_LEAGUES } from './espn.mjs';
 import { fdFixtureHint } from './fd-hints.mjs';
 import { fdNoteRateLimit } from './fd-gate.mjs';
 import { createLiveHub, minuteFor } from './live.mjs';
@@ -761,11 +761,88 @@ const numOrNull = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
  * tie reports its status and says the source has no live feed rather than
  * showing a still screen as if it were live.
  */
+/**
+ * A big-five match's live state from ESPN.
+ *
+ * ESPN's summary carries the score, the status, the clock and the key events in
+ * one payload, with no key and no rate-limit headers, so the live poller does
+ * not spend football-data's ten-a-minute budget that the day feed needs. The
+ * event id is resolved once from the scoreboard for the fixture's day and then
+ * remembered, so a steady state is one call per refresh per match.
+ *
+ * Score and events come from the same payload, which is the point: the
+ * football-data path had the score from one source and the timeline from
+ * another, and they disagreed by a minute or two mid-match.
+ */
+const espnEventIds = new Map();
+
+async function espnLiveSnapshot(id) {
+  const hint = fdFixtureHint(id);
+  if (!hint?.homeName || !hint?.awayName || !hint?.kickoff) return null;
+  const code = ESPN_LEAGUES[hint.leagueId];
+  if (!code) return null;
+  let eventId = espnEventIds.get(id)?.eventId ?? null;
+  if (!eventId) {
+    const date = String(hint.kickoff).slice(0, 10).replace(/-/g, '');
+    const board = await fetchScoreboard({ code, date });
+    const ev = pickEvent(board, { homeName: hint.homeName, awayName: hint.awayName });
+    if (!ev?.id) return null;
+    eventId = String(ev.id);
+    espnEventIds.set(id, { eventId });
+  }
+  let summary;
+  try {
+    summary = await fetchSummary({ code, eventId });
+  } catch (e) {
+    espnEventIds.delete(id);
+    throw e;
+  }
+  const comp = (summary?.header?.competitions ?? [])[0];
+  if (!comp) {
+    espnEventIds.delete(id);
+    return null;
+  }
+  const state = comp?.status?.type?.state;
+  const status = state === 'in' ? 'live' : state === 'post' ? 'finished' : 'upcoming';
+  const comps = comp.competitors ?? [];
+  const home = comps.find((c) => c?.homeAway === 'home') ?? null;
+  const away = comps.find((c) => c?.homeAway === 'away') ?? null;
+  const sideOfTeamId = (teamId) => comps.find((c) => String(c?.team?.id) === String(teamId))?.homeAway ?? null;
+  const events = mapKeyEvents(summary?.keyEvents, { sideOfTeamId });
+  const clockDigits = String(comp?.status?.displayClock ?? '').replace(/[^0-9]/g, '');
+  const vendorMinute = clockDigits ? Number(clockDigits) : null;
+  const { minute, minuteComputed } = minuteFor({ vendorMinute, kickoff: hint.kickoff, status });
+  const scoreOf = (c) => (c && c.score !== undefined && c.score !== null && c.score !== '' ? Number(c.score) : null);
+  return {
+    id,
+    provider: 'espn',
+    leagueId: hint.leagueId,
+    status,
+    minute,
+    minuteComputed,
+    homeScore: status === 'upcoming' ? null : scoreOf(home),
+    awayScore: status === 'upcoming' ? null : scoreOf(away),
+    kickoff: hint.kickoff,
+    home: { name: { ar: AR_CLUBS[normName(hint.homeName)] ?? hint.homeName, en: hint.homeName } },
+    away: { name: { ar: AR_CLUBS[normName(hint.awayName)] ?? hint.awayName, en: hint.awayName } },
+    events,
+    eventsSource: events.length ? 'espn' : 'none',
+    liveSource: 'espn',
+    asOf: new Date().toISOString(),
+  };
+}
+
 async function liveOne(id) {
   const parsed = parseMatchId(id);
   const asOf = new Date().toISOString();
 
   if (parsed.provider === 'football-data.org') {
+    // ESPN first: it is the live source for the big five, and it keeps
+    // football-data's budget for the day feed and the finished-match truth.
+    try {
+      const espn = await espnLiveSnapshot(id);
+      if (espn) return espn;
+    } catch { /* fall through to football-data */ }
     const raw = await fdLiveMatch(id);
     const status = fdStatus(raw?.status);
     const hint = fdFixtureHint(id);
