@@ -40,9 +40,40 @@ const tokens = (s) => String(s ?? '')
   .toLowerCase().replace(/[^a-z0-9 ]+/g, ' ')
   .split(/\s+/).filter((t) => t && !STOP.has(t));
 
+/**
+ * One choke point for every Wikipedia and Wikidata read.
+ *
+ * These are free, unmetered-looking APIs with a real rate limit behind them, and
+ * a formation view asks for eleven players at once. A burst earns a 429, and a
+ * 429 is not a miss: it means every later lookup in that window would have found
+ * a face and returned a silhouette instead. So calls are spaced, and a 429 puts
+ * the whole source in a one-minute backoff rather than being retried into the
+ * wall - the same rule the football-data gate keeps.
+ */
+const WIKI_MIN_INTERVAL_MS = 250;
+const WIKI_BACKOFF_MS = 60_000;
+let wikiLastCall = 0;
+let wikiBackoffUntil = 0;
+const sleepMs = (ms) => new Promise((r) => { setTimeout(r, ms); });
+
+export function wikiBackoffSeconds() {
+  return Math.max(0, Math.ceil((wikiBackoffUntil - Date.now()) / 1000));
+}
+
 async function jget(url, fetchImpl = fetch) {
+  const isWiki = /wikipedia\.org|wikidata\.org/.test(String(url));
+  if (isWiki) {
+    if (Date.now() < wikiBackoffUntil) throw new Error(`wikipedia 429: backoff ${wikiBackoffSeconds()}s`);
+    const wait = wikiLastCall + WIKI_MIN_INTERVAL_MS - Date.now();
+    if (wait > 0) await sleepMs(wait);
+    wikiLastCall = Date.now();
+  }
   const res = await fetchImpl(url, { headers: { 'user-agent': UA, accept: 'application/json' }, signal: vendorSignal() });
-  if (!res.ok) throw new Error(`wikipedia ${res.status}`);
+  if (res.status === 429) {
+    if (isWiki) wikiBackoffUntil = Date.now() + WIKI_BACKOFF_MS;
+    throw new Error(`${isWiki ? 'wikipedia' : 'source'} 429`);
+  }
+  if (!res.ok) throw new Error(`${isWiki ? 'wikipedia' : 'source'} ${res.status}`);
   return res.json();
 }
 

@@ -29,6 +29,27 @@
  *  3. A missing row is left out, never filled with a zero.
  */
 import { vendorSignal } from './timeout.mjs';
+import { findScorerPhoto } from './scorer-photos.mjs';
+import { readFileSync } from 'node:fs';
+
+/**
+ * The harvested portrait table (scripts/harvest-player-photos.mjs): player id ->
+ * { name, photo }. Read once at boot, so a lineup lookup is a map read with no
+ * request at all. This is what makes the formation view's faces free.
+ */
+let PLAYER_PHOTOS = null;
+function playerPhotos() {
+  if (PLAYER_PHOTOS) return PLAYER_PHOTOS;
+  PLAYER_PHOTOS = new Map();
+  try {
+    const file = new URL('./player-photos.json', import.meta.url);
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    for (const [id, row] of Object.entries(raw)) {
+      if (id && row?.photo) PLAYER_PHOTOS.set(id, row.photo);
+    }
+  } catch { /* no table is no photos, not a broken boot */ }
+  return PLAYER_PHOTOS;
+}
 
 export const PITCH_BASE = 'https://api.pitchapi.dev/v1';
 
@@ -219,6 +240,77 @@ export function mapPitchSide(side, which) {
   };
 }
 
+/**
+ * Faces for the formation view.
+ *
+ * The lineups payload carries no portrait and the events payload only covers the
+ * players involved in an event, so a typical eleven opens with two faces and nine
+ * silhouettes. This fills the rest from the same lookup the scorers card already
+ * uses: TheSportsDB and Wikidata, matched on the player's name AND his club, with
+ * the guards in scorer-photos.mjs doing the work - a SportsDB hit needs every
+ * club word to agree, and a Wikipedia entity has to be a footballer whose club
+ * list or opening paragraph names this club.
+ *
+ * A wrong face is worse than a silhouette, so a miss stays a miss: the decision
+ * is cached per player and club for a week, misses included, so the cost is one
+ * lookup per player rather than one per match.
+ *
+ * It runs with a small budget and a few in flight, because a match screen must
+ * not wait on eleven web lookups. Whatever has not resolved when the budget runs
+ * out is left as a silhouette for this read and picked up the next time the
+ * player appears.
+ */
+const LINEUP_PHOTO_TTL_MS = 7 * 24 * 60 * 60_000;
+const lineupPhotoCache = new Map();
+
+export async function fillLineupPhotos(lineups, { homeClub = '', awayClub = '', fetchImpl = fetch, budgetMs = 3000, concurrency = 4 } = {}) {
+  if (!Array.isArray(lineups) || !lineups.length) return lineups;
+  const deadline = Date.now() + budgetMs;
+  const jobs = [];
+  for (const side of lineups) {
+    const club = side.side === 'home' ? homeClub : awayClub;
+    if (!club) continue;
+    for (const p of [...(side.starters ?? []), ...(side.bench ?? [])]) {
+      if (p.photoUrl || !p.name?.en) continue;
+      jobs.push({ side: side.side, player: p, club });
+    }
+  }
+  if (!jobs.length) return lineups;
+
+  const table = playerPhotos();
+  const resolveOne = async ({ player, club }) => {
+    // The harvested table first: same player id, same vendor, no request.
+    const known = table.get(player.playerId);
+    if (known) { player.photoUrl = known; return; }
+    const key = `${player.playerId}|${String(club).toLowerCase()}`;
+    const hit = lineupPhotoCache.get(key);
+    if (hit && Date.now() - hit.at < LINEUP_PHOTO_TTL_MS) {
+      if (hit.url) player.photoUrl = hit.url;
+      return;
+    }
+    if (Date.now() > deadline) return;
+    let photo = null;
+    try {
+      photo = await findScorerPhoto({ name: player.name.en, club, fetchImpl });
+    } catch {
+      photo = null;
+    }
+    if (lineupPhotoCache.size > 4000) lineupPhotoCache.clear();
+    lineupPhotoCache.set(key, { at: Date.now(), url: photo?.url ?? null });
+    if (photo?.url) player.photoUrl = photo.url;
+  };
+
+  const queue = [...jobs];
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+    while (queue.length) {
+      const job = queue.shift();
+      if (!job || Date.now() > deadline) return;
+      await resolveOne(job);
+    }
+  }));
+  return lineups;
+}
+
 export function mapPitchLineups(raw) {
   const sides = [mapPitchSide(raw?.home, 'home'), mapPitchSide(raw?.away, 'away')].filter(Boolean);
   return sides.length ? sides : null;
@@ -308,6 +400,14 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
       const withPhotos = (list) => list.map((p) => (photos.has(p.playerId) ? { ...p, photoUrl: photos.get(p.playerId) } : p));
       lineups = lineups.map((side) => ({ ...side, starters: withPhotos(side.starters), bench: withPhotos(side.bench) }));
     }
+  }
+  // The rest of the eleven, from the scorer-photo lookup, matched on name and club.
+  if (lineups) {
+    lineups = await fillLineupPhotos(lineups, {
+      homeClub: lineupsRaw?.home_team?.name ?? '',
+      awayClub: lineupsRaw?.away_team?.name ?? '',
+      fetchImpl,
+    });
   }
 
   /**
