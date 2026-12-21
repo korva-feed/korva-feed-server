@@ -241,7 +241,9 @@ export function mapHeadToHead(summary) {
     for (const e of block?.events ?? []) {
       const state = e?.statusType?.state ?? e?.status?.type?.state;
       if (state && state !== 'post') continue;
-      const comps = e?.competitions?.[0]?.competitors ?? [];
+      // ESPN puts the two sides straight on the series event for some
+      // competitions and inside a competitions[] wrapper for others.
+      const comps = e?.competitions?.[0]?.competitors ?? e?.competitors ?? [];
       const home = comps.find((c) => c?.homeAway === 'home');
       const away = comps.find((c) => c?.homeAway === 'away');
       if (!home || !away) continue;
@@ -279,6 +281,21 @@ export async function buildEspnTimeline({
     // ESPN carries the two clubs' previous meetings in the same payload, so a
     // match whose own provider publishes no head-to-head still has one.
     const headToHead = mapHeadToHead(summary);
-    return { events, stats, headToHead, source: 'espn', espnEventId: event.id };
+    // ESPN's own score, with the names of the two sides it belongs to, so a
+    // caller whose home team is the other club can put it the right way round.
+    // A live match needs it: the day feed lags behind the timeline, and a header
+    // that disagrees with the goals drawn under it is a bug a reader sees.
+    const sideOf2 = (want) => comps.find((c) => c.homeAway === want) ?? null;
+    const espnHome = sideOf2('home');
+    const espnAway = sideOf2('away');
+    const score = espnHome && espnAway && espnHome.score != null && espnAway.score != null
+      ? {
+        homeName: espnHome.team?.displayName ?? null,
+        awayName: espnAway.team?.displayName ?? null,
+        home: Number(espnHome.score),
+        away: Number(espnAway.score),
+      }
+      : null;
+    return { events, stats, headToHead, score, source: 'espn', espnEventId: event.id };
   }, { finished });
 }

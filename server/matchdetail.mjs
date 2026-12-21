@@ -1120,6 +1120,7 @@ export async function buildMatchDetail({
   let espnEvents = [];
   let espnStats = null;
   let espnHeadToHead = [];
+  let espnScore = null;
   let espnSource = 'none';
   if (!pitchEvents.length && ESPN_LEAGUES[league]) {
     try {
@@ -1135,6 +1136,7 @@ export async function buildMatchDetail({
       espnEvents = espn.events ?? [];
       espnStats = espn.stats ?? null;
       espnHeadToHead = espn.headToHead ?? [];
+      espnScore = espn.score ?? null;
       espnSource = espn.source ?? 'none';
     } catch (e) {
       base.notes.push(`espn timeline unavailable: ${String(e?.message ?? e)}`);
@@ -1158,7 +1160,8 @@ export async function buildMatchDetail({
   let events = pitchEvents.length ? pitchEvents : espnEvents;
   const eventsSource = pitchEvents.length ? 'pitchapi' : espnEvents.length ? 'espn' : 'none';
   let reconciled = null;
-  if (events.length && finalHome !== null && finalAway !== null) {
+  const live = mapped.meta.status === 'live';
+  if (events.length && finalHome !== null && finalAway !== null && !live) {
     // ESPN credits an own goal to the team it counts for, the same way
     // football-data does, so every goal type counts for its own side.
     const counted = (side) => events
@@ -1176,6 +1179,17 @@ export async function buildMatchDetail({
       });
       reconciled = { finalHome, finalAway, counted: { home, away }, dropped: before - events.length };
       base.notes.push(`timeline did not add up (${home}-${away} against ${finalHome}-${finalAway}); dropped ${before - events.length} goal events`);
+    }
+  } else if (events.length && live) {
+    // Nothing is final during a match, so nothing is dropped: the day feed
+    // trails the timeline by minutes and a live screen with goals missing is
+    // worse than one that says where its score came from.
+    const counted = (side) => events
+      .filter((e) => (e.type === 'goal' || e.type === 'penalty' || e.type === 'own-goal') && e.side === side).length;
+    const h = counted('home');
+    const a = counted('away');
+    if (h !== finalHome || a !== finalAway) {
+      base.notes.push(`live timeline tally ${h}-${a} against the day feed ${finalHome}-${finalAway}; kept every goal event`);
     }
   }
 
@@ -1265,7 +1279,7 @@ export async function buildMatchDetail({
     // timeline. A big-five fixture whose own providers publish no head-to-head
     // used to say "no old meetings" while ESPN held five of them, so this is the
     // last route before that message, and it costs no extra call.
-    if (!h2hAvailable && espnHeadToHead.length) {
+    if (!h2h.length && espnHeadToHead.length) {
       const sideIdOf = (name) => {
         const n = String(name ?? '').toLowerCase();
         const home = String(raw?.homeTeam?.name ?? '').toLowerCase();
@@ -1396,6 +1410,19 @@ export async function buildMatchDetail({
     round: L(raw?.matchday ? `الجولة ${raw.matchday}` : '', raw?.matchday ? `Matchday ${raw.matchday}` : ''),
     venue: venueLabel(raw?.venue),
   };
+  // A live header should carry the score the timeline under it is drawing.
+  // ESPN's scoreboard is the source the live screen already shows for these
+  // competitions, and it updates in seconds where the day feed takes minutes.
+  if (live && eventsSource === 'espn' && espnScore) {
+    const espnHomeIsHome = nameScore(espnScore.homeName, raw?.homeTeam?.name) >= nameScore(espnScore.awayName, raw?.homeTeam?.name);
+    const h = espnHomeIsHome ? espnScore.home : espnScore.away;
+    const a = espnHomeIsHome ? espnScore.away : espnScore.home;
+    if (Number.isFinite(h) && Number.isFinite(a) && (fixture.homeScore !== h || fixture.awayScore !== a)) {
+      base.notes.push(`score from espn (${h}-${a}); the day feed had ${fixture.homeScore}-${fixture.awayScore}`);
+      fixture.homeScore = h;
+      fixture.awayScore = a;
+    }
+  }
 
   // A vendor that refused or timed out left a hole in this body. It must never be
   // stored: a cached failure turns "try again in a minute" into "these clubs never
