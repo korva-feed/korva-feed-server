@@ -40,3 +40,34 @@ export function fdFixtureHint(id) {
 export function fdHintCount() {
   return hints.size;
 }
+
+/**
+ * Record a hint for every fixture a day body carries, fresh or carried forward.
+ *
+ * The hints live in this process, so a deploy empties them, and a competition
+ * the vendor refused is served from the previous build without ever passing
+ * through the code that records a hint. The result was a match page that could
+ * not be answered from another provider right after a restart: it had the id and
+ * nothing else. One pass over the day body costs nothing and keeps the fallback
+ * usable for exactly the fixtures the day list is showing.
+ */
+export function rememberDayFixtures(body) {
+  const teams = body?.teams ?? {};
+  for (const m of body?.matches ?? []) {
+    const id = String(m?.id ?? '');
+    if (!id.startsWith('fd-')) continue;
+    const home = teams[m.homeId] ?? null;
+    const away = teams[m.awayId] ?? null;
+    const homeName = typeof home?.name === 'string' ? home.name : home?.name?.en ?? '';
+    const awayName = typeof away?.name === 'string' ? away.name : away?.name?.en ?? '';
+    if (!homeName || !awayName) continue;
+    rememberFdFixture({
+      id, leagueId: m.leagueId, homeId: m.homeId, awayId: m.awayId,
+      kickoff: m.kickoff,
+      homeName, awayName,
+      homeShort: home?.short ?? '', awayShort: away?.short ?? '',
+      homeCrest: home?.crestUrl ?? '', awayCrest: away?.crestUrl ?? '',
+      venue: typeof m?.venue === 'string' ? m.venue : m?.venue?.en ?? '',
+    });
+  }
+}

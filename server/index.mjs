@@ -95,7 +95,7 @@ const warmGate = (scope) => fdGate(scope, { wait: true });
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 import { buildMatchDetail, createSeasonCache, parseMatchId } from './matchdetail.mjs';
 import { buildEspnTimeline, createEspnCache, fetchScoreboard, fetchSummary, pickEvent, mapKeyEvents, ESPN_LEAGUES } from './espn.mjs';
-import { fdFixtureHint } from './fd-hints.mjs';
+import { fdFixtureHint, rememberDayFixtures } from './fd-hints.mjs';
 import { fdNoteRateLimit } from './fd-gate.mjs';
 import { createLiveHub, minuteFor } from './live.mjs';
 import { createPitchDetailCache, createPitchSeasonCache } from './pitchdetail.mjs';
@@ -1475,8 +1475,12 @@ const server = http.createServer(async (req, res) => {
           withinBudget(cupParts({ date, tz }).catch(() => []), deadline, []),
         ]);
         const parts = [...arab, ...football, ...extra, ...cups];
+        const day = buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) });
+        // Every fixture the day list shows can be looked up on another provider
+        // when football-data refuses, carried ones included.
+        rememberDayFixtures(day);
         return {
-          ...buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) }),
+          ...day,
           nextMatchday: nextMatchday({ date, tz, parts }),
           cap: DAY_LEAGUE_CAP,
         };
