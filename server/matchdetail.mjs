@@ -743,9 +743,30 @@ export async function buildMatchDetail({
     }
     // GOAL API ids: fixtures, scores and tables, and nothing in-match on the
     // free plan we hold. Say it once, in one place, so the app can print it.
+    //
+    // The lineup state is typed, not an empty list: "the source publishes no
+    // sheet" is a different thing from "the sheet is not out yet" and from "we
+    // could not reach it", and the app has to draw them differently. A Saudi
+    // match is the case that matters - the pitch view cannot be drawn from
+    // nothing, so the card shows the plain list and one line saying why, instead
+    // of eleven players in invented positions.
     return {
       ...base,
       notes: ['this provider carries no match events, statistics or lineups'],
+      lineupState: 'source-has-no-lineups',
+      sections: {
+        ...SECTIONS_EMPTY,
+        events: { available: false, reason: 'source-has-no-events' },
+        stats: { available: false, reason: 'source-has-no-stats' },
+        lineups: {
+          available: false,
+          reason: 'source-has-no-lineups',
+          note: {
+            ar: 'مصدر بيانات هذا الدوري لا ينشر التشكيلات، فلا يوجد تشكيل ولا مراكز لاعبين.',
+            en: 'This competition’s data source publishes no line-ups, so there is no formation or player placement.',
+          },
+        },
+      },
     };
   }
   if (!key) throw new Error('server has no FOOTBALL_DATA_KEY configured');
