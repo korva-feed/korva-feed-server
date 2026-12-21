@@ -38,6 +38,7 @@ import {
 } from './pitchdetail.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { AR_NAMES as PITCH_AR_NAMES } from './pitchapi.mjs';
+import { venueLabel } from './venues.mjs';
 import { normName } from './norm.mjs';
 
 const L = (ar, en) => ({ ar, en });
@@ -340,7 +341,7 @@ export async function buildMatchDetail({
           short: String(t?.name ?? '').replace(/[^A-Za-z ]/g, '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 3).toUpperCase(),
           city: L('', ''),
           colors: ['#2A3140', '#121722'],
-          stadium: L(m.venue ?? '', m.venue ?? ''),
+          stadium: venueLabel(m.venue),
           founded: 0,
           coach: L('', ''),
           crestUrl: t?.image_url ?? undefined,
@@ -380,7 +381,7 @@ export async function buildMatchDetail({
             homeScore: status === 'upcoming' ? null : m.scoreHome,
             awayScore: status === 'upcoming' ? null : m.scoreAway,
             round: L(m.round ? `الجولة ${m.round}` : '', m.round ? `Matchday ${m.round}` : ''),
-            venue: L(m.venue ?? '', m.venue ?? ''),
+            venue: venueLabel(m.venue),
           }
           : null;
         return {
@@ -580,7 +581,7 @@ export async function buildMatchDetail({
     short: t?.tla ?? String(t?.name ?? '').slice(0, 3).toUpperCase(),
     city: L('', ''),
     colors: ['#2A3140', '#121722'],
-    stadium: L(raw?.venue ?? '', raw?.venue ?? ''),
+    stadium: venueLabel(raw?.venue),
     founded: 0,
     coach: L('', ''),
     crestUrl: t?.crest ?? undefined,
@@ -598,7 +599,7 @@ export async function buildMatchDetail({
     homeScore: upcoming ? null : num(ft.home),
     awayScore: upcoming ? null : num(ft.away),
     round: L(raw?.matchday ? `الجولة ${raw.matchday}` : '', raw?.matchday ? `Matchday ${raw.matchday}` : ''),
-    venue: L(raw?.venue ?? '', raw?.venue ?? ''),
+    venue: venueLabel(raw?.venue),
   };
 
   return {
