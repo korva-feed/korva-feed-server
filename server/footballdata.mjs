@@ -47,7 +47,9 @@ export const COUNTRIES = {
   cl: { ar: 'أوروبا', en: 'Europe' },
 };
 
-const L = (ar, en) => ({ ar, en });
+// A name is never null in one language while it exists in the other: the app
+// draws the Arabic cell first, and a null there is an empty name on screen.
+const L = (ar, en) => ({ ar: ar ?? en ?? '', en: en ?? ar ?? '' });
 
 export const fdStatus = (s) =>
   s === 'IN_PLAY' ? 'live' : s === 'PAUSED' ? 'ht' : s === 'FINISHED' ? 'finished'

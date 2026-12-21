@@ -44,7 +44,9 @@ export const LEAGUES = [
   },
 ];
 
-const L = (ar, en) => ({ ar, en });
+// A name is never null in one language while it exists in the other: the app
+// draws the Arabic cell first, and a null there is an empty name on screen.
+const L = (ar, en) => ({ ar: ar ?? en ?? '', en: en ?? ar ?? '' });
 const norm = normName;
 
 /** Vendor English club name -> Arabic. Missing names fall back to English. */

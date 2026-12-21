@@ -34,7 +34,9 @@ export const ESPN_STANDINGS_BASE = 'https://site.api.espn.com/apis/v2/sports/soc
 /** Our competition id -> ESPN's league slug. Same map the timeline uses. */
 export const ESPN_TABLE_LEAGUES = { pl: 'eng.1', pd: 'esp.1', sa: 'ita.1', bl1: 'ger.1', fl1: 'fra.1' };
 
-const L = (ar, en) => ({ ar, en });
+// A name is never null in one language while it exists in the other: the app
+// draws the Arabic cell first, and a null there is an empty name on screen.
+const L = (ar, en) => ({ ar: ar ?? en ?? '', en: en ?? ar ?? '' });
 
 /** A table changes at most once a matchday: the payload is kept for six hours. */
 const TTL_MS = 6 * 60 * 60_000;

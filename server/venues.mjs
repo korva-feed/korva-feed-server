@@ -57,6 +57,7 @@ export const VENUE_AR = {
 /** A ground as the app shows it: Arabic when we know it, English always. */
 export function venueLabel(name) {
   const raw = String(name ?? '').trim();
-  if (!raw) return { ar: null, en: '' };
+  // An empty name is empty in both languages, never null in one of them.
+  if (!raw) return { ar: '', en: '' };
   return { ar: VENUE_AR[normName(raw)] ?? null, en: raw };
 }

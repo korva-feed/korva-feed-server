@@ -156,7 +156,9 @@ const PORT = Number(process.env.PORT ?? 8787);
 const CACHE_MS = 60_000;
 const BASE = 'https://api.football-data.org/v4';
 
-const L = (ar, en) => ({ ar, en });
+// A name is never null in one language while it exists in the other: the app
+// draws the Arabic cell first, and a null there is an empty name on screen.
+const L = (ar, en) => ({ ar: ar ?? en ?? '', en: en ?? ar ?? '' });
 
 /** Vendor call used by the standings endpoint (the builder paces its own). */
 async function get(path) {
@@ -464,7 +466,10 @@ async function standingsCandidates(id, provider, vendorId) {
   // a computed table with no scorers at all. Matched on the Arabic name, which
   // the catalogue gives by country, so Brazil's Serie A is not Italy's.
   for (const cand of [...out]) {
-    const fd = cand.name?.ar ? (FD_BY_AR[cand.name.ar] ?? fdByArabicPrefix(cand.name.ar, cand.country)) : null;
+    // Only an actual Arabic name can match the Arabic table: a row whose Arabic
+    // falls back to its English name must not be looked up as if it were one.
+    const arabic = /[\u0600-\u06FF]/.test(String(cand.name?.ar ?? '')) ? cand.name.ar : null;
+    const fd = arabic ? (FD_BY_AR[arabic] ?? fdByArabicPrefix(arabic, cand.country)) : null;
     if (fd) push({ provider: 'football-data', vendorId: fd, key: fd, code: CODES[fd], name: NAMES[fd], country: COUNTRIES[fd] });
   }
 
@@ -559,7 +564,9 @@ async function attachScorerPhotos(scorers, teams) {
       }
       return {
         ...row,
-        name: { ar: ar ?? null, en: row.name?.en ?? '' },
+        // The resolved Arabic name, then whatever Arabic the row already had,
+        // then the Latin name - never null while a name exists at all.
+        name: { ar: ar ?? row.name?.ar ?? row.name?.en ?? '', en: row.name?.en ?? ar ?? '' },
         photoUrl: photo?.url ?? null,
         ...(photo ? { photo } : {}),
       };

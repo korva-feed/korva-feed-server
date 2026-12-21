@@ -30,7 +30,9 @@ export const ESPN_LEAGUES = {
   pl: 'eng.1', pd: 'esp.1', sa: 'ita.1', bl1: 'ger.1', fl1: 'fra.1',
 };
 
-const L = (ar, en) => ({ ar, en });
+// A name is never null in one language while it exists in the other: the app
+// draws the Arabic cell first, and a null there is an empty name on screen.
+const L = (ar, en) => ({ ar: ar ?? en ?? '', en: en ?? ar ?? '' });
 
 /** "4'" / "45'+2'" / "90'" -> 4 / 45 / 90. */
 export function minuteOf(clock) {

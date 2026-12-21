@@ -20,7 +20,9 @@ import { normName } from './norm.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { AR_NAMES as GOAL_AR_NAMES, CREST_KEYS as GOAL_CREST_KEYS, mapStandings as mapGoalStandings } from './goalapi.mjs';
 
-const L = (ar, en) => ({ ar, en });
+// A name is never null in one language while it exists in the other: the app
+// draws the Arabic cell first, and a null there is an empty name on screen.
+const L = (ar, en) => ({ ar: ar ?? en ?? '', en: en ?? ar ?? '' });
 
 const PALETTE = [
   ['#D2122E', '#FFFFFF'], ['#0B3D91', '#C9A227'], ['#00843D', '#FFFFFF'], ['#00563F', '#FFFFFF'],

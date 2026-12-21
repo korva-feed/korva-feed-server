@@ -19,7 +19,9 @@ import { vendorSignal } from './timeout.mjs';
  * scripts/test-catalogue.mjs.
  */
 
-const L = (ar, en) => ({ ar, en });
+// A name is never null in one language while it exists in the other: the app
+// draws the Arabic cell first, and a null there is an empty name on screen.
+const L = (ar, en) => ({ ar: ar ?? en ?? '', en: en ?? ar ?? '' });
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 /** Well-known competitions in Arabic; anything else falls back to the vendor name. */

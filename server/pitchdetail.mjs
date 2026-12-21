@@ -53,7 +53,9 @@ function playerPhotos() {
 
 export const PITCH_BASE = 'https://api.pitchapi.dev/v1';
 
-const L = (ar, en) => ({ ar, en });
+// A name is never null in one language while it exists in the other: the app
+// draws the Arabic cell first, and a null there is an empty name on screen.
+const L = (ar, en) => ({ ar: ar ?? en ?? '', en: en ?? ar ?? '' });
 const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
 /** "pa-egy-m_4eeLsT" -> "m_4eeLsT"; anything else -> null. */

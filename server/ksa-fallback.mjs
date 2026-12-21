@@ -27,7 +27,9 @@
 import { mapLeague } from './pitchapi.mjs';
 import { fetchPitchFixtures, seasonOf } from './pitchdetail.mjs';
 
-const L = (ar, en) => ({ ar, en });
+// A name is never null in one language while it exists in the other: the app
+// draws the Arabic cell first, and a null there is an empty name on screen.
+const L = (ar, en) => ({ ar: ar ?? en ?? '', en: en ?? ar ?? '' });
 
 /** The competition as the app names it. */
 export const SAUDI_DEF = {

@@ -20,7 +20,9 @@ import { vendorSignal } from './timeout.mjs';
 
 const BASE = 'https://koorayoum.com';
 const CACHE_MS = 3 * 60 * 60_000;
-const L = (ar, en) => ({ ar, en });
+// A name is never null in one language while it exists in the other: the app
+// draws the Arabic cell first, and a null there is an empty name on screen.
+const L = (ar, en) => ({ ar: ar ?? en ?? '', en: en ?? ar ?? '' });
 
 const cache = new Map();
 
