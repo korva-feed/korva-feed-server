@@ -84,7 +84,7 @@ import {
 import { fdGate } from './fd-gate.mjs';
 import { CUPS, cupOf, roundsFromMatches, NO_CUP_TABLE } from './cups.mjs';
 import { espnCupBody, espnCupMatch } from './espncups.mjs';
-import { koorayoumCupBody } from './koorayoum.mjs';
+import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 
 /**
  * The gate the background warm-up uses: it waits for a slot instead of failing,
@@ -1158,6 +1158,15 @@ const server = http.createServer(async (req, res) => {
     if (!id) return send(400, { error: 'missing id' });
     // A cup match from ESPN. Its id carries the cup, so the competition does not
     // have to be guessed from a list: es-<cup id>-<event id>.
+    const koCup = /^ko-/.test(id) ? CUPS.find((c) => c.provider === 'koorayoum' && id.startsWith(`ko-${c.id}-`)) : null;
+    if (koCup) {
+      try {
+        return send(200, await koorayoumCupMatch(koCup, id));
+      } catch (e) {
+        const message = String(e && e.message ? e.message : e);
+        return send(503, { error: 'this cup match could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 20, id, detail: message });
+      }
+    }
     const espnCup = /^es-/.test(id) ? CUPS.find((c) => c.provider === 'espn' && id.startsWith(`es-${c.id}-`)) : null;
     if (espnCup) {
       try {

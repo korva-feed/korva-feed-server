@@ -157,3 +157,158 @@ export async function koorayoumCupBody(cup, { fetchImpl = fetch, force = false }
     players: {}, news: [], updatedAt: new Date().toISOString(), source: 'koorayoum',
   };
 }
+
+/**
+ * The line-up and the ratings on a match page.
+ *
+ * Both live in server-rendered sections. The sheet reads "آرسنال (4-2-3-1)"
+ * followed by eleven "1 دافيد رايا" pairs, then "البدلاء" and the bench; the
+ * ratings block names the best player and then the top three of each side. The
+ * pitch drawing above them is an SVG with no readable text, so the sheet is
+ * read from the list, not from the picture.
+ *
+ * The source publishes only three ratings per side after full time, so a sheet
+ * from here carries at most three badges and the rest stay blank. That is what
+ * the source says, and it is better than inventing the other eight.
+ */
+const clean = (s) => String(s ?? '')
+  .replace(/<svg[\s\S]*?<\/svg>/g, ' ')
+  .replace(/<!-- -->/g, '')
+  .replace(/<[^>]+>/g, ' ')
+  .replace(/&nbsp;/g, ' ')
+  .replace(/&amp;/g, '&')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+/** "1 دافيد رايا 6 جابرييل ..." -> [{number, name}] */
+export function parsePlayerPairs(text) {
+  const out = [];
+  const re = /(?:^|\s)(\d{1,2})\s+([^\d]{2,40}?)(?=\s\d{1,2}\s|$)/g;
+  let m;
+  while ((m = re.exec(String(text ?? ''))) !== null) {
+    const number = Number(m[1]);
+    const name = m[2].trim().replace(/\s+/g, ' ');
+    if (!name || !Number.isFinite(number)) continue;
+    out.push({ number, name });
+  }
+  return out;
+}
+
+/** The lineup section of a match page -> two sides with starters, bench and formation. */
+export function parseMatchLineups(html) {
+  const h = String(html ?? '');
+  const start = h.indexOf('aria-labelledby="lu-h"');
+  if (start === -1) return [];
+  const end = h.indexOf('</section>', start);
+  const text = clean(h.slice(start, end === -1 ? start + 40000 : end));
+  // Each side is introduced by its name followed by its formation in brackets.
+  const marks = [...text.matchAll(/([^\s()]+(?:\s+[^\s()]+){0,4})\s*\((\d(?:-\d)+)\)/g)];
+  if (marks.length < 2) return [];
+  const sides = [];
+  for (let i = 0; i < marks.length && sides.length < 2; i += 1) {
+    const m = marks[i];
+    const team = m[1].replace(/^تشكيلة\s+/, '').trim();
+    const from = m.index + m[0].length;
+    const to = i + 1 < marks.length ? marks[i + 1].index : text.length;
+    const body = text.slice(from, to);
+    const [starterPart, benchPart] = body.split('البدلاء');
+    const starters = parsePlayerPairs(starterPart).slice(0, 11);
+    const bench = parsePlayerPairs(benchPart ?? '');
+    if (starters.length < 11) continue;
+    sides.push({ team, formation: m[2], starters, bench });
+  }
+  return sides.map((s, i) => ({
+    side: i === 0 ? 'home' : 'away',
+    formation: s.formation,
+    confirmed: true,
+    starters: s.starters.map((p) => ({
+      playerId: `ko-p-${clubKey(`${s.team}|${p.number}|${p.name}`)}`,
+      number: p.number,
+      name: { ar: p.name, en: p.name },
+      position: '', positionId: null, role: null, x: null, y: null,
+    })),
+    bench: s.bench.map((p) => ({
+      playerId: `ko-p-${clubKey(`${s.team}|${p.number}|${p.name}`)}`,
+      number: p.number,
+      name: { ar: p.name, en: p.name },
+      position: '', positionId: null, role: null, x: null, y: null,
+    })),
+    placed: false,
+  }));
+}
+
+/** "بييرو هينكابي 8.6 بين وايت 8.0" -> name/rating pairs, top three per side. */
+export function parseMatchRatings(html) {
+  const h = String(html ?? '');
+  // The heading and its "(best: ...)" note are separate text nodes in the
+  // markup, so the anchor is the heading alone and the note is read after it.
+  let at = h.indexOf('تقييم اللاعبين', h.indexOf('</header>'));
+  if (at === -1) at = h.indexOf('تقييم اللاعبين');
+  if (at === -1) return [];
+  const text = clean(h.slice(at, at + 4000));
+  const pairs = [...text.matchAll(/([^\d()]{3,40}?)\s(\d{1,2}\.\d)\b/g)]
+    .map((m) => ({
+      name: m[1]
+        .replace(/^\(?الأفضل:\s*/, '')
+        .replace(/^[^\u0600-\u06FF]+/, '')
+        .trim(),
+      rating: Number(m[2]),
+    }))
+    .filter((r) => r.name && Number.isFinite(r.rating) && r.rating > 0 && r.rating <= 10);
+  return pairs.slice(0, 12);
+}
+
+/**
+ * One cup match from koorayoum, in the shape /api/match answers with.
+ *
+ * The fixture comes from the same parsed competition page the cup is listed
+ * from, so its score and status agree with the list; the line-up comes from the
+ * match page. The source publishes only the top three ratings per side, and a
+ * badge on three of eleven is not a rating of the match, so no player carries
+ * one: the card draws the Arabic names and the shirt numbers, which is what the
+ * source actually knows.
+ */
+export async function koorayoumCupMatch(cup, matchId, { fetchImpl = fetch } = {}) {
+  const prefix = `ko-${cup.id}-`;
+  const hex = String(matchId).startsWith(prefix) ? String(matchId).slice(prefix.length) : null;
+  if (!hex || !/^[0-9a-f]{12}$/i.test(hex)) throw new Error('not a koorayoum cup match id');
+  const listHtml = await fetchPage(cup.page, { fetchImpl });
+  const fixtures = parseCupPage(listHtml);
+  const fixture = fixtures.find((f) => f.id === hex);
+  if (!fixture) throw new Error('this fixture is not on the cup page any more');
+  const part = mapCup(cup, [fixture]);
+  const match = part.matches[0];
+  if (!match) throw new Error('this fixture has no clubs on the source');
+  let lineups = [];
+  try {
+    const html = await fetchPage(`/match/${hex}`, { fetchImpl });
+    lineups = parseMatchLineups(html);
+  } catch { lineups = []; }
+  const hasLineups = lineups.length > 0;
+  return {
+    id: matchId,
+    provider: 'koorayoum',
+    leagueId: cup.id,
+    competition: cup.name,
+    season: null,
+    fixture: match,
+    teams: part.teams,
+    detail: { events: [], stats: null, lineups: hasLineups ? lineups : null, h2h: [], ratings: [] },
+    sections: {
+      events: { available: false, reason: 'provider-no-timeline' },
+      stats: { available: false, reason: 'provider-no-stats' },
+      lineups: hasLineups ? { available: true, source: 'koorayoum' } : { available: false, reason: 'provider-no-lineups' },
+      h2h: { available: false, reason: 'no-meetings' },
+    },
+    meta: {
+      leagueId: cup.id, status: match.status, kickoff: match.kickoff,
+      venue: '', referee: '', matchday: null,
+    },
+    notes: hasLineups
+      ? ['koorayoum: Arabic names from the source; it publishes only the top three ratings, so no badges']
+      : [],
+    timelineSource: 'none',
+    cached: false,
+    updatedAt: new Date().toISOString(),
+  };
+}
