@@ -892,11 +892,10 @@ export async function buildMatchDetail({
             });
           } catch { ratingReport = null; }
         }
-        // The reason a rating pass came back empty is worth having in the payload:
-        // a silent zero is indistinguishable from a source that has no ratings.
-        if (ratingReport) {
-          notes.push(`tifo ratings: ${ratingReport.reason ?? `attached ${ratingReport.attached ?? 0}`}`);
-        }
+        // No note here: this path builds a payload without a `notes` array, and
+        // pushing to it threw on every Egyptian and Saudi match detail. The
+        // report rides on the payload instead, where the app already ignores it.
+        if (ratingReport?.suspicious?.length) ratingReport = { ...ratingReport };
         const paFixture = m.homeTeam && m.awayTeam
           ? {
             id,
