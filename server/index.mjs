@@ -824,7 +824,7 @@ function standingsKeysFor({ id, provider, vendorId, leagueId }) {
  * still has its own request to answer with, so a slow source must not hold the
  * whole league payload open.
  */
-async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 12_000 }) {
+async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 2_500 }) {
   if (!body || body.cup) return body;
   const leagueId = body.leagues?.[0]?.id ?? id;
   const keys = standingsKeysFor({ id, provider, vendorId, leagueId });
@@ -836,6 +836,10 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 12
   const fill = resolveStandings({ id: targetId, provider, vendorId, part: 'all', season: new Date().getFullYear(), teams: body.teams ?? {} })
     .catch((e) => ({ table: [], scorers: [], teams: {}, notes: { table: NO_TABLE }, errors: [String(e?.message ?? e)] }));
   const result = await Promise.race([fill, sleep(budgetMs).then(() => null)]);
+  // A source that is still working is not worth holding the fixtures list open
+  // for: the resolution carries on in the background and warms the cache, and
+  // the next request for this competition carries the table. The app has its own
+  // /api/standings request for the first time it opens the tab.
   if (!result) return body;
 
   const standings = { ...(body.standings ?? {}) };
