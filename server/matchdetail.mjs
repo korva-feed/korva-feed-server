@@ -391,7 +391,9 @@ export async function buildMatchDetail({
             referee: m.referee ?? '',
             matchday: m.round ? num(m.round) : null,
           },
-          notes: pitch.notes,
+          // base.notes carries anything this branch recorded, such as a form
+          // fetch that failed; dropping it hid the reason a form strip was empty.
+          notes: [...base.notes, ...pitch.notes],
         };
       } catch (e) {
         return {
