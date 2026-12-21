@@ -222,7 +222,7 @@ async function leagueBody(provider, vendorId, def) {
   if (provider === 'pitchapi') {
     const raw = await fetchLeagueById(vendorId, PITCH_KEY);
     const part = mapPitchLeague(vendorId, raw, Date.now(), def);
-    body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: part.standings }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'pitchapi' };
+    body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: part.standings }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'pitchapi', ...(part.roundStats ? { roundStats: part.roundStats } : {}) };
   } else if (provider === 'goalapi') {
     const raw = await fetchFixturesById(vendorId, GOAL_KEY);
     const part = mapGoalLeague(vendorId, raw, def);
@@ -831,7 +831,7 @@ const server = http.createServer(async (req, res) => {
           tableSource: 'none',
           scorersSource: 'none',
           rounds,
-          notes: { table: NO_CUP_TABLE },
+          notes: { table: NO_CUP_TABLE, ...(body.roundStats ? { rounds: body.roundStats } : {}) },
           errors: [],
           cached: Boolean(body.cached),
           stale: Boolean(body.stale),
