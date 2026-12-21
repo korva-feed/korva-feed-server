@@ -348,6 +348,58 @@ const TABLE_TTL = 10 * 60_000;
 const standingsCache = createStandingsCache({ ttlMs: TABLE_TTL });
 
 const NO_TABLE = L('مفيش جدول ترتيب متاح للبطولة دي', 'No table is available for this competition');
+/**
+ * One build per competition, shared by everyone asking for it, and a ceiling on
+ * how long a reader waits for it.
+ *
+ * A cold instance built the Premier League table in 20.9 seconds: five vendor
+ * calls, one after another, on the first request that asked. The reader cannot
+ * be left watching nothing, so the request is capped and answered with "try
+ * again in a moment" while the build it started carries on and fills the cache
+ * for the next one. The same build is shared, so a second reader joins the first
+ * instead of starting another.
+ */
+const STANDINGS_WAIT_MS = 2500;
+const standingsInflight = new Map();
+
+function standingsNow(args) {
+  const key = `${args.id}|${args.season ?? ''}|${args.part ?? 'all'}`;
+  const held = standingsInflight.get(key);
+  if (held) return held;
+  const run = resolveStandings(args);
+  // A caller that gives up on the wait must not leave an unhandled rejection
+  // behind when the build it abandoned fails.
+  run.catch(() => {});
+  standingsInflight.set(key, run);
+  run.finally(() => { standingsInflight.delete(key); }).catch(() => {});
+  return run;
+}
+
+/** The competitions the app opens a table for, warmed one after another. */
+const WARM_LEAGUES = ['pl', 'pd', 'sa', 'bl1', 'fl1'];
+let warmStarted = false;
+
+function warmStandings() {
+  if (warmStarted) return;
+  warmStarted = true;
+  const season = new Date().getFullYear();
+  const run = async () => {
+    for (const id of WARM_LEAGUES) {
+      try {
+        await standingsNow({ id, part: 'all', season });
+      } catch { /* the next reader still builds it, inside the ceiling */ }
+      await sleep(300);
+    }
+  };
+  // After the day feed's own first build has had the gate to itself.
+  setTimeout(() => { run().catch(() => {}); }, 1500);
+}
+
+const STANDINGS_WARMING = L(
+  'الترتيب بيتجهز دلوقتي، جرّب تاني بعد لحظات',
+  'The table is being prepared just now, try again in a moment',
+);
+
 const NO_SCORERS = L('قايمة الهدافين مش متاحة للبطولة دي', 'No scorers list is available for this competition');
 const SCORERS_LATER = L('قايمة الهدافين مش جاهزة دلوقتي، جرّب تاني', 'The scorers list is not ready just now, try again shortly');
 const COMPUTED_TABLE = L('الجدول محسوب من نتايج الماتشات', 'Table computed from the results in the feed');
@@ -1486,6 +1538,9 @@ const server = http.createServer(async (req, res) => {
         // Every fixture the day list shows can be looked up on another provider
         // when football-data refuses, carried ones included.
         rememberDayFixtures(day);
+        // The tables are warmed once the day feed has had the gate to itself, so
+        // the first reader to open الترتيب does not pay the cold path.
+        warmStandings();
         return {
           ...day,
           nextMatchday: nextMatchday({ date, tz, parts }),
@@ -1586,7 +1641,20 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    const result = await resolveStandings({ id, provider, vendorId, part, season, force });
+    const build = standingsNow({ id, provider, vendorId, part, season, force });
+    const result = await Promise.race([build, sleep(STANDINGS_WAIT_MS).then(() => null)]);
+    if (!result) {
+      // The build carries on in the background; this answer says so instead of
+      // holding the reader for the whole cold path.
+      return send(503, {
+        error: 'the table is being prepared just now, try again in a moment',
+        retryable: true,
+        retryAfterSeconds: 3,
+        id,
+        warming: true,
+        notes: { table: STANDINGS_WARMING },
+      });
+    }
 
     // No table AND a source that failed is not "this competition has no table":
     // it is "try again in a moment". A 200 with an empty table made the app draw
