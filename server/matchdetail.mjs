@@ -34,7 +34,7 @@ import { vendorSignal } from './timeout.mjs';
 import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
 import {
   fetchPitchDetail, parsePitchMatchId, createPitchDetailCache, createPitchSeasonCache,
-  resolvePitchTwin, PITCH_COMPETITIONS,
+  resolvePitchTwin, PITCH_COMPETITIONS, fetchPitchFixtures, pitchForm, seasonOf,
 } from './pitchdetail.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
@@ -242,6 +242,8 @@ export function deriveForm(matches, { teamId, limit = 5 } = {}) {
         result: mine > theirs ? 'W' : mine < theirs ? 'L' : 'D',
         score: `${mine}-${theirs}`,
         opponent: L(opponent?.name ?? '', opponent?.name ?? ''),
+        // The competition the result came from: the app shows it under each row.
+        competition: L('الدوري', 'League'),
         home,
       };
     });
@@ -332,6 +334,30 @@ export async function buildMatchDetail({
           coach: L('', ''),
           crestUrl: t?.image_url ?? undefined,
         });
+        // Each team's own last five, from the competition's fixture list the twin
+        // lookup already caches. Head-to-head answers a different question: what
+        // these two did to each other, not how each is playing.
+        let paForm = [];
+        if (m.homeTeam?.id && m.awayTeam?.id) {
+          try {
+            const fixtures = await fetchPitchFixtures({
+              leagueId: m.leagueId,
+              season: seasonOf(m.kickoff),
+              key: pitchKey,
+              cache: pitchSeasonCache,
+              fetchImpl,
+            });
+            const arabic = (n) => AR_CLUBS[normName(n)] ?? n;
+            const comp = { ar: 'الدوري المصري', en: 'Egyptian Premier League' };
+            paForm = [
+              { side: 'home', items: pitchForm(fixtures, { teamId: m.homeTeam.id, arabicName: arabic, competition: comp }) },
+              { side: 'away', items: pitchForm(fixtures, { teamId: m.awayTeam.id, arabicName: arabic, competition: comp }) },
+            ].filter((f) => f.items.length);
+          } catch (e) {
+            base.notes.push(`pitchapi form unavailable: ${String(e?.message ?? e)}`);
+          }
+        }
+
         const paFixture = m.homeTeam && m.awayTeam
           ? {
             id,
@@ -353,7 +379,7 @@ export async function buildMatchDetail({
             fixture: paFixture,
             teams: { [paFixture.homeId]: paTeam(m.homeTeam), [paFixture.awayId]: paTeam(m.awayTeam) },
           } : {}),
-          detail: { ...emptyDetail(), events: pitch.events, stats: pitch.stats, lineups: pitch.lineups },
+          detail: { ...emptyDetail(), events: pitch.events, stats: pitch.stats, lineups: pitch.lineups, form: paForm },
           timelineSource: pitch.events.length ? 'pitchapi' : 'none',
           timelineReconciled: pitch.reconciled,
           sections: { ...SECTIONS_EMPTY, ...pitch.sections },

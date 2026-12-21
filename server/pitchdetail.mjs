@@ -457,3 +457,53 @@ export async function resolvePitchTwin({ code, kickoff, homeName, awayName, seas
     : await pitchGet(path, { key, fetchImpl });
   return findTwin(raw?.matches ?? [], { kickoff, homeName, awayName });
 }
+
+/**
+ * One competition's season fixtures, from the cache the twin lookup already
+ * fills. Used for each team's last five results on a PitchAPI match.
+ */
+export async function fetchPitchFixtures({ leagueId, season, key, cache, fetchImpl = fetch }) {
+  if (!leagueId || !key || !season) return [];
+  const path = `/leagues/${encodeURIComponent(leagueId)}/matches?season=${encodeURIComponent(season)}&status=all`;
+  const raw = cache
+    ? await cache.get(leagueId, season, () => pitchGet(path, { key, fetchImpl }))
+    : await pitchGet(path, { key, fetchImpl });
+  return raw?.matches ?? [];
+}
+
+/** "2026-08-22T17:00:00Z" or "2026-08-22" -> the PitchAPI season string. */
+export function seasonOf(iso) {
+  const d = new Date(String(iso ?? ''));
+  if (Number.isNaN(d.getTime())) return null;
+  const y = d.getUTCFullYear();
+  const start = d.getUTCMonth() >= 6 ? y : y - 1;
+  return `${start}/${start + 1}`;
+}
+
+/**
+ * A team's last `limit` finished matches, newest first, in the shape the app's
+ * form strip already reads. Fewer than five played sends what exists rather than
+ * padding the list.
+ */
+export function pitchForm(matches, { teamId, arabicName = (n) => n, limit = 5, competition = { ar: 'الدوري', en: 'League' } } = {}) {
+  return (matches ?? [])
+    .filter((m) => String(m?.status ?? '') === 'finished')
+    .filter((m) => m?.home_team?.id === teamId || m?.away_team?.id === teamId)
+    .sort((a, b) => String(b?.time_utc ?? b?.date ?? '').localeCompare(String(a?.time_utc ?? a?.date ?? '')))
+    .slice(0, limit)
+    .map((m) => {
+      const home = m.home_team.id === teamId;
+      const mine = Number(home ? m.score_home : m.score_away);
+      const theirs = Number(home ? m.score_away : m.score_home);
+      const opponent = home ? m.away_team : m.home_team;
+      const scored = Number.isFinite(mine) && Number.isFinite(theirs);
+      return {
+        date: m.time_utc ?? m.date ?? null,
+        result: scored ? (mine > theirs ? 'W' : mine < theirs ? 'L' : 'D') : null,
+        score: scored ? `${mine}-${theirs}` : null,
+        opponent: { ar: arabicName(opponent?.name ?? ''), en: opponent?.name ?? '' },
+        competition,
+        home,
+      };
+    });
+}
