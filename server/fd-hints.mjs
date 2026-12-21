@@ -17,17 +17,24 @@
 const MAX = 600;
 const hints = new Map();
 
-/** `id` may be the app id (`fd-560700`) or the bare vendor id. */
+/**
+ * The id is stored exactly as the app will ask for it - `fd-560700`,
+ * `go-ksa-412345` - and never rewritten. A hint filed under a mangled key is a
+ * hint that is never found, which is how a Saudi match silently fell back to the
+ * plain list while the twin was there.
+ */
 export function rememberFdFixture(hint) {
   if (!hint || !hint.id || !hint.homeName || !hint.awayName) return;
-  const id = String(hint.id).startsWith('fd-') ? String(hint.id) : `fd-${hint.id}`;
+  const id = String(hint.id);
   hints.delete(id);
   hints.set(id, { ...hint, id });
   while (hints.size > MAX) hints.delete(hints.keys().next().value);
 }
 
 export function fdFixtureHint(id) {
-  return hints.get(String(id ?? '')) ?? null;
+  const key = String(id ?? '');
+  if (!key) return null;
+  return hints.get(key) ?? hints.get(`fd-${key}`) ?? null;
 }
 
 export function fdHintCount() {

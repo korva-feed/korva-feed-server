@@ -25,6 +25,7 @@
 import { normName } from './norm.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { vendorSignal } from './timeout.mjs';
+import { rememberFdFixture } from './fd-hints.mjs';
 
 export const GOAL_BASE = 'https://api.goal-api.com/v1';
 
@@ -183,6 +184,21 @@ export function mapLeague(leagueKey, fixtures, defOverride = null) {
     const id = `go-${def.key}-${f.id}`;
     if (!logoUrl && f.leagueLogo) logoUrl = f.leagueLogo;
 
+    // Recorded so a Saudi match can be resolved to its PitchAPI twin later, by
+    // the UTC day and both club names. GOAL owns the score and the table; the
+    // sheet, the events and the statistics come from PitchAPI, and only when the
+    // resolution is unambiguous.
+    rememberFdFixture({
+      id, leagueId: def.key,
+      homeId, awayId,
+      kickoff: new Date(f.kickoffUtc || f.matchDate).toISOString(),
+      homeName: f.homeTeam?.name ?? f.homeTeamName ?? '', awayName: f.awayTeam?.name ?? f.awayTeamName ?? '',
+      homeShort: teams[homeId]?.short ?? '', awayShort: teams[awayId]?.short ?? '',
+      homeCrest: teams[homeId]?.crestUrl ?? '', awayCrest: teams[awayId]?.crestUrl ?? '',
+      venue: f.matchStadium ?? '',
+      status, homeScore: hs, awayScore: as,
+      minute: status === 'live' ? liveMinute(f) : undefined,
+    });
     matches.push({
       id, leagueId, homeId, awayId,
       kickoff: new Date(f.kickoffUtc || f.matchDate).toISOString(),

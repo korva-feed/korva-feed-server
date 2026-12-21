@@ -91,6 +91,15 @@ const COMPETITION_AR = {
 };
 const arabicClub = (name) => AR_NAMES_MERGED[normName(name)] ?? name;
 
+/** PitchAPI's Saudi Pro League. Read for match detail only, never for the list. */
+const PITCH_SAUDI_LEAGUE = 'l_0Lpz1f';
+
+/** Three letters from a club name, for the tight rows a hint has no short for. */
+const shortOfName = (name) => {
+  const words = String(name ?? '').replace(/[^A-Za-z ]/g, '').split(/\s+/).filter(Boolean);
+  return (words.length > 1 ? words.map((w) => w[0]).join('') : (words[0] ?? '')).slice(0, 3).toUpperCase();
+};
+
 export const FD_LEAGUE_BY_CODE = Object.fromEntries(Object.entries(CODES).map(([leagueId, code]) => [code, leagueId]));
 
 /** "fd-560693" -> { provider: 'football-data.org', vendorId: '560693' }. */
@@ -433,6 +442,156 @@ async function fdGet(path, { key, fetchImpl, gate, scope }) {
  * payload for the league table, so the scorer tab keeps coming from
  * football-data as before.
  */
+/**
+ * A Saudi match, with its detail from PitchAPI and its score from GOAL.
+ *
+ * Saudi is split on purpose. GOAL owns the fixtures, the score and the table,
+ * because PitchAPI's Saudi FIXTURE LIST is duplicated - 504 rows for 306
+ * distinct pairings, 54 of them postponed - so a list read from it is not
+ * trustworthy. A single match resource is a different thing: /matches/{id}/
+ * lineups, /events and /stats answer for Saudi exactly as they do for Egypt.
+ *
+ * So this resolves the one PitchAPI match behind a GOAL fixture, by the UTC day
+ * and both club names, and only when the answer is unambiguous. If the same
+ * pairing appears twice on that day, or the row is postponed, or nothing matches
+ * clearly, it returns null and the caller answers with the typed "this source
+ * publishes no line-ups" state. A pitch with the wrong eleven on it is worse
+ * than a plain list.
+ */
+async function buildFromPitchSaudi({ id, leagueId, pitchKey, fetchImpl, pitchCache, pitchSeasonCache }) {
+  if (String(leagueId) !== 'ksa' || !pitchKey) return null;
+  const hint = fdFixtureHint(id);
+  if (!hint || !hint.homeName || !hint.awayName || !hint.kickoff) return null;
+  const season = seasonOf(hint.kickoff);
+  if (!season) return null;
+  let fixtures = [];
+  try {
+    fixtures = await fetchPitchFixtures({
+      leagueId: PITCH_SAUDI_LEAGUE, season, key: pitchKey, cache: pitchSeasonCache, fetchImpl,
+    });
+  } catch { return null; }
+  const day = String(hint.kickoff).slice(0, 10);
+  const sameDay = (f) => {
+    const d = String(f?.time_utc ?? f?.date ?? '');
+    if (!d) return false;
+    // The same UTC day, or a kick-off within twelve hours of the one GOAL gave.
+    if (d.slice(0, 10) === day) return true;
+    const t = Date.parse(d);
+    const k = Date.parse(hint.kickoff);
+    return Number.isFinite(t) && Number.isFinite(k) && Math.abs(t - k) <= 12 * 60 * 60_000;
+  };
+  const candidates = fixtures
+    .filter((f) => f && String(f.status ?? '') !== 'postponed')
+    .filter((f) => sameDay(f))
+    .filter((f) => nameScore(f?.home_team?.name, hint.homeName) >= 0.8 && nameScore(f?.away_team?.name, hint.awayName) >= 0.8)
+    .filter((f) => f?.id);
+  // Distinct ids only: the same fixture listed twice is still one fixture, but two
+  // different ids for the same pairing and day is a question we do not answer.
+  const unique = new Map(candidates.map((f) => [f.id, f]));
+  if (unique.size !== 1) return null;
+  const twin = [...unique.values()][0];
+
+  let pd;
+  try {
+    pd = await fetchPitchDetail({
+      matchId: twin.id, key: pitchKey, cache: pitchCache, fetchImpl,
+      finished: String(twin.status ?? '') === 'finished',
+    });
+  } catch { return null; }
+  if (!pd?.match?.homeTeam?.id) return null;
+
+  const compLabel = L('دوري روشن السعودي', 'Saudi Pro League');
+  const homeId = hint.homeId || `go-ksa-${twin.home_team?.id ?? ''}`;
+  const awayId = hint.awayId || `go-ksa-${twin.away_team?.id ?? ''}`;
+  const team = (tid, name, short, crest) => ({
+    id: tid, leagueId: 'ksa',
+    name: L(arabicClub(name), name),
+    short: String(short ?? '').trim().slice(0, 3).toUpperCase() || shortOfName(name),
+    city: L('السعودية', 'Saudi Arabia'),
+    colors: ['#2A3140', '#121722'],
+    stadium: venueLabel(pd.match.venue || hint.venue),
+    founded: 0, coach: L('', ''),
+    crestUrl: crest || undefined,
+  });
+
+  let h2h = [];
+  let h2hAggregate = null;
+  try {
+    const body = await fetchPitchH2H({
+      matchId: twin.id, key: pitchKey, cache: pitchCache, fetchImpl, finished: String(twin.status ?? '') === 'finished',
+    });
+    if (body) {
+      h2hAggregate = body.aggregate ?? null;
+      const sideOf = (name) => (nameScore(name, hint.homeName) >= nameScore(name, hint.awayName) ? homeId : awayId);
+      h2h = (body.recent ?? []).map((mm) => h2hRow({
+        date: mm.date, homeName: mm.homeName, awayName: mm.awayName,
+        homeId: sideOf(mm.homeName), awayId: sideOf(mm.awayName),
+        homeScore: mm.homeScore, awayScore: mm.awayScore,
+        competition: { ar: null, en: null },
+      }));
+    }
+  } catch { /* head to head is a bonus here, not the point */ }
+
+  let form = [];
+  try {
+    form = [
+      { side: 'home', items: pitchForm(fixtures, { teamId: twin.home_team?.id, arabicName: arabicClub, competition: compLabel }) },
+      { side: 'away', items: pitchForm(fixtures, { teamId: twin.away_team?.id, arabicName: arabicClub, competition: compLabel }) },
+    ].filter((f) => f.items.length);
+  } catch { /* the strip is optional */ }
+
+  // The score and the status are GOAL's, from the hint the dataset recorded.
+  // PitchAPI's Saudi fixture rows are the duplicated ones, so they are not used
+  // for either.
+  const status = hint.status ?? 'upcoming';
+  const upcoming = status === 'upcoming';
+  const events = pd.events ?? [];
+  const fixture = {
+    id, leagueId: 'ksa', homeId, awayId,
+    kickoff: hint.kickoff,
+    status,
+    minute: hint.minute ?? undefined,
+    homeScore: upcoming ? null : (hint.homeScore ?? null),
+    awayScore: upcoming ? null : (hint.awayScore ?? null),
+    round: L('', ''),
+    venue: venueLabel(pd.match.venue || hint.venue),
+  };
+  return {
+    id,
+    provider: 'goalapi',
+    leagueId: 'ksa',
+    competition: compLabel,
+    fixture,
+    teams: {
+      [homeId]: team(homeId, hint.homeName, hint.homeShort, hint.homeCrest),
+      [awayId]: team(awayId, hint.awayName, hint.awayShort, hint.awayCrest),
+    },
+    detail: {
+      ...emptyDetail(), events, stats: pd.stats ?? null, lineups: pd.lineups ?? null,
+      h2h, h2hAggregate, h2hWindow: null, form,
+    },
+    timelineSource: events.length ? 'pitchapi' : 'none',
+    timelineReconciled: pd.reconciled ?? null,
+    sections: {
+      ...SECTIONS_EMPTY,
+      ...(pd.sections ?? {}),
+      events: events.length ? { available: true, source: 'pitchapi' } : { available: false, reason: 'source-has-no-events' },
+      stats: pd.stats ? { available: true, source: 'pitchapi' } : { available: false, reason: 'source-has-no-stats' },
+      lineups: pd.lineups ? { available: true, source: 'pitchapi' } : { available: false, reason: 'source-has-no-lineups' },
+      h2h: h2h.length ? { available: true } : { available: false, reason: 'source-unavailable' },
+    },
+    meta: {
+      leagueId: 'ksa', status, kickoff: hint.kickoff,
+      venue: pd.match.venue || hint.venue || '', referee: pd.match.referee ?? '', matchday: null,
+    },
+    season: `${season.slice(0, 4)}/${String((Number(season.slice(0, 4)) + 1) % 100).padStart(2, '0')}`,
+    detailSource: 'pitchapi',
+    notes: ['line-ups, events and statistics from PitchAPI; score and table from GOAL'],
+    cached: false,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 async function buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitchCache, pitchSeasonCache }) {
   const hint = fdFixtureHint(id);
   if (!hint || !pitchKey) return null;
@@ -750,9 +909,22 @@ export async function buildMatchDetail({
     // match is the case that matters - the pitch view cannot be drawn from
     // nothing, so the card shows the plain list and one line saying why, instead
     // of eleven players in invented positions.
+    // Saudi first: GOAL has no sheet, PitchAPI has one, and the resolution is
+    // only taken when it is unambiguous. A miss falls through to the typed state.
+    if (String(leagueId) === 'ksa') {
+      try {
+        const saudi = await buildFromPitchSaudi({ id, leagueId, pitchKey, fetchImpl, pitchCache, pitchSeasonCache });
+        if (saudi) return saudi;
+        base.notes.push('no unambiguous pitchapi match for this saudi fixture');
+      } catch (e) {
+        base.notes.push(`pitchapi saudi twin unavailable: ${String(e?.message ?? e)}`);
+      }
+    }
     return {
       ...base,
-      notes: ['this provider carries no match events, statistics or lineups'],
+      // base.notes carries why the Saudi twin was not used; dropping it here is
+      // what hides a resolution that failed from the next person debugging it.
+      notes: [...base.notes, 'this provider carries no match events, statistics or lineups'],
       lineupState: 'source-has-no-lineups',
       sections: {
         ...SECTIONS_EMPTY,
