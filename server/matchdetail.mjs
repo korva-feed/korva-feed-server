@@ -34,7 +34,7 @@ import { vendorSignal } from './timeout.mjs';
 import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
 import {
   fetchPitchDetail, parsePitchMatchId, createPitchDetailCache, createPitchSeasonCache,
-  resolvePitchTwin, PITCH_COMPETITIONS, fetchPitchFixtures, pitchForm, seasonOf,
+  resolvePitchTwin, PITCH_COMPETITIONS, fetchPitchFixtures, pitchForm, seasonOf, fetchPitchH2H,
 } from './pitchdetail.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { AR_NAMES as PITCH_AR_NAMES, LEAGUES as PITCH_LEAGUES } from './pitchapi.mjs';
@@ -297,6 +297,68 @@ export function createSeasonCache({ ttlMs = 30 * 60_000, now = () => Date.now() 
 
 const headers = (key) => ({ 'X-Auth-Token': key });
 
+/**
+ * The two clubs' meetings across every competition, from each club's own match
+ * list. One request per club, cached half an hour, and the pair is found by
+ * opponent - which is what makes a cup meeting appear next to a league one.
+ *
+ * The aggregate counts only the matches the source returned, and the window it
+ * covers travels with it so nobody reads it as all-time.
+ */
+async function crossCompetitionH2H({ homeId, awayId, excludeId, fetchImpl, gate, cache, key }) {
+  if (!homeId || !awayId) return null;
+  // createSeasonCache keys on (code, season), so a club's list rides in as
+  // code "team" and the club id as the season: one entry per club, half an hour.
+  const load = async (teamId) => cache.get('team', teamId, async () => {
+    if (gate) await gate();
+    const res = await fetchImpl(`${FD_BASE}/teams/${teamId}/matches?limit=100`, {
+      headers: { 'X-Auth-Token': key },
+      signal: vendorSignal(),
+    });
+    if (!res.ok) throw new Error(`football-data ${res.status}`);
+    return res.json();
+  });
+  const [homeBody, awayBody] = await Promise.all([load(homeId), load(awayId)]);
+  const all = [...(homeBody?.matches ?? []), ...(awayBody?.matches ?? [])];
+  const seen = new Set();
+  const meetings = [];
+  for (const m of all) {
+    const h = num(m?.homeTeam?.id);
+    const a = num(m?.awayTeam?.id);
+    if (!h || !a) continue;
+    const isPair = (h === num(homeId) && a === num(awayId)) || (h === num(awayId) && a === num(homeId));
+    if (!isPair) continue;
+    // Only played matches: a scheduled return fixture is not a past meeting, and
+    // showing it with a 0-0 would be a fabricated result.
+    if (String(m?.status ?? '').toUpperCase() !== 'FINISHED') continue;
+    if (String(m?.utcDate ?? '') > new Date().toISOString()) continue;
+    if (excludeId && String(m.id) === String(excludeId)) continue;
+    if (seen.has(String(m.id))) continue;
+    seen.add(String(m.id));
+    meetings.push(m);
+  }
+  if (!meetings.length) return { matches: [], aggregate: { played: 0, homeWins: 0, awayWins: 0, draws: 0 }, window: null };
+  meetings.sort((a, b) => String(b.utcDate ?? '').localeCompare(String(a.utcDate ?? '')));
+  const aggregate = { played: 0, homeWins: 0, awayWins: 0, draws: 0 };
+  for (const m of meetings) {
+    const hs = num(m.score?.fullTime?.home);
+    const as = num(m.score?.fullTime?.away);
+    if (hs === null || as === null) continue;
+    aggregate.played += 1;
+    const homeIsOurs = num(m.homeTeam?.id) === num(homeId);
+    if (hs === as) aggregate.draws += 1;
+    else if ((hs > as) === homeIsOurs) aggregate.homeWins += 1;
+    else aggregate.awayWins += 1;
+  }
+  const dates = meetings.map((m) => String(m.utcDate ?? '').slice(0, 10)).filter(Boolean).sort();
+  return {
+    matches: meetings.slice(0, 6),
+    aggregate,
+    window: dates.length ? { from: dates[0], to: dates[dates.length - 1] } : null,
+  };
+}
+
+
 async function fdGet(path, { key, fetchImpl, gate }) {
   if (gate) await gate();
   const res = await fetchImpl(`${FD_BASE}${path}`, { headers: headers(key), signal: vendorSignal() });
@@ -382,6 +444,32 @@ export async function buildMatchDetail({
           }
         }
 
+        // Head to head from PitchAPI's own resource: it already spans every
+        // competition the two clubs have met in, and carries the aggregate.
+        let paH2H = [];
+        let paH2HAggregate = null;
+        try {
+          const h2hBody = await fetchPitchH2H({
+            matchId: vendorMatch, key: pitchKey, cache: pitchCache, fetchImpl,
+            finished: status === 'finished',
+          });
+          if (h2hBody) {
+            paH2HAggregate = h2hBody.aggregate;
+            paH2H = h2hBody.recent.map((mm) => ({
+              date: mm.date,
+              homeId: `${leagueId || `pa-${m.leagueId ?? ''}`}-${mm.homeId}`,
+              awayId: `${leagueId || `pa-${m.leagueId ?? ''}`}-${mm.awayId}`,
+              homeScore: mm.homeScore,
+              awayScore: mm.awayScore,
+              // PitchAPI's h2h does not say which competition a meeting was in, so
+              // it is sent as null rather than guessed.
+              competition: { ar: null, en: null },
+            }));
+          }
+        } catch (e) {
+          base.notes.push(`pitchapi h2h unavailable: ${String(e?.message ?? e)}`);
+        }
+
         const paFixture = m.homeTeam && m.awayTeam
           ? {
             id,
@@ -407,7 +495,7 @@ export async function buildMatchDetail({
             fixture: paFixture,
             teams: { [paFixture.homeId]: paTeam(m.homeTeam), [paFixture.awayId]: paTeam(m.awayTeam) },
           } : {}),
-          detail: { ...emptyDetail(), events: pitch.events, stats: pitch.stats, lineups: pitch.lineups, form: paForm },
+          detail: { ...emptyDetail(), events: pitch.events, stats: pitch.stats, lineups: pitch.lineups, form: paForm, h2h: paH2H, h2hAggregate: paH2HAggregate },
           timelineSource: pitch.events.length ? 'pitchapi' : 'none',
           timelineReconciled: pitch.reconciled,
           sections: { ...SECTIONS_EMPTY, ...pitch.sections },
@@ -555,11 +643,68 @@ export async function buildMatchDetail({
 
   let h2h = [];
   let form = [];
+  let h2hAggregate = null;
+  let h2hWindow = null;
   let h2hAvailable = false;
   if (code && season && homeId && awayId) {
     try {
       const seasonMatches = await seasonCache.get(code, season, () => fdGet(`/competitions/${code}/matches?season=${season}`, { key, fetchImpl, gate }));
-      h2h = deriveH2H(seasonMatches?.matches ?? [], { leagueId: league, homeId, awayId, excludeId: raw?.id });
+      // Head to head across every competition, not just this one: each club's own
+      // match list covers the league and the cups it played in, so the pair is
+      // found by opponent rather than by competition. football-data's free tier
+      // gives a club's recent matches, not its whole history, so the window the
+      // aggregate covers is sent with it.
+      // A twin first: PitchAPI's h2h resource spans every competition the two
+      // clubs have met in and carries the aggregate, which football-data's free
+      // tier does not - its team match list is the current season only. Without a
+      // twin, fall back to the pair's own match lists, and then to this
+      // competition's season fixtures.
+      let pair = null;
+      if (pitchTwinId) {
+        try {
+          const body = await fetchPitchH2H({ matchId: pitchTwinId, key: pitchKey, cache: pitchCache, fetchImpl, finished: mapped.meta.status === 'finished' });
+          if (body?.aggregate?.played) {
+            const fdHome = String(raw?.homeTeam?.name ?? '').toLowerCase();
+            const fdAway = String(raw?.awayTeam?.name ?? '').toLowerCase();
+            const sideOfName = (name) => {
+              const n = String(name ?? '').toLowerCase();
+              const homeHit = n.includes(fdHome.split(' ')[0]) || fdHome.includes(n.split(' ')[0]);
+              return homeHit ? appTeamId(league, raw?.homeTeam?.id) : appTeamId(league, raw?.awayTeam?.id);
+            };
+            pair = {
+              matches: body.recent.map((mm) => ({
+                utcDate: mm.date,
+                homeTeam: { id: sideOfName(mm.homeName) },
+                awayTeam: { id: sideOfName(mm.awayName) },
+                score: { fullTime: { home: mm.homeScore, away: mm.awayScore } },
+                competition: { name: '' },
+              })),
+              aggregate: body.aggregate,
+              window: null,
+            };
+          }
+        } catch (e) {
+          base.notes.push(`pitchapi h2h unavailable: ${String(e?.message ?? e)}`);
+        }
+      }
+      if (!pair) pair = await crossCompetitionH2H({ homeId, awayId, excludeId: raw?.id, fetchImpl, gate, cache: seasonCache, key });
+      if (pair) {
+        h2h = pair.matches.map((m) => ({
+          date: m.utcDate,
+          homeId: appTeamId(league, m.homeTeam.id),
+          awayId: appTeamId(league, m.awayTeam.id),
+          homeScore: num(m.score?.fullTime?.home) ?? 0,
+          awayScore: num(m.score?.fullTime?.away) ?? 0,
+          competition: L(
+            COMPETITION_AR[String(m.competition?.code ?? '').toLowerCase()] ?? m.competition?.name ?? '',
+            m.competition?.name ?? '',
+          ),
+        }));
+        h2hAggregate = pair.aggregate;
+        h2hWindow = pair.window;
+      } else {
+        h2h = deriveH2H(seasonMatches?.matches ?? [], { leagueId: league, homeId, awayId, excludeId: raw?.id });
+      }
       form = [
         { side: 'home', items: deriveForm(seasonMatches?.matches ?? [], { teamId: homeId }) },
         { side: 'away', items: deriveForm(seasonMatches?.matches ?? [], { teamId: awayId }) },
@@ -630,7 +775,7 @@ export async function buildMatchDetail({
       [fixture.homeId]: appTeam(raw?.homeTeam),
       [fixture.awayId]: appTeam(raw?.awayTeam),
     },
-    detail: { ...mapped.detail, events: timeline, stats: pitchStats ?? espnStats, lineups: pitchLineups, h2h, form },
+    detail: { ...mapped.detail, events: timeline, stats: pitchStats ?? espnStats, lineups: pitchLineups, h2h, h2hAggregate, h2hWindow, form },
     timelineSource: eventsSource,
     pitchTwinId,
     timelineReconciled: reconciled,

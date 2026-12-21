@@ -507,3 +507,38 @@ export function pitchForm(matches, { teamId, arabicName = (n) => n, limit = 5, c
       };
     });
 }
+
+/**
+ * Head-to-head across every competition the two clubs have met in, from
+ * PitchAPI's own h2h resource: a total, wins for each side, draws, and the
+ * recent meetings.
+ *
+ * The meetings carry no competition name, so the app is told the aggregate and
+ * the scores and nothing it would have to invent.
+ */
+export async function fetchPitchH2H({ matchId, key, cache, fetchImpl = fetch, finished = false } = {}) {
+  if (!key || !matchId) return null;
+  const raw = cache
+    ? await cache.get(`h2h:${matchId}`, () => pitchGet(`/matches/${encodeURIComponent(matchId)}/h2h`, { key, fetchImpl }), { finished })
+    : await pitchGet(`/matches/${encodeURIComponent(matchId)}/h2h`, { key, fetchImpl });
+  if (!raw) return null;
+  const recent = (raw.recent_matches ?? []).map((m) => ({
+    date: m?.time_utc ?? null,
+    homeId: m?.home?.id ?? null,
+    awayId: m?.away?.id ?? null,
+    homeName: m?.home?.name ?? '',
+    awayName: m?.away?.name ?? '',
+    homeScore: Number.isFinite(Number(m?.score_home)) ? Number(m.score_home) : null,
+    awayScore: Number.isFinite(Number(m?.score_away)) ? Number(m.score_away) : null,
+    finished: m?.finished !== false,
+  }));
+  return {
+    aggregate: {
+      played: Number(raw.total_matches ?? recent.length) || 0,
+      homeWins: Number(raw.home_wins ?? 0) || 0,
+      awayWins: Number(raw.away_wins ?? 0) || 0,
+      draws: Number(raw.draws ?? 0) || 0,
+    },
+    recent,
+  };
+}
