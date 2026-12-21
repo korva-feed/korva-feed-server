@@ -42,6 +42,7 @@ import http from 'node:http';
 import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs';
 import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
 import { pitchSaudiPart } from './ksa-fallback.mjs';
+import { tifoScorersFor } from './tifo.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
 import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES } from './footballdata.mjs';
@@ -802,10 +803,20 @@ const server = http.createServer(async (req, res) => {
     let scorers = null;
     let scorersFailed = false;
     let scorersSource = 'none';
+    let scorersFallback = null;
     if (part !== 'table') {
       // Scorers come from the same competition the table came from when one
       // answered, and only from a provider that publishes them.
-      for (const cand of (served ? [served] : candidates)) {
+      // The table's provider is tried first, but a provider that owns the table
+      // and publishes no scorers (PitchAPI) must not end the search: Egypt's
+      // table is computed from PitchAPI while its scorer list belongs to GOAL,
+      // and skipping every other candidate left the tab empty for a league that
+      // was being played.
+      const scorerOrder = [
+        ...(served ? [served] : []),
+        ...candidates.filter((c) => !served || c.provider !== served.provider || c.vendorId !== served.vendorId),
+      ];
+      for (const cand of scorerOrder) {
         if (cand.provider === 'pitchapi') continue;
         try {
           const body = await standingsScorers(cand, season, teams, force);
@@ -816,10 +827,32 @@ const server = http.createServer(async (req, res) => {
             if (!served) served = cand;
             break;
           }
+          // The provider answered but had no list: the second source gets a
+          // turn before the tab is called empty.
           errors.push(`${cand.provider}: no scorers`);
+          const tifo = await tifoScorersFor(cand.key, teams);
+          if (tifo?.scorers?.length) {
+            Object.assign(teams, {});
+            scorers = await attachScorerPhotos(tifo.scorers, teams);
+            scorersSource = 'fallback';
+            scorersFallback = { source: 'tifo.elyoxe.com', upstream: tifo.source ?? null, season: tifo.season ?? null };
+            break;
+          }
+          if (tifo?.rejected) errors.push(`tifo scorers: ${tifo.rejected}`);
         } catch (e) {
           scorersFailed = true;
           errors.push(`${cand.provider} scorers: ${String(e?.message ?? e)}`);
+          // A throttled owner is the case this exists for: GOAL refuses, and the
+          // league's scorer list still has to be there.
+          const tifo = await tifoScorersFor(cand.key, teams);
+          if (tifo?.scorers?.length) {
+            scorers = await attachScorerPhotos(tifo.scorers, teams);
+            scorersSource = 'fallback';
+            scorersFailed = false;
+            scorersFallback = { source: 'tifo.elyoxe.com', upstream: tifo.source ?? null, season: tifo.season ?? null };
+            break;
+          }
+          if (tifo?.rejected) errors.push(`tifo scorers: ${tifo.rejected}`);
         }
       }
     }
@@ -846,6 +879,7 @@ const server = http.createServer(async (req, res) => {
     // The scorers list is here but no face could be matched for this
     // competition, so the app draws initials and says why instead of leaving a
     // half-filled field.
+    if (scorersFallback) notes.scorersFallback = scorersFallback;
     if (part !== 'table' && scorers?.length && !scorers.some((r) => r.photoUrl)) {
       notes.scorerPhotos = L('صور اللاعبين مش متاحة للبطولة دي', 'Player photos are not available for this competition');
     }
