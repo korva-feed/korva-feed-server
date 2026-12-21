@@ -600,7 +600,12 @@ async function espnTableFor(cand, season, teams) {
   try {
     const pool = { ...datasetTeamsFor(key), ...(teams ?? {}) };
     const payload = await fetchEspnStandings(key, { season });
-    return mapEspnTable(payload, { code: key, teams: pool, country: cand.country, season });
+    const mapped = mapEspnTable(payload, { code: key, teams: pool, country: cand.country, season });
+    if (!mapped) return null;
+    // The rows are pointed at the app's own clubs, so those clubs have to travel
+    // with the table: a row whose club is missing from the answer draws an id
+    // instead of a name, a crest and an Arabic label.
+    return { table: mapped.table, teams: { ...pool, ...mapped.teams } };
   } catch {
     return null;
   }
