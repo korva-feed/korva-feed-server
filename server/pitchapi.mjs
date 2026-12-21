@@ -267,8 +267,19 @@ export async function fetchPitchLeague(key, apiKey, { season, status = 'all' } =
 
 /** Any PitchAPI competition by vendor id, for leagues outside the fixed list. */
 export async function fetchLeagueById(vendorId, apiKey, season = '2026/2027') {
-  const url = `${PITCH_BASE}/leagues/${encodeURIComponent(vendorId)}/matches?season=${encodeURIComponent(season)}&status=all`;
-  const res = await fetch(url, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' }, signal: vendorSignal() });
+  const call = async (s) => {
+    const url = `${PITCH_BASE}/leagues/${encodeURIComponent(vendorId)}/matches?season=${encodeURIComponent(s)}&status=all`;
+    const res = await fetch(url, { headers: { 'X-API-KEY': apiKey, accept: 'application/json' }, signal: vendorSignal() });
+    return res;
+  };
+  let res = await call(season);
+  // Half the world's leagues run a calendar year, and the vendor answers those
+  // with "invalid season year" for a 2026/2027 request - which is why Bolivia's
+  // Primera Division 400'd while LaLiga answered. Its own season list says which
+  // shape it wants, so a refusal is retried with the plain year before giving up.
+  if (res.status === 400 && /\//.test(season)) {
+    res = await call(String(season).slice(0, 4));
+  }
   if (!res.ok) throw new Error(`pitchapi ${res.status}`);
   const body = await res.json();
   const list = unwrapList(body, 'matches');
