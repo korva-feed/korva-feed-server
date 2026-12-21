@@ -114,7 +114,11 @@ export async function fdGate(scope, options = {}) {
     }
     const retryAfterSeconds = Math.max(1, Math.ceil((FD_WINDOW_MS - (t - calls[0])) / 1000));
     if (!wait) throw rateLimitError(retryAfterSeconds);
-    if (Date.now() > giveUpAt) throw rateLimitError(retryAfterSeconds);
-    await sleep(FD_WINDOW_MS - (t - calls[0]) + 150);
+    // A waiting caller sleeps inside its own budget and no longer: a background
+    // retry that sleeps for the whole window held a day request open past its
+    // ceiling, and the day lost every competition instead of one.
+    const budgetLeft = giveUpAt - Date.now();
+    if (budgetLeft < 300) throw rateLimitError(retryAfterSeconds);
+    await sleep(Math.min(FD_WINDOW_MS - (t - calls[0]) + 150, budgetLeft));
   }
 }

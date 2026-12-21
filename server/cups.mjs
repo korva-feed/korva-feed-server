@@ -172,6 +172,33 @@ export const CUPS = [
     name: L('كأس العالم', 'World Cup'), country: L('العالم', 'World'),
     short: 'WC', color: '#121722', colorAlt: '#C9A227',
   },
+  // The domestic cups. Our own two providers serve none of them; ESPN does, with
+  // fixtures and line-ups and no player rating.
+  {
+    key: 'fa-cup', provider: 'espn', vendorId: 'eng.fa', id: 'fa-cup',
+    name: L('كأس إنجلترا', 'FA Cup'), country: L('إنجلترا', 'England'),
+    short: 'FAC', color: '#3D195B', colorAlt: '#FFFFFF',
+  },
+  {
+    key: 'efl-cup', provider: 'espn', vendorId: 'eng.league_cup', id: 'efl-cup',
+    name: L('كأس الرابطة الإنجليزية', 'EFL Cup'), country: L('إنجلترا', 'England'),
+    short: 'EFL', color: '#00A650', colorAlt: '#FFFFFF',
+  },
+  {
+    key: 'coupe-de-france', provider: 'espn', vendorId: 'fra.coupe_de_france', id: 'coupe-de-france',
+    name: L('كأس فرنسا', 'Coupe de France'), country: L('فرنسا', 'France'),
+    short: 'CDF', color: '#0B1E5A', colorAlt: '#FFFFFF',
+  },
+  {
+    key: 'copa-del-rey', provider: 'espn', vendorId: 'esp.copa_del_rey', id: 'copa-del-rey',
+    name: L('كأس إسبانيا', 'Copa del Rey'), country: L('إسبانيا', 'Spain'),
+    short: 'CDR', color: '#C8102E', colorAlt: '#FFD100',
+  },
+  {
+    key: 'coppa-italia', provider: 'espn', vendorId: 'ita.coppa_italia', id: 'coppa-italia',
+    name: L('كأس إيطاليا', 'Coppa Italia'), country: L('إيطاليا', 'Italy'),
+    short: 'CI', color: '#0B1E5A', colorAlt: '#FFFFFF',
+  },
 ];
 
 /** The cup a competition id or a provider pair names, if it is one. */

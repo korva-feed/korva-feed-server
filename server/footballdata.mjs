@@ -80,7 +80,7 @@ async function get(path, key, fetchImpl, gate, scope) {
  */
 export async function buildDataset({
   key, now = Date.now(), concurrency = 2, fetchImpl = fetch, daysBack = 3, daysForward = 7,
-  gate = fdGate, retryBudgetMs = 4_000,
+  gate = fdGate, retryBudgetMs = 2_500,
 } = {}) {
   const from = new Date(now - daysBack * 864e5).toISOString().slice(0, 10);
   const to = new Date(now + daysForward * 864e5).toISOString().slice(0, 10);

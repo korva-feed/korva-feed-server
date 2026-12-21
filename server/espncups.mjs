@@ -252,3 +252,61 @@ export async function fetchEspnCupLineups(slug, eventId, { fetchImpl = fetch } =
   }
   return lineups;
 }
+
+/**
+ * One cup match, in the shape /api/match answers with.
+ *
+ * ESPN publishes line-ups for these competitions but no player rating, so the
+ * sheet carries eleven starters and a bench with no `rating` on any of them: the
+ * card draws the shirt number and the face and leaves the badge off. Its sheet
+ * also has no pitch coordinates, so `placed` is false and the app lays the
+ * formation out itself. There is no goal timeline on this resource for a cup, so
+ * the events section says so rather than drawing an empty timeline as if the
+ * match had none.
+ */
+export async function espnCupMatch(cup, matchId, { fetchImpl = fetch } = {}) {
+  const prefix = `es-${cup.id}-`;
+  const eventId = String(matchId).startsWith(prefix) ? String(matchId).slice(prefix.length) : null;
+  if (!eventId) throw new Error('not an espn cup match id');
+  const events = await fetchCupEvents(cup.vendorId, { fetchImpl });
+  const event = events.find((e) => String(e?.id) === eventId);
+  if (!event) throw new Error('this fixture is not in the cup any more');
+  const part = mapCupEvents(cup, [event]);
+  const match = part.matches[0];
+  if (!match) throw new Error('this fixture has no clubs on the source');
+  let lineups = [];
+  try {
+    lineups = await fetchEspnCupLineups(cup.vendorId, eventId, { fetchImpl });
+  } catch { lineups = []; }
+  const hasLineups = lineups.length > 0;
+  return {
+    id: matchId,
+    provider: 'espn',
+    leagueId: cup.id,
+    competition: cup.name,
+    season: null,
+    fixture: match,
+    teams: part.teams,
+    detail: { events: [], stats: null, lineups: hasLineups ? lineups : null, h2h: [], ratings: [] },
+    sections: {
+      events: { available: false, reason: 'provider-no-timeline' },
+      stats: { available: false, reason: 'provider-no-stats' },
+      lineups: hasLineups
+        ? { available: true, source: 'espn' }
+        : { available: false, reason: 'provider-no-lineups' },
+      h2h: { available: false, reason: 'no-meetings' },
+    },
+    meta: {
+      leagueId: cup.id,
+      status: match.status,
+      kickoff: match.kickoff,
+      venue: match.venue?.en ?? '',
+      referee: '',
+      matchday: null,
+    },
+    notes: hasLineups ? ['espn: no player ratings on this source'] : [],
+    timelineSource: 'none',
+    cached: false,
+    updatedAt: new Date().toISOString(),
+  };
+}

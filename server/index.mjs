@@ -61,7 +61,7 @@ import {
 } from './standings.mjs';
 import { fdGate } from './fd-gate.mjs';
 import { CUPS, cupOf, roundsFromMatches, NO_CUP_TABLE } from './cups.mjs';
-import { espnCupBody } from './espncups.mjs';
+import { espnCupBody, espnCupMatch } from './espncups.mjs';
 import { koorayoumCupBody } from './koorayoum.mjs';
 
 /**
@@ -515,6 +515,31 @@ async function footballDataParts({ gate } = {}) {
   return parts;
 }
 
+/**
+ * The cups in one day.
+ *
+ * A cup's fixtures come from its own source and are cached for an hour, so a day
+ * build normally slices a list it already holds. A cup that cannot be read is
+ * absent from the day and says why in `errors`: a header with nothing under it
+ * is worse than a missing competition.
+ */
+async function cupParts({ date, tz = DEFAULT_TZ } = {}) {
+  const espnCups = CUPS.filter((c) => c.provider === 'espn');
+  return mapLimit(espnCups, 3, async (cup) => {
+    const def = {
+      id: cup.id, name: cup.name, country: cup.country, provider: 'espn',
+      short: cup.short, color: cup.color, colorAlt: cup.colorAlt,
+      matches: [], teams: {},
+    };
+    try {
+      const body = await espnCupBody(cup);
+      return { ...def, matches: body.matches, teams: body.teams };
+    } catch (e) {
+      return { ...def, error: `espn: ${String(e?.message ?? e)}` };
+    }
+  });
+}
+
 async function arabParts({ date = null, tz = DEFAULT_TZ } = {}) {
   const out = [];
   if (PITCH_KEY) {
@@ -740,12 +765,13 @@ const server = http.createServer(async (req, res) => {
       const body = await dayCache.get(date, async () => {
         const deadline = Date.now() + DAY_BUDGET_MS;
         const partError = (id, provider, e) => ({ id, provider, name: L('', ''), country: L('', ''), matches: [], teams: {}, error: String(e?.message ?? e) });
-        const [arab, football, extra] = await Promise.all([
+        const [arab, football, extra, cups] = await Promise.all([
           withinBudget(arabParts({ date, tz }).catch((e) => [partError('arab', 'arab', e)]), deadline, [partError('arab', 'arab', 'timed out inside the day budget')]),
           withinBudget(footballDataParts().catch((e) => [partError('football-data', 'football-data.org', e)]), deadline, [partError('football-data', 'football-data.org', 'timed out inside the day budget')]),
           withinBudget(extraParts(), deadline, []),
+          withinBudget(cupParts({ date, tz }).catch(() => []), deadline, []),
         ]);
-        const parts = [...arab, ...football, ...extra];
+        const parts = [...arab, ...football, ...extra, ...cups];
         return {
           ...buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) }),
           nextMatchday: nextMatchday({ date, tz, parts }),
@@ -1014,6 +1040,18 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/match') {
     const id = (url.searchParams.get('id') ?? '').trim();
     if (!id) return send(400, { error: 'missing id' });
+    // A cup match from ESPN. Its id carries the cup, so the competition does not
+    // have to be guessed from a list: es-<cup id>-<event id>.
+    const espnCup = /^es-/.test(id) ? CUPS.find((c) => c.provider === 'espn' && id.startsWith(`es-${c.id}-`)) : null;
+    if (espnCup) {
+      try {
+        return send(200, await espnCupMatch(espnCup, id));
+      } catch (e) {
+        const message = String(e && e.message ? e.message : e);
+        // A cup that cannot be read shows nothing rather than an empty shell.
+        return send(503, { error: 'this cup match could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 15, id, detail: message });
+      }
+    }
     const leagueId = (url.searchParams.get('league') ?? '').trim();
     const force = url.searchParams.get('force') === '1';
     const hit = matchDetailCache.get(id);
