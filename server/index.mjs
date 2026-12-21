@@ -358,6 +358,28 @@ const FEED_TARGETS = {
   'go-egy': { provider: 'goalapi', vendorId: 'cmr77dwd000irrx06go0ax033', key: 'egy', name: L('الدوري المصري', 'Egyptian Premier League'), country: L('مصر', 'Egypt') },
 };
 
+/**
+ * The big-five competition a catalogue name points at, when the catalogue
+ * spells it shorter than football-data does.
+ *
+ * The catalogue calls the Premier League "الدوري الإنجليزي" while football-data's
+ * own name is "الدوري الإنجليزي الممتاز", so the whole-name key missed and a
+ * catalogue row got a computed table with no scorers for a competition
+ * football-data publishes in full. The country has to agree too, so Brazil's
+ * Serie A is still not Italy's, and a lower division's longer name ("الدوري
+ * الإنجليزي - الدرجة الأولى") does not start the top flight's name, so it does
+ * not match.
+ */
+function fdByArabicPrefix(ar, country) {
+  if (!ar) return null;
+  for (const [id, name] of Object.entries(NAMES)) {
+    if (!String(name.ar).startsWith(ar)) continue;
+    if (country?.en && COUNTRIES[id]?.en && COUNTRIES[id].en !== country.en) continue;
+    return id;
+  }
+  return null;
+}
+
 /** Official tables first, then computed ones. */
 const PROVIDER_RANK = { 'football-data': 0, goalapi: 1, pitchapi: 2 };
 
@@ -442,7 +464,7 @@ async function standingsCandidates(id, provider, vendorId) {
   // a computed table with no scorers at all. Matched on the Arabic name, which
   // the catalogue gives by country, so Brazil's Serie A is not Italy's.
   for (const cand of [...out]) {
-    const fd = cand.name?.ar ? FD_BY_AR[cand.name.ar] : null;
+    const fd = cand.name?.ar ? (FD_BY_AR[cand.name.ar] ?? fdByArabicPrefix(cand.name.ar, cand.country)) : null;
     if (fd) push({ provider: 'football-data', vendorId: fd, key: fd, code: CODES[fd], name: NAMES[fd], country: COUNTRIES[fd] });
   }
 
@@ -806,7 +828,12 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 12
   if (!body || body.cup) return body;
   const leagueId = body.leagues?.[0]?.id ?? id;
   const keys = standingsKeysFor({ id, provider, vendorId, leagueId });
-  const fill = resolveStandings({ id, provider, vendorId, part: 'all', season: new Date().getFullYear(), teams: body.teams ?? {} })
+  // Ask the resolver with the id the feed targets know this competition by when
+  // there is one: Egypt's official table belongs to GOAL, and only the app id
+  // "pa-egy" says so, so a request by vendor id would never look at GOAL and
+  // would come back with a computed table and no scorers.
+  const targetId = Object.entries(FEED_TARGETS).find(([, t]) => t.vendorId === vendorId)?.[0] ?? id;
+  const fill = resolveStandings({ id: targetId, provider, vendorId, part: 'all', season: new Date().getFullYear(), teams: body.teams ?? {} })
     .catch((e) => ({ table: [], scorers: [], teams: {}, notes: { table: NO_TABLE }, errors: [String(e?.message ?? e)] }));
   const result = await Promise.race([fill, sleep(budgetMs).then(() => null)]);
   if (!result) return body;
