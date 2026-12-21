@@ -130,12 +130,18 @@ export function buildDay({
     if (part.error) errors.push({ id: part.id, error: String(part.error) });
     if (!forDay.length) continue;
 
-    for (const m of forDay) {
+    for (let i = 0; i < forDay.length; i += 1) {
+      const m = forDay[i];
       for (const id of [m.homeId, m.awayId]) {
         const team = part.teams?.[id];
         if (team) teams[id] = team;
       }
-      matches.push(m);
+      // Every match carries its competition name in both languages, so a card
+      // showing one match does not have to go back to the competition list to
+      // find out what it is.
+      const named = m.competition ? m : { ...m, competition: part.name ?? { ar: null, en: null } };
+      forDay[i] = named;
+      matches.push(named);
     }
 
     competitions.push({

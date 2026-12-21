@@ -27,7 +27,7 @@ export const FD_BASE = 'https://api.football-data.org/v4';
 export const CODES = { pl: 'PL', pd: 'PD', sa: 'SA', bl1: 'BL1', fl1: 'FL1', cl: 'CL' };
 
 export const NAMES = {
-  pl: { ar: 'الدوري الإنجليزي', en: 'Premier League' },
+  pl: { ar: 'الدوري الإنجليزي الممتاز', en: 'Premier League' },
   pd: { ar: 'الدوري الإسباني', en: 'La Liga' },
   sa: { ar: 'الدوري الإيطالي', en: 'Serie A' },
   bl1: { ar: 'الدوري الألماني', en: 'Bundesliga' },
