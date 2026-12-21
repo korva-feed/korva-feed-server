@@ -127,20 +127,20 @@
   },
   "pa-egy-t_1Qicvt": {
    "club": "Zamalek SC",
-   "primary": "#000055",
+   "primary": "#FF0000",
    "alt": "#FFFFFF",
    "source": "https://ar.wikipedia.org/wiki/نادي_الزمالك",
-   "read": "away kit body2/leftarm2",
-   "note": "white home kit; ring uses the away kit colour",
+   "read": "infobox field ألوان: white, red, black - the non-white colour it states",
+   "note": "stated colour name \"red\"; hex is that name",
    "checked": "2026-12-21"
   },
   "pa-egy-t_0ypWPG": {
    "club": "Pyramids FC",
-   "primary": "#00FFEE",
-   "alt": "#000000",
+   "primary": "#0000FF",
+   "alt": "#FFFFFF",
    "source": "https://ar.wikipedia.org/wiki/نادي_بيراميدز",
-   "read": "away kit body2/leftarm2",
-   "note": "white home kit; ring uses the away kit colour",
+   "read": "the article names the club الموج الأزرق (the blue wave) and السماوي",
+   "note": "stated in the article prose; no hex given, so the named colour",
    "checked": "2026-12-21"
   },
   "pa-egy-t_3tVCWY": {
@@ -167,22 +167,13 @@
    "read": "home kit body1",
    "checked": "2026-12-21"
   },
-  "pa-egy-t_3n5kbU": {
-   "club": "El Gouna FC",
-   "primary": "#000000",
-   "alt": "#FFFFFF",
-   "source": "https://ar.wikipedia.org/wiki/نادي_الجونة",
-   "read": "away kit body2/leftarm2",
-   "note": "white home kit; ring uses the away kit colour",
-   "checked": "2026-12-21"
-  },
   "pa-ksa-t_2gdTKw": {
    "club": "Al Shabab",
-   "primary": "#FF8000",
+   "primary": "#000000",
    "alt": "#FFFFFF",
    "source": "https://ar.wikipedia.org/wiki/نادي_الشباب_(السعودية)",
-   "read": "away kit body2/leftarm2",
-   "note": "white home kit; ring uses the away kit colour",
+   "read": "infobox field ألوان: white, black, orange - first non-white",
+   "note": "stated colour name \"black\"; hex is that name",
    "checked": "2026-12-21"
   },
   "pa-ksa-t_1QQ2Rd": {
@@ -227,11 +218,659 @@
   },
   "pa-ksa-t_1LMW5W": {
    "club": "Al Kholood",
-   "primary": "#800000",
-   "alt": "#F5F5DC",
+   "primary": "#8D0126",
+   "alt": "#FDD6AF",
    "source": "https://ar.wikipedia.org/wiki/نادي_الخلود",
-   "read": "away kit body2/leftarm2",
-   "note": "cream home kit; ring uses the away kit colour",
+   "read": "infobox field ألوان: red #8D0126, white, green",
+   "note": "exact hex from the infobox",
+   "checked": "2026-12-21"
+  },
+  "pl-57": {
+   "club": "Arsenal FC",
+   "primary": "#E20520",
+   "alt": "#003399",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Arsenal",
+   "checked": "2026-12-21"
+  },
+  "pl-65": {
+   "club": "Manchester City FC",
+   "primary": "#99C5EA",
+   "alt": "#000000",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Manchester City",
+   "checked": "2026-12-21"
+  },
+  "pl-397": {
+   "club": "Brighton & Hove Albion FC",
+   "primary": "#0606FA",
+   "alt": "#005F60",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Brighton & Hove Albion",
+   "checked": "2026-12-21"
+  },
+  "pl-64": {
+   "club": "Liverpool FC",
+   "primary": "#D11317",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Liverpool",
+   "checked": "2026-12-21"
+  },
+  "pl-341": {
+   "club": "Leeds United FC",
+   "primary": "#FFFFFF",
+   "alt": "#FFCD00",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Leeds United",
+   "checked": "2026-12-21"
+  },
+  "pl-402": {
+   "club": "Brentford FC",
+   "primary": "#F42727",
+   "alt": "#0F1C3F",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Brentford",
+   "checked": "2026-12-21"
+  },
+  "pl-67": {
+   "club": "Newcastle United FC",
+   "primary": "#000000",
+   "alt": "#0B1B3D",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Newcastle United",
+   "checked": "2026-12-21"
+  },
+  "pl-322": {
+   "club": "Hull City AFC",
+   "primary": "#F28800",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Hull City",
+   "checked": "2026-12-21"
+  },
+  "pl-61": {
+   "club": "Chelsea FC",
+   "primary": "#144992",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Chelsea",
+   "checked": "2026-12-21"
+  },
+  "pl-1044": {
+   "club": "AFC Bournemouth",
+   "primary": "#F42727",
+   "alt": "#B57EDC",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for AFC Bournemouth",
+   "checked": "2026-12-21"
+  },
+  "pl-58": {
+   "club": "Aston Villa FC",
+   "primary": "#660E36",
+   "alt": "#000000",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Aston Villa",
+   "checked": "2026-12-21"
+  },
+  "pl-73": {
+   "club": "Tottenham Hotspur FC",
+   "primary": "#FFFFFF",
+   "alt": "#0B1426",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Tottenham Hotspur",
+   "checked": "2026-12-21"
+  },
+  "pl-351": {
+   "club": "Nottingham Forest FC",
+   "primary": "#C8102E",
+   "alt": "#1B3624",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Nottingham Forest",
+   "checked": "2026-12-21"
+  },
+  "pl-62": {
+   "club": "Everton FC",
+   "primary": "#0606FA",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Everton",
+   "checked": "2026-12-21"
+  },
+  "pl-1076": {
+   "club": "Coventry City FC",
+   "primary": "#87CCED",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Coventry City",
+   "checked": "2026-12-21"
+  },
+  "pl-71": {
+   "club": "Sunderland AFC",
+   "primary": "#EB172B",
+   "alt": "#FFB6C1",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Sunderland",
+   "checked": "2026-12-21"
+  },
+  "pl-63": {
+   "club": "Fulham FC",
+   "primary": "#FFFFFF",
+   "alt": "#CC0000",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Fulham",
+   "checked": "2026-12-21"
+  },
+  "pl-354": {
+   "club": "Crystal Palace FC",
+   "primary": "#0202FB",
+   "alt": "#000000",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Crystal Palace",
+   "checked": "2026-12-21"
+  },
+  "pl-349": {
+   "club": "Ipswich Town FC",
+   "primary": "#0000FA",
+   "alt": "#F5F2DC",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Ipswich Town",
+   "checked": "2026-12-21"
+  },
+  "pl-66": {
+   "club": "Manchester United FC",
+   "primary": "#DA020E",
+   "alt": "#4169E1",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/teams",
+   "read": "ESPN team colour for Manchester United",
+   "checked": "2026-12-21"
+  },
+  "pd-81": {
+   "club": "FC Barcelona",
+   "primary": "#990000",
+   "alt": "#FCE38A",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Barcelona",
+   "checked": "2026-12-21"
+  },
+  "pd-86": {
+   "club": "Real Madrid CF",
+   "primary": "#FFFFFF",
+   "alt": "#1B4D3E",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Real Madrid",
+   "checked": "2026-12-21"
+  },
+  "pd-78": {
+   "club": "Club Atlético de Madrid",
+   "primary": "#CA3624",
+   "alt": "#000000",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Atlético Madrid",
+   "checked": "2026-12-21"
+  },
+  "pd-90": {
+   "club": "Real Betis Balompié",
+   "primary": "#288A00",
+   "alt": "#0A422D",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Real Betis",
+   "checked": "2026-12-21"
+  },
+  "pd-559": {
+   "club": "Sevilla FC",
+   "primary": "#FFFFFF",
+   "alt": "#D81022",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Sevilla",
+   "checked": "2026-12-21"
+  },
+  "pd-94": {
+   "club": "Villarreal CF",
+   "primary": "#FFFF00",
+   "alt": "#6CACE4",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Villarreal",
+   "checked": "2026-12-21"
+  },
+  "pd-92": {
+   "club": "Real Sociedad de Fútbol",
+   "primary": "#3366CC",
+   "alt": "#000000",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Real Sociedad",
+   "checked": "2026-12-21"
+  },
+  "pd-77": {
+   "club": "Athletic Club",
+   "primary": "#C8142F",
+   "alt": "#000000",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Athletic Club",
+   "checked": "2026-12-21"
+  },
+  "pd-87": {
+   "club": "Rayo Vallecano de Madrid",
+   "primary": "#FFFFFF",
+   "alt": "#CD0000",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Rayo Vallecano",
+   "checked": "2026-12-21"
+  },
+  "pd-5335": {
+   "club": "Real Racing Club de Santander",
+   "primary": "#FFFFFF",
+   "alt": "#3B6C1A",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Racing Santander",
+   "checked": "2026-12-21"
+  },
+  "pd-79": {
+   "club": "CA Osasuna",
+   "primary": "#CD0000",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Osasuna",
+   "checked": "2026-12-21"
+  },
+  "pd-95": {
+   "club": "Valencia CF",
+   "primary": "#FFFFFF",
+   "alt": "#FF6F00",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Valencia",
+   "checked": "2026-12-21"
+  },
+  "pd-82": {
+   "club": "Getafe CF",
+   "primary": "#0000FF",
+   "alt": "#7F1734",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Getafe",
+   "checked": "2026-12-21"
+  },
+  "pd-558": {
+   "club": "RC Celta de Vigo",
+   "primary": "#6CACE4",
+   "alt": "#004996",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Celta Vigo",
+   "checked": "2026-12-21"
+  },
+  "pd-88": {
+   "club": "Levante UD",
+   "primary": "#C8142F",
+   "alt": "#000000",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Levante",
+   "checked": "2026-12-21"
+  },
+  "pd-285": {
+   "club": "Elche CF",
+   "primary": "#288A00",
+   "alt": "#4B2B67",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Elche",
+   "checked": "2026-12-21"
+  },
+  "pd-84": {
+   "club": "Málaga CF",
+   "primary": "#B9E8F0",
+   "alt": "#D19CA4",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams",
+   "read": "ESPN team colour for Málaga",
+   "checked": "2026-12-21"
+  },
+  "sa-98": {
+   "club": "AC Milan",
+   "primary": "#E4002B",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for AC Milan",
+   "checked": "2026-12-21"
+  },
+  "sa-99": {
+   "club": "ACF Fiorentina",
+   "primary": "#4C1D84",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Fiorentina",
+   "checked": "2026-12-21"
+  },
+  "sa-100": {
+   "club": "AS Roma",
+   "primary": "#990A2C",
+   "alt": "#F5F3E5",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for AS Roma",
+   "checked": "2026-12-21"
+  },
+  "sa-102": {
+   "club": "Atalanta BC",
+   "primary": "#1157BF",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Atalanta",
+   "checked": "2026-12-21"
+  },
+  "sa-103": {
+   "club": "Bologna FC 1909",
+   "primary": "#04043D",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Bologna",
+   "checked": "2026-12-21"
+  },
+  "sa-104": {
+   "club": "Cagliari Calcio",
+   "primary": "#282846",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Cagliari",
+   "checked": "2026-12-21"
+  },
+  "sa-107": {
+   "club": "Genoa CFC",
+   "primary": "#08305D",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Genoa",
+   "checked": "2026-12-21"
+  },
+  "sa-108": {
+   "club": "FC Internazionale Milano",
+   "primary": "#00239C",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Internazionale",
+   "checked": "2026-12-21"
+  },
+  "sa-109": {
+   "club": "Juventus FC",
+   "primary": "#000000",
+   "alt": "#E8A2B0",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Juventus",
+   "checked": "2026-12-21"
+  },
+  "sa-110": {
+   "club": "SS Lazio",
+   "primary": "#74BDE7",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Lazio",
+   "checked": "2026-12-21"
+  },
+  "sa-113": {
+   "club": "SSC Napoli",
+   "primary": "#0677D2",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Napoli",
+   "checked": "2026-12-21"
+  },
+  "sa-115": {
+   "club": "Udinese Calcio",
+   "primary": "#19161D",
+   "alt": "#0F1C3F",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Udinese",
+   "checked": "2026-12-21"
+  },
+  "sa-454": {
+   "club": "Venezia FC",
+   "primary": "#000000",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Venezia",
+   "checked": "2026-12-21"
+  },
+  "sa-470": {
+   "club": "Frosinone Calcio",
+   "primary": "#FACF08",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Frosinone",
+   "checked": "2026-12-21"
+  },
+  "sa-586": {
+   "club": "Torino FC",
+   "primary": "#9F0000",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Torino",
+   "checked": "2026-12-21"
+  },
+  "sa-5890": {
+   "club": "US Lecce",
+   "primary": "#FCED0B",
+   "alt": "#08305D",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Lecce",
+   "checked": "2026-12-21"
+  },
+  "sa-5911": {
+   "club": "AC Monza",
+   "primary": "#C8142F",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Monza",
+   "checked": "2026-12-21"
+  },
+  "sa-7397": {
+   "club": "Como 1907",
+   "primary": "#4169E1",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/teams",
+   "read": "ESPN team colour for Como",
+   "checked": "2026-12-21"
+  },
+  "bl1-1": {
+   "club": "1. FC Köln",
+   "primary": "#DA0308",
+   "alt": "#D4D4D4",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for 1. FC Union Berlin",
+   "checked": "2026-12-21"
+  },
+  "bl1-2": {
+   "club": "TSG 1899 Hoffenheim",
+   "primary": "#003399",
+   "alt": "#000055",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for TSG Hoffenheim",
+   "checked": "2026-12-21"
+  },
+  "bl1-3": {
+   "club": "Bayer 04 Leverkusen",
+   "primary": "#DA0308",
+   "alt": "#F9FBFC",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for Bayer Leverkusen",
+   "checked": "2026-12-21"
+  },
+  "bl1-5": {
+   "club": "FC Bayern München",
+   "primary": "#DC052D",
+   "alt": "#1A1A1A",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for Bayern Munich",
+   "checked": "2026-12-21"
+  },
+  "bl1-6": {
+   "club": "FC Schalke 04",
+   "primary": "#0000DD",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for Schalke 04",
+   "checked": "2026-12-21"
+  },
+  "bl1-10": {
+   "club": "VfB Stuttgart",
+   "primary": "#FFFFFF",
+   "alt": "#DA0308",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for VfB Stuttgart",
+   "checked": "2026-12-21"
+  },
+  "bl1-12": {
+   "club": "SV Werder Bremen",
+   "primary": "#03915C",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for Werder Bremen",
+   "checked": "2026-12-21"
+  },
+  "bl1-16": {
+   "club": "FC Augsburg",
+   "primary": "#FFFFFF",
+   "alt": "#03915C",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for FC Augsburg",
+   "checked": "2026-12-21"
+  },
+  "bl1-17": {
+   "club": "SC Freiburg",
+   "primary": "#DA0308",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for SC Freiburg",
+   "checked": "2026-12-21"
+  },
+  "bl1-19": {
+   "club": "Eintracht Frankfurt",
+   "primary": "#FFFFFF",
+   "alt": "#272726",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for Eintracht Frankfurt",
+   "checked": "2026-12-21"
+  },
+  "bl1-28": {
+   "club": "1. FC Union Berlin",
+   "primary": "#DA0308",
+   "alt": "#D4D4D4",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for 1. FC Union Berlin",
+   "checked": "2026-12-21"
+  },
+  "bl1-29": {
+   "club": "SC Paderborn 07",
+   "primary": "#0000DD",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for SC Paderborn 07",
+   "checked": "2026-12-21"
+  },
+  "bl1-719": {
+   "club": "SV 07 Elversberg",
+   "primary": "#000000",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for SV Elversberg",
+   "checked": "2026-12-21"
+  },
+  "bl1-721": {
+   "club": "RB Leipzig",
+   "primary": "#FFFFFF",
+   "alt": "#740C14",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/ger.1/teams",
+   "read": "ESPN team colour for RB Leipzig",
+   "checked": "2026-12-21"
+  },
+  "fl1-511": {
+   "club": "Toulouse FC",
+   "primary": "#560080",
+   "alt": "#FFFF00",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for Toulouse",
+   "checked": "2026-12-21"
+  },
+  "fl1-516": {
+   "club": "Olympique de Marseille",
+   "primary": "#FFFFFF",
+   "alt": "#011F68",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for Marseille",
+   "checked": "2026-12-21"
+  },
+  "fl1-519": {
+   "club": "AJ Auxerre",
+   "primary": "#FFFFFF",
+   "alt": "#1A1A1A",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for AJ Auxerre",
+   "checked": "2026-12-21"
+  },
+  "fl1-521": {
+   "club": "Lille OSC",
+   "primary": "#C2051B",
+   "alt": "#E2D3D7",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for Lille",
+   "checked": "2026-12-21"
+  },
+  "fl1-522": {
+   "club": "OGC Nice",
+   "primary": "#EF2F24",
+   "alt": "#E2D3D7",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for Nice",
+   "checked": "2026-12-21"
+  },
+  "fl1-524": {
+   "club": "Paris Saint-Germain FC",
+   "primary": "#011F68",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for Paris Saint-Germain",
+   "checked": "2026-12-21"
+  },
+  "fl1-525": {
+   "club": "FC Lorient",
+   "primary": "#F46100",
+   "alt": "#1A1A1A",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for Lorient",
+   "checked": "2026-12-21"
+  },
+  "fl1-529": {
+   "club": "Stade Rennais FC 1901",
+   "primary": "#EF2F24",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for Stade Rennais",
+   "checked": "2026-12-21"
+  },
+  "fl1-531": {
+   "club": "ES Troyes AC",
+   "primary": "#0000BF",
+   "alt": "#FAFAFC",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for Troyes",
+   "checked": "2026-12-21"
+  },
+  "fl1-532": {
+   "club": "Angers SCO",
+   "primary": "#1A1A1A",
+   "alt": "#FFFFFF",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for Angers",
+   "checked": "2026-12-21"
+  },
+  "fl1-546": {
+   "club": "Racing Club de Lens",
+   "primary": "#E91514",
+   "alt": "#004C37",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for Lens",
+   "checked": "2026-12-21"
+  },
+  "fl1-548": {
+   "club": "AS Monaco FC",
+   "primary": "#E91514",
+   "alt": "#004C37",
+   "source": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/teams",
+   "read": "ESPN team colour for AS Monaco",
    "checked": "2026-12-21"
   }
  },
@@ -352,6 +991,12 @@
   "pa-ksa-t_4YFW8w": {
    "club": "Al-Taawoun",
    "why": "only a third-kit colour in the infobox; home kit has none",
+   "checked": "2026-12-21"
+  },
+  "pa-egy-t_3n5kbU": {
+   "club": "El Gouna FC",
+   "why": "no stated colour beyond white",
+   "source": "https://ar.wikipedia.org/wiki/نادي_الجونة",
    "checked": "2026-12-21"
   }
  }
