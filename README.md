@@ -4,6 +4,29 @@ Node 22, no dependencies. Reads PITCHAPI_KEY and GOAL_API_KEY from the environme
 
 Endpoints: /health, /api/arab/dataset, /api/pitchapi/dataset, /api/goalapi/dataset, /api/leagues, /api/league
 
+## The table and the scorers
+
+`GET /api/standings?id=&provider=&vendorId=&part=table|scorers|all` answers one
+competition's table and top scorers, and `GET /api/league` carries the same
+table and list in the `standings[leagueId]` / `scorers[leagueId]` fields the app
+already reads, so the tab shows a table whichever of the two requests it got
+back first.
+
+The server decides which source can answer, official first:
+
+- football-data.org for the big five (`/standings`, `/scorers`), paced through
+  `server/fd-gate.mjs` and cached six hours;
+- GOAL API for the Egyptian and Saudi leagues;
+- ESPN's league table (`server/espn-standings.mjs`) for the big five when
+  football-data refuses - its ten-a-minute budget is spent - mapped onto the
+  app's own clubs so a row opens the same club screen a fixture row opens;
+- PitchAPI's fixtures computed into a table, for competitions with no official
+  table endpoint, labelled as computed;
+- tifo.elyoxe.com for a scorer list when the owner of the list is throttled.
+
+A competition with no table in any source answers with an empty table and an
+Arabic sentence the app prints (`notes.table`), never with a table of zeros.
+
 ## Live comments on match events
 
 A comment hangs off a match and, optionally, off one event inside it

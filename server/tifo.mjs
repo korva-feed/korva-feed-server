@@ -29,8 +29,15 @@ import { vendorSignal } from './timeout.mjs';
 
 export const TIFO_BASE = 'https://tifo.elyoxe.com/v1';
 
-/** The competitions this source can answer for, by the app's league key. */
-export const TIFO_COMPS = { egy: 519, ksa: 536 };
+/**
+ * The competitions this source can answer for, by the app's league key.
+ *
+ * The big five are here for the same reason Egypt and Saudi are: when the
+ * source that owns their scorer list refuses (football-data's ten-a-minute
+ * budget), the tab went empty for a league that is being played. The ids are
+ * the ones the match-stat files already use, so both files read one map.
+ */
+export const TIFO_COMPS = { egy: 519, ksa: 536, pl: 47, pd: 87, sa: 55, bl1: 54, fl1: 53 };
 
 /** The goals list from one competition's stats file. */
 export async function fetchTifoScorers(compId, { fetchImpl = fetch } = {}) {

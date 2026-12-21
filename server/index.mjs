@@ -101,6 +101,7 @@ import { createLiveHub, minuteFor } from './live.mjs';
 import { createPitchDetailCache, createPitchSeasonCache } from './pitchdetail.mjs';
 import { findScorerPhoto, fetchCredits } from './scorer-photos.mjs';
 import { findArabicName } from './player-names.mjs';
+import { ESPN_TABLE_LEAGUES, fetchEspnStandings, mapEspnTable } from './espn-standings.mjs';
 import { vendorSignal } from './timeout.mjs';
 
 const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
@@ -346,6 +347,7 @@ const standingsCache = createStandingsCache({ ttlMs: TABLE_TTL });
 
 const NO_TABLE = L('مفيش جدول ترتيب متاح للبطولة دي', 'No table is available for this competition');
 const NO_SCORERS = L('قايمة الهدافين مش متاحة للبطولة دي', 'No scorers list is available for this competition');
+const SCORERS_LATER = L('قايمة الهدافين مش جاهزة دلوقتي، جرّب تاني', 'The scorers list is not ready just now, try again shortly');
 const COMPUTED_TABLE = L('الجدول محسوب من نتايج الماتشات', 'Table computed from the results in the feed');
 
 /** The ids the app already draws a competition with, resolved to its provider. */
@@ -566,6 +568,259 @@ async function standingsScorers(cand, season, teams, force) {
     const scorers = mapGoalScorers(cand.key, raw, own, cand.country);
     return { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official' };
   }, { force, ttlMs });
+}
+
+/* ------------------------------------------------------------------ *
+ * The table and the scorers for one competition, from whichever source
+ * answers.
+ *
+ * /api/standings is this function with a status code on top, and /api/league
+ * fills its own standings[leagueId] and scorers[leagueId] from it, so the tab
+ * shows one table whichever of the two the app read first.
+ * ------------------------------------------------------------------ */
+
+/** football-data's clubs for one competition, from the dataset already built. */
+function datasetTeamsFor(key) {
+  const out = {};
+  const body = footballCache._state?.().body ?? null;
+  for (const t of Object.values(body?.teams ?? {})) if (t?.leagueId === key) out[t.id] = t;
+  return out;
+}
+
+/**
+ * The second source for a big-five table: ESPN, pointed at the app's own clubs.
+ *
+ * Reached only when football-data refused the table (its ten-a-minute budget is
+ * spent), and never trusted further than mapEspnTable checks it. A club the app
+ * has never held keeps its own id and ESPN's crest instead of being dropped.
+ */
+async function espnTableFor(cand, season, teams) {
+  const key = cand.provider === 'football-data' ? (cand.key ?? cand.vendorId) : null;
+  if (!key || !ESPN_TABLE_LEAGUES[key]) return null;
+  try {
+    const pool = { ...datasetTeamsFor(key), ...(teams ?? {}) };
+    const payload = await fetchEspnStandings(key, { season });
+    return mapEspnTable(payload, { code: key, teams: pool, country: cand.country, season });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One competition's table and scorers, from whichever source can answer.
+ *
+ * Official tables first (football-data.org, then GOAL), then ESPN for the big
+ * five when football-data refuses, then the table PitchAPI's fixtures compute.
+ * A competition with no table in any source answers with an empty table and an
+ * Arabic sentence the app can print - never a table of zeros that reads as real.
+ */
+async function resolveStandings({ id, provider = '', vendorId = '', part = 'all', season, force = false, teams: seed = {} }) {
+  const errors = [];
+  const teams = { ...(seed ?? {}) };
+  const out = {
+    id,
+    leagueId: id,
+    provider: null,
+    name: L('', ''),
+    country: L('', ''),
+    logoUrl: null,
+    table: [],
+    scorers: [],
+    teams,
+    tableSource: 'none',
+    scorersSource: 'none',
+    notes: {},
+    errors,
+    cached: false,
+    stale: false,
+    failedTable: false,
+    failedScorers: false,
+    scorersRetry: false,
+  };
+
+  const candidates = await standingsCandidates(id, provider, vendorId);
+
+  // A cold instance is the first request's problem, not the reader's: a vendor
+  // call that fails on the way up (a socket that was not there yet, a DNS miss
+  // while the box wakes) is retried once before the league is called empty.
+  const withOneRetry = async (fn) => {
+    try {
+      return await fn();
+    } catch (first) {
+      await sleep(600);
+      try {
+        return await fn();
+      } catch {
+        throw first;
+      }
+    }
+  };
+
+  for (const cand of candidates) {
+    try {
+      const body = await withOneRetry(() => standingsTable(cand, season, force));
+      if (body.table?.length) {
+        const aligned = await alignToAppClubs(cand, body.table, body.teams ?? {});
+        out.table = aligned.table;
+        Object.assign(teams, aligned.teams);
+        out.tableSource = body.tableSource ?? 'official';
+        out.served = cand;
+        out.cached = Boolean(body.cached);
+        out.stale = Boolean(body.stale);
+        break;
+      }
+      Object.assign(teams, body.teams ?? {});
+      errors.push(`${cand.provider}: no table`);
+    } catch (e) {
+      out.failedTable = true;
+      const message = String(e?.message ?? e);
+      errors.push(`${cand.provider}: ${message}`);
+      // football-data refused the table for a competition ESPN can read: the
+      // second source answers before this competition is called empty.
+      const second = await espnTableFor(cand, season, teams);
+      if (second) {
+        out.table = second.table;
+        Object.assign(teams, second.teams);
+        out.tableSource = 'second-source';
+        out.served = cand;
+        errors.push('espn: table used instead');
+        break;
+      }
+    }
+  }
+
+  if (part !== 'table') {
+    // Scorers come from the same competition the table came from when one
+    // answered, and only from a provider that publishes them. The table's
+    // provider is tried first, but a provider that owns the table and publishes
+    // no scorers (PitchAPI) must not end the search: Egypt's table is computed
+    // from PitchAPI while its scorer list belongs to GOAL.
+    const scorerOrder = [
+      ...(out.served ? [out.served] : []),
+      ...candidates.filter((c) => !out.served || c.provider !== out.served.provider || c.vendorId !== out.served.vendorId),
+    ];
+    for (const cand of scorerOrder) {
+      if (cand.provider === 'pitchapi') continue;
+      try {
+        const body = await standingsScorers(cand, season, teams, force);
+        Object.assign(teams, body.teams ?? {});
+        if (body.scorers?.length) {
+          out.scorers = body.scorers;
+          out.scorersSource = body.scorersSource ?? 'official';
+          if (!out.served) out.served = cand;
+          break;
+        }
+        errors.push(`${cand.provider}: no scorers`);
+      } catch (e) {
+        out.failedScorers = true;
+        errors.push(`${cand.provider} scorers: ${String(e?.message ?? e)}`);
+      }
+      // The owner of the list answered empty or refused: the second source gets
+      // a turn before the tab is called empty.
+      const tifo = await tifoScorersFor(cand.key, teams);
+      if (tifo?.scorers?.length) {
+        out.scorers = await attachScorerPhotos(tifo.scorers, teams);
+        out.scorersSource = 'fallback';
+        out.notes.scorersFallback = { source: 'tifo.elyoxe.com', upstream: tifo.source ?? null, season: tifo.season ?? null };
+        out.failedScorers = false;
+        break;
+      }
+      if (tifo?.rejected) errors.push(`tifo scorers: ${tifo.rejected}`);
+    }
+  }
+
+  applyClubColours(teams);
+  const base = out.served ?? candidates[0] ?? null;
+  out.leagueId = base ? leagueIdOf(base) : id;
+  out.provider = base?.provider ?? null;
+  out.name = base?.name ?? L('', '');
+  out.country = base?.country ?? L('', '');
+  out.logoUrl = base?.logoUrl ?? null;
+
+  if (!out.table.length) out.notes.table = NO_TABLE;
+  if (out.tableSource === 'computed') out.notes.tableComputed = COMPUTED_TABLE;
+  if (part !== 'table' && !out.scorers.length && !out.failedScorers) out.notes.scorers = NO_SCORERS;
+  // The table is there but its scorer list was refused: say come back rather
+  // than telling the app this competition has none, and do not throw the table
+  // away with it.
+  if (part !== 'table' && !out.scorers.length && out.failedScorers) {
+    if (out.table.length) {
+      out.notes.scorers = SCORERS_LATER;
+      out.scorersRetry = true;
+    }
+  }
+  // The scorers list is here but no face could be matched for this competition,
+  // so the app draws initials and says why instead of leaving a half-filled
+  // field.
+  if (part !== 'table' && out.scorers.length && !out.scorers.some((r) => r.photoUrl)) {
+    out.notes.scorerPhotos = L('صور اللاعبين مش متاحة للبطولة دي', 'Player photos are not available for this competition');
+  }
+  return out;
+}
+
+/**
+ * The ids the app might key this competition's table by.
+ *
+ * The app draws a competition from the catalogue (id `pa-l_4WFCIZ`), from the
+ * day dataset (`pl`, `pa-egy`, `go-ksa`) or from the id it asked this server
+ * with, and it reads `standings[thatId]`. The same table is filed under each, so
+ * whichever id it holds finds it.
+ */
+function standingsKeysFor({ id, provider, vendorId, leagueId }) {
+  const keys = new Set();
+  const add = (v) => {
+    const s = String(v ?? '').trim();
+    if (s) keys.add(s);
+  };
+  add(leagueId);
+  add(id);
+  if (vendorId) {
+    add(vendorId);
+    add(`pa-${vendorId}`);
+    add(`go-${vendorId}`);
+  }
+  if (provider === 'pitchapi' && vendorId) add(`pa-${pitchKeyFor(vendorId)}`);
+  if (provider === 'goalapi' && vendorId) add(`go-${goalKeyFor(vendorId)}`);
+  if (CODES[id]) add(id);
+  for (const [appId, target] of Object.entries(FEED_TARGETS)) {
+    if (target.vendorId === vendorId || target.key === leagueId?.replace(/^(pa|go)-/, '')) add(appId);
+  }
+  return [...keys];
+}
+
+/**
+ * One league payload with its table and scorers filled in.
+ *
+ * The app reads standings[leagueId] and scorers[leagueId] out of /api/league and
+ * prefers /api/standings when that answers; this is what it falls back to when
+ * the second request is refused. The fill is best effort on a budget: the tab
+ * still has its own request to answer with, so a slow source must not hold the
+ * whole league payload open.
+ */
+async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 12_000 }) {
+  if (!body || body.cup) return body;
+  const leagueId = body.leagues?.[0]?.id ?? id;
+  const keys = standingsKeysFor({ id, provider, vendorId, leagueId });
+  const fill = resolveStandings({ id, provider, vendorId, part: 'all', season: new Date().getFullYear(), teams: body.teams ?? {} })
+    .catch((e) => ({ table: [], scorers: [], teams: {}, notes: { table: NO_TABLE }, errors: [String(e?.message ?? e)] }));
+  const result = await Promise.race([fill, sleep(budgetMs).then(() => null)]);
+  if (!result) return body;
+
+  const standings = { ...(body.standings ?? {}) };
+  const scorers = { ...(body.scorers ?? {}) };
+  if (result.table?.length) for (const k of keys) standings[k] = result.table;
+  if (result.scorers?.length) for (const k of keys) scorers[k] = result.scorers;
+  const filled = {
+    ...body,
+    teams: { ...(body.teams ?? {}), ...(result.teams ?? {}) },
+    standings,
+    scorers,
+  };
+  if (result.notes && Object.keys(result.notes).length) {
+    filled.standingsNotes = { ...(body.standingsNotes ?? {}), [leagueId]: result.notes };
+  }
+  if (result.tableSource && result.tableSource !== 'none') filled.standingsSource = { [leagueId]: { table: result.tableSource, scorers: result.scorersSource } };
+  return filled;
 }
 
 async function footballData({ gate = fdGate } = {}) {
@@ -1145,7 +1400,9 @@ const server = http.createServer(async (req, res) => {
       if (!KEY) return send(503, { error: 'server has no FOOTBALL_DATA_KEY configured' });
       try {
         const body = await footballLeagueBody(vendorId, def);
-        return send(200, cupOf({ id: rawId, provider, vendorId }) ? decorateCup(body) : body);
+        return send(200, cupOf({ id: rawId, provider, vendorId })
+          ? decorateCup(body)
+          : await withLeagueStandings(body, { id: rawId, provider, vendorId }));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         if (/\b429\b/.test(message)) return send(429, { error: 'provider rate limit reached, try again shortly', retryable: true, retryAfterSeconds: 60 });
@@ -1155,7 +1412,10 @@ const server = http.createServer(async (req, res) => {
     const hit = leagueCache.get(`${provider}:${vendorId}`);
     try {
       const body = await leagueBody(provider, vendorId, def);
-      return send(200, cup ? decorateCup(body) : body);
+      // The app reads this payload's standings[leagueId] and scorers[leagueId]
+      // as its fallback for the table tab, so they are filled here from the same
+      // resolver /api/standings answers with - not left as empty arrays.
+      return send(200, cup ? decorateCup(body) : await withLeagueStandings(body, { id: rawId, provider, vendorId }));
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       if (hit) return send(200, { ...hit.body, stale: true });
@@ -1279,167 +1539,42 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    const candidates = await standingsCandidates(id, provider, vendorId);
-    const errors = [];
-    const teams = {};
-    let table = null;
-    let tableSource = 'none';
-    let served = null;
-    let cached = false;
-    let stale = false;
+    const result = await resolveStandings({ id, provider, vendorId, part, season, force });
 
-    // A cold instance is the first request's problem, not the reader's: a vendor
-    // call that fails on the way up (a socket that was not there yet, a DNS miss
-    // while the box wakes) is retried once before the league is called empty.
-    const withOneRetry = async (fn) => {
-      try {
-        return await fn();
-      } catch (first) {
-        await new Promise((r) => setTimeout(r, 600));
-        try {
-          return await fn();
-        } catch {
-          throw first;
-        }
-      }
-    };
-
-    let failed = false;
-    for (const cand of candidates) {
-      try {
-        const body = await withOneRetry(() => standingsTable(cand, season, force));
-        if (body.table?.length) {
-          const aligned = await alignToAppClubs(cand, body.table, body.teams ?? {});
-          table = aligned.table;
-          Object.assign(teams, aligned.teams);
-          tableSource = body.tableSource ?? 'official';
-          served = cand;
-          cached = Boolean(body.cached);
-          stale = Boolean(body.stale);
-          break;
-        }
-        Object.assign(teams, body.teams ?? {});
-        errors.push(`${cand.provider}: no table`);
-      } catch (e) {
-        failed = true;
-        errors.push(`${cand.provider}: ${String(e?.message ?? e)}`);
-      }
-    }
-
-    let scorers = null;
-    let scorersFailed = false;
-    let scorersSource = 'none';
-    let scorersFallback = null;
-    if (part !== 'table') {
-      // Scorers come from the same competition the table came from when one
-      // answered, and only from a provider that publishes them.
-      // The table's provider is tried first, but a provider that owns the table
-      // and publishes no scorers (PitchAPI) must not end the search: Egypt's
-      // table is computed from PitchAPI while its scorer list belongs to GOAL,
-      // and skipping every other candidate left the tab empty for a league that
-      // was being played.
-      const scorerOrder = [
-        ...(served ? [served] : []),
-        ...candidates.filter((c) => !served || c.provider !== served.provider || c.vendorId !== served.vendorId),
-      ];
-      for (const cand of scorerOrder) {
-        if (cand.provider === 'pitchapi') continue;
-        try {
-          const body = await standingsScorers(cand, season, teams, force);
-          Object.assign(teams, body.teams ?? {});
-          if (body.scorers?.length) {
-            scorers = body.scorers;
-            scorersSource = body.scorersSource ?? 'official';
-            if (!served) served = cand;
-            break;
-          }
-          // The provider answered but had no list: the second source gets a
-          // turn before the tab is called empty.
-          errors.push(`${cand.provider}: no scorers`);
-          const tifo = await tifoScorersFor(cand.key, teams);
-          if (tifo?.scorers?.length) {
-            Object.assign(teams, {});
-            scorers = await attachScorerPhotos(tifo.scorers, teams);
-            scorersSource = 'fallback';
-            scorersFallback = { source: 'tifo.elyoxe.com', upstream: tifo.source ?? null, season: tifo.season ?? null };
-            break;
-          }
-          if (tifo?.rejected) errors.push(`tifo scorers: ${tifo.rejected}`);
-        } catch (e) {
-          scorersFailed = true;
-          errors.push(`${cand.provider} scorers: ${String(e?.message ?? e)}`);
-          // A throttled owner is the case this exists for: GOAL refuses, and the
-          // league's scorer list still has to be there.
-          const tifo = await tifoScorersFor(cand.key, teams);
-          if (tifo?.scorers?.length) {
-            scorers = await attachScorerPhotos(tifo.scorers, teams);
-            scorersSource = 'fallback';
-            scorersFailed = false;
-            scorersFallback = { source: 'tifo.elyoxe.com', upstream: tifo.source ?? null, season: tifo.season ?? null };
-            break;
-          }
-          if (tifo?.rejected) errors.push(`tifo scorers: ${tifo.rejected}`);
-        }
-      }
-    }
-
-    // No table AND at least one provider error is not "this competition has no
-    // table": it is "try again in a moment". A 200 with an empty table made the
-    // app draw "no table for this competition" on a cold start, which is a lie
-    // about a league that has one.
-    if (!table?.length && failed) {
+    // No table AND a source that failed is not "this competition has no table":
+    // it is "try again in a moment". A 200 with an empty table made the app draw
+    // "no table for this competition" on a cold start, which is a lie about a
+    // league that has one.
+    if (!result.table.length && result.failedTable) {
       return send(503, {
         error: 'the table could not be built just now, try again shortly',
         retryable: true,
-        retryAfterSeconds: 5,
+        retryAfterSeconds: result.retryAfterSeconds || 5,
         id,
-        errors,
-      });
-    }
-
-    applyClubColours(teams);
-    const base = served ?? candidates[0] ?? null;
-    const notes = {};
-    if (!table?.length) notes.table = NO_TABLE;
-    if (tableSource === 'computed') notes.tableComputed = COMPUTED_TABLE;
-    if (part !== 'table' && !scorers?.length && !scorersFailed) notes.scorers = NO_SCORERS;
-    // The scorers list is here but no face could be matched for this
-    // competition, so the app draws initials and says why instead of leaving a
-    // half-filled field.
-    if (scorersFallback) notes.scorersFallback = scorersFallback;
-    if (part !== 'table' && scorers?.length && !scorers.some((r) => r.photoUrl)) {
-      notes.scorerPhotos = L('صور اللاعبين مش متاحة للبطولة دي', 'Player photos are not available for this competition');
-    }
-
-    // The table is there but the scorers list failed: say retryable rather than
-    // telling the app this competition has no scorers.
-    if (part !== 'table' && !scorers?.length && scorersFailed) {
-      return send(503, {
-        error: 'the scorers list could not be built just now, try again shortly',
-        retryable: true,
-        retryAfterSeconds: 5,
-        id,
-        errors,
+        errors: result.errors,
       });
     }
 
     return send(200, {
       id,
-      leagueId: base ? leagueIdOf(base) : id,
-      provider: base?.provider ?? null,
+      leagueId: result.leagueId,
+      provider: result.provider,
       season: `${season}/${String((season + 1) % 100).padStart(2, '0')}`,
-      name: base?.name ?? L('', ''),
-      country: base?.country ?? L('', ''),
-      logoUrl: base?.logoUrl ?? null,
-      table: table ?? [],
-      scorers: scorers ?? [],
-      teams,
-      tableSource,
-      scorersSource,
-      notes,
-      errors,
-      cached,
-      stale,
+      name: result.name,
+      country: result.country,
+      logoUrl: result.logoUrl,
+      table: result.table,
+      scorers: result.scorers,
+      teams: result.teams,
+      tableSource: result.tableSource,
+      scorersSource: result.scorersSource,
+      notes: result.notes,
+      errors: result.errors,
+      cached: result.cached,
+      stale: result.stale,
+      // The table answered but its scorer list was refused: the app says come
+      // back rather than "this competition has no scorers".
+      ...(result.scorersRetry ? { scorersRetry: true } : {}),
       updatedAt: new Date().toISOString(),
     });
   }
