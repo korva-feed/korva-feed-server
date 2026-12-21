@@ -38,3 +38,28 @@ free plan the filesystem is ephemeral: comments are lost on a redeploy, a restar
 or a spin-down. That is a known limit of this release, not a bug.
 
 Tests: `node scripts/test-comments.mjs` (40 checks, no vendor keys needed).
+
+## Where the store lives
+
+Two implementations behind one interface, chosen at boot:
+
+- `DATABASE_URL` set: `server/comments-store-pg.mjs`, Postgres. This is the
+  durable one, and the only one that survives a redeploy on the Render free
+  plan. `pg` is the server's single dependency; the Dockerfile installs it with
+  `npm ci --omit=dev`.
+- unset: `server/comments-store.mjs`, SQLite through node:sqlite, no dependency,
+  and gone on any restart. Fine for local work, not for a real thread.
+
+Both answer with the same method names and row shapes. The only difference the
+caller sees is that every method returns a promise, which the API layer awaits
+for both stores; awaiting a plain value costs nothing.
+
+Tests, in the order they should be run:
+
+    node scripts/test-comments.mjs                                # 60 checks, SQLite
+    KORVA_DB_FILE=/path/to/database-url.txt node scripts/test-comments.mjs
+    KORVA_DB_FILE=/path/to/database-url.txt node scripts/prove-persistence.mjs
+
+`KORVA_DB_FILE` is a file holding the connection string, so the value never has
+to be typed into a command line. The persistence script posts a comment, kills
+the process with SIGKILL, starts a new one and reads the comment back.

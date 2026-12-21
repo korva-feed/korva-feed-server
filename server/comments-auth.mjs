@@ -134,25 +134,25 @@ const newToken = () => crypto.randomBytes(32).toString('base64url');
 export const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
 
 /** Issue a session and hand back the token. Only its hash is stored. */
-export function issueSession(store, accountId) {
+export async function issueSession(store, accountId) {
   const token = newToken();
-  store.createSession(accountId, hashToken(token));
+  await store.createSession(accountId, hashToken(token));
   return { token, expiresAt: Date.now() + SESSION_DAYS * 24 * 3_600_000 };
 }
 
 /** The account behind a Bearer token, or null. Touches the session's last use. */
-export function accountFromToken(store, token) {
+export async function accountFromToken(store, token) {
   if (!token) return null;
   const tokenHash = hashToken(token);
-  const session = store.session(tokenHash);
+  const session = await store.session(tokenHash);
   if (!session) return null;
   if (Date.now() - session.created_at > SESSION_DAYS * 24 * 3_600_000) {
-    store.deleteSession(tokenHash);
+    await store.deleteSession(tokenHash);
     return null;
   }
-  const account = store.accountById(session.account_id);
+  const account = await store.accountById(session.account_id);
   if (!account) return null;
-  store.touchSession(tokenHash);
+  await store.touchSession(tokenHash);
   return { account, tokenHash };
 }
 

@@ -88,18 +88,18 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
   };
 
   /** The ladder: one confirmed offence mutes, the third bans. Defaults, not policy. */
-  const strike = (account, note) => {
-    store.bumpStrikes(account.id);
-    const fresh = store.accountById(account.id);
+  const strike = async (account, note) => {
+    await store.bumpStrikes(account.id);
+    const fresh = await store.accountById(account.id);
     const strikes = fresh.strikes;
     if (strikes >= STRIKES.banAfter) {
-      store.setAccountStatus(account.id, 'banned', null);
-      store.log('ban', account.phone, 'system', note);
+      await store.setAccountStatus(account.id, 'banned', null);
+      await store.log('ban', account.phone, 'system', note);
       return { banned: true };
     }
     const ms = strikes === 1 ? STRIKES.confirmMuteMs : STRIKES.repeatMuteMs;
-    store.setAccountStatus(account.id, 'muted', Date.now() + ms);
-    store.log('mute', account.phone, 'system', `${note} (strike ${strikes})`);
+    await store.setAccountStatus(account.id, 'muted', Date.now() + ms);
+    await store.log('mute', account.phone, 'system', `${note} (strike ${strikes})`);
     return { mutedMs: ms, strikes };
   };
 
@@ -127,19 +127,19 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     const answer = normalizeAnswer(value.answer);
     if (answer.length < 2) return fail(400, 'اكتب إجابة سؤال الأمان', { field: 'answer', code: 'answer_short' });
 
-    if (store.accountByPhone(phone)) {
+    if (await store.accountByPhone(phone)) {
       return fail(409, 'الرقم ده متسجل قبل كده، سجل دخول أو استرجع الباسورد', { field: 'phone', code: 'phone_taken' });
     }
 
     const pass = hashPassword(String(value.password));
     const secA = hashPassword(answer);
-    const account = store.createAccount({
+    const account = await store.createAccount({
       phone, name: name.value,
       passHash: pass.hash, passSalt: pass.salt,
       secQ: question.id, secAHash: secA.hash, secASalt: secA.salt,
     });
-    const session = issueSession(store, account.id);
-    store.log('signup', phone, 'user');
+    const session = await issueSession(store, account.id);
+    await store.log('signup', phone, 'user');
     return { code: 201, body: { token: session.token, expiresAt: session.expiresAt, user: publicAccount(account) } };
   }
 
@@ -157,7 +157,7 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     const ipBlock = limiter.check(ipKey, LIMITS.loginIp);
     if (!ipBlock.ok) return tooMany(ipBlock.retryAfter, 'محاولات دخول كتير من الشبكة دي');
 
-    const account = phone ? store.accountByPhone(phone) : null;
+    const account = phone ? await store.accountByPhone(phone) : null;
     const ok = account && verifyPassword(String(value.password ?? ''), account.pass_hash, account.pass_salt);
     if (!ok) {
       limiter.record(phoneKey, 900_000);
@@ -168,8 +168,8 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     }
 
     limiter.reset(phoneKey);
-    store.touchAccount(account.id);
-    const session = issueSession(store, account.id);
+    await store.touchAccount(account.id);
+    const session = await issueSession(store, account.id);
     return { code: 200, body: { token: session.token, expiresAt: session.expiresAt, user: publicAccount(account) } };
   }
 
@@ -183,7 +183,7 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     const limit = limiter.hit(`recover:${phone}`, LIMITS.recoverPhone);
     if (!limit.ok) return tooMany(limit.retryAfter, 'محاولات كتير، استنى شوية');
 
-    const account = store.accountByPhone(phone);
+    const account = await store.accountByPhone(phone);
     if (!account) return fail(404, 'مفيش حساب بالرقم ده', { code: 'no_account' });
 
     const password = validatePassword(value.newPassword);
@@ -195,29 +195,29 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     }
 
     const pass = hashPassword(String(value.newPassword));
-    store.setAccountPassword(account.id, pass.hash, pass.salt);
+    await store.setAccountPassword(account.id, pass.hash, pass.salt);
     // A password change ends every other session: that is the point of it.
-    store.deleteSessionsFor(account.id);
-    store.log('password_reset', phone, 'user');
-    const session = issueSession(store, account.id);
+    await store.deleteSessionsFor(account.id);
+    await store.log('password_reset', phone, 'user');
+    const session = await issueSession(store, account.id);
     return { code: 200, body: { token: session.token, expiresAt: session.expiresAt, user: publicAccount(account) } };
   }
 
   /** The question for a number, so the recover form can show it. */
-  function questionFor(url) {
+  async function questionFor(url) {
     const phone = normalizePhone(url.searchParams.get('phone'));
     if (!phone) return fail(400, 'اكتب رقم موبايل صح');
     const limit = limiter.check(`recover:q:${phone}`, [[20, 3_600_000]]);
     if (!limit.ok) return tooMany(limit.retryAfter);
-    const account = store.accountByPhone(phone);
+    const account = await store.accountByPhone(phone);
     if (!account) return fail(404, 'مفيش حساب بالرقم ده', { code: 'no_account' });
     return { code: 200, body: { question: SECURITY_QUESTIONS.find((q) => q.id === account.sec_q)?.ar ?? null } };
   }
 
   async function postComment(req) {
-    const auth = accountOf(req);
+    const auth = await accountOf(req);
     if (!auth) return fail(401, 'سجل دخول الأول', { code: 'auth_required' });
-    const gated = gateAccount(auth.account);
+    const gated = await gateAccount(auth.account);
     if (gated) return gated;
 
     const { value, error } = await readJson(req);
@@ -239,7 +239,7 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     const matchLimit = limiter.hit(`c:match:${matchId}`, LIMITS.commentMatch);
     if (!matchLimit.ok) return tooMany(matchLimit.retryAfter, 'التعليقات على الماتش ده كتير أوي دلوقتي');
 
-    if (store.duplicateWithin(auth.account.id, body.value, DUPLICATE_WINDOW_MS)) {
+    if (await store.duplicateWithin(auth.account.id, body.value, DUPLICATE_WINDOW_MS)) {
       return fail(409, 'التعليق ده اتبعت خلاص', { code: 'duplicate' });
     }
 
@@ -247,17 +247,17 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     if (filtered.blocked) {
       limiter.record(`filter:${auth.account.id}`, 600_000);
       const refusals = limiter.count(`filter:${auth.account.id}`, 600_000);
-      store.log('filter_refused', auth.account.id, 'system', filtered.term ?? null);
+      await store.log('filter_refused', auth.account.id, 'system', filtered.term ?? null);
       if (refusals >= LIMITS.filterBurst[0][0]) {
         const until = Date.now() + STRIKES.filterMuteMs;
-        store.setAccountStatus(auth.account.id, 'muted', until);
-        store.bumpStrikes(auth.account.id);
+        await store.setAccountStatus(auth.account.id, 'muted', until);
+        await store.bumpStrikes(auth.account.id);
         return fail(422, 'الكلام ده مش مسموح، والرقم اتعمله إيقاف ربع ساعة', { field: 'body', code: 'profanity', muted: true, retryAfterSeconds: Math.ceil(STRIKES.filterMuteMs / 1000) });
       }
       return fail(422, 'الكلام ده مش مسموح، عدل التعليق وجرب تاني', { field: 'body', code: 'profanity' });
     }
 
-    const comment = store.addComment({
+    const comment = await store.addComment({
       matchId, eventId,
       accountId: auth.account.id,
       name: auth.account.name,
@@ -275,7 +275,7 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     };
   }
 
-  function listComments(req, url) {
+  async function listComments(req, url) {
     const matchId = String(url.searchParams.get('match') ?? '').trim();
     if (!/^[A-Za-z0-9_-]{2,48}$/.test(matchId)) return fail(400, 'الماتش مش معروف');
     const eventId = url.searchParams.get('event');
@@ -285,8 +285,8 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     const read = limiter.hit(`read:ip:${clientIp(req)}`, [[120, 60_000]]);
     if (!read.ok) return tooMany(read.retryAfter);
 
-    const viewer = accountOf(req)?.account ?? null;
-    const rows = store.feed({
+    const viewer = (await accountOf(req))?.account ?? null;
+    const rows = await store.feed({
       matchId,
       eventId: eventId === null ? null : String(eventId),
       since: Number.isFinite(since) ? since : 0,
@@ -298,32 +298,32 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     return { code: 200, body: { comments, cursor, count: comments.length } };
   }
 
-  function summary(url) {
+  async function summary(url) {
     const matchId = String(url.searchParams.get('match') ?? '').trim();
     if (!/^[A-Za-z0-9_-]{2,48}$/.test(matchId)) return fail(400, 'الماتش مش معروف');
     const byEvent = {};
-    for (const row of store.byEvent(matchId)) byEvent[row.event_id ?? 'match'] = row.n;
-    return { code: 200, body: { matchId, total: store.matchCount(matchId), byEvent } };
+    for (const row of await store.byEvent(matchId)) byEvent[row.event_id ?? 'match'] = row.n;
+    return { code: 200, body: { matchId, total: await store.matchCount(matchId), byEvent } };
   }
 
-  function report(req, commentId) {
-    const auth = accountOf(req);
+  async function report(req, commentId) {
+    const auth = await accountOf(req);
     if (!auth) return fail(401, 'سجل دخول الأول', { code: 'auth_required' });
-    const gated = gateAccount(auth.account);
+    const gated = await gateAccount(auth.account);
     if (gated) return gated;
 
     const limit = limiter.hit(`report:${auth.account.id}`, LIMITS.reportAccount);
     if (!limit.ok) return tooMany(limit.retryAfter, 'تبليغات كتير، استنى شوية');
 
-    const comment = store.comment(commentId);
+    const comment = await store.comment(commentId);
     if (!comment || comment.status === 'deleted') return fail(404, 'التعليق مش موجود');
     if (comment.account_id === auth.account.id) return fail(400, 'مش ممكن تبلغ عن تعليقك');
 
-    const { added, count } = store.addReport(commentId, auth.account.id);
+    const { added, count } = await store.addReport(commentId, auth.account.id);
     let hidden = comment.status === 'hidden';
     if (added && count >= AUTO_HIDE_REPORTS && comment.status === 'visible') {
-      store.setCommentStatus(commentId, 'hidden', 'reports');
-      store.log('auto_hide', commentId, 'system', `${count} reports`);
+      await store.setCommentStatus(commentId, 'hidden', 'reports');
+      await store.log('auto_hide', commentId, 'system', `${count} reports`);
       hidden = true;
     }
     return { code: 200, body: { reported: true, alreadyReported: !added, reports: count, hidden } };
@@ -340,7 +340,7 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
    * who disliked a comment is not a thing this server tells anyone.
    */
   async function react(req, commentId) {
-    const auth = accountOf(req);
+    const auth = await accountOf(req);
     if (!auth) return fail(401, 'سجل دخول الأول', { code: 'auth_required' });
     if (auth.account.status === 'banned') return fail(403, 'الرقم ده محظور من التعليق', { banned: true });
 
@@ -354,12 +354,12 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
       return fail(400, 'تفاعل مش معروف', { field: 'kind', code: 'kind_invalid' });
     }
 
-    const comment = store.comment(commentId);
+    const comment = await store.comment(commentId);
     // A hidden or deleted comment takes no votes: a reaction on something nobody
     // can read is a count waiting to be wrong.
     if (!comment || comment.status !== 'visible') return fail(404, 'التعليق مش موجود', { code: 'comment_gone' });
 
-    const reactions = store.setReaction(commentId, auth.account.id, kind);
+    const reactions = await store.setReaction(commentId, auth.account.id, kind);
     return { code: 200, body: { id: commentId, reactions } };
   }
 
@@ -392,20 +392,20 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
    * kickoff usually comes from there. Only when neither holds the fixture does
    * the client's value get used, and even then the earliest one seen is kept.
    */
-  const kickoffOf = (matchId, fromClient) => {
+  const kickoffOf = async (matchId, fromClient) => {
     let fromServer = null;
     try {
       if (typeof kickoffFor === 'function') fromServer = kickoffFor(matchId) ?? null;
     } catch { fromServer = null; }
-    const known = fromServer ?? store.lockFor(matchId) ?? null;
+    const known = fromServer ?? await store.lockFor(matchId) ?? null;
     const clientMs = fromClient == null ? null : Date.parse(String(fromClient));
     const client = Number.isFinite(clientMs) ? clientMs : null;
     if (known && client) return Math.min(known, client);
     return known ?? client;
   };
 
-  const predictionSummary = (matchId, viewerId = null, kickoffAt = undefined) => {
-    const rows = store.predictions(matchId);
+  const predictionSummary = async (matchId, viewerId = null, kickoffAt = undefined) => {
+    const rows = await store.predictions(matchId);
     const counts = { home: 0, draw: 0, away: 0 };
     for (const r of rows) {
       if (r.home > r.away) counts.home += 1;
@@ -413,8 +413,8 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
       else counts.away += 1;
     }
     const pct = splitPercent(counts);
-    const kickoff = kickoffAt === undefined ? store.lockFor(matchId) : kickoffAt;
-    const mineRow = viewerId ? store.prediction(matchId, viewerId) : null;
+    const kickoff = kickoffAt === undefined ? await store.lockFor(matchId) : kickoffAt;
+    const mineRow = viewerId ? await store.prediction(matchId, viewerId) : null;
     return {
       matchId,
       // The count goes out with the percentages, always, even when it is two:
@@ -431,7 +431,7 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
   };
 
   async function predict(req) {
-    const auth = accountOf(req);
+    const auth = await accountOf(req);
     if (!auth) return fail(401, 'سجل دخول الأول', { code: 'auth_required' });
     if (auth.account.status === 'banned') return fail(403, 'الرقم ده محظور من التعليق', { banned: true });
 
@@ -449,37 +449,37 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     const away = goal(value.away);
     if (home === null || away === null) return fail(400, 'اكتب نتيجة صحيحة من 0 لـ 99', { field: 'score', code: 'score_invalid' });
 
-    const kickoffAt = kickoffOf(matchId, value.kickoff);
+    const kickoffAt = await kickoffOf(matchId, value.kickoff);
     if (kickoffAt != null && Date.now() >= kickoffAt) {
       // Remember the kickoff even though nothing was stored: the page reads the
       // lock from here next time and stops offering a form that cannot work.
-      store.recordLock(matchId, kickoffAt);
+      await store.recordLock(matchId, kickoffAt);
       return fail(409, 'الماتش بدأ، التوقع اتقفل', {
         code: 'locked',
         kickoff: new Date(kickoffAt).toISOString(),
-        summary: predictionSummary(matchId, auth.account.id, kickoffAt),
+        summary: await predictionSummary(matchId, auth.account.id, kickoffAt),
       });
     }
 
-    const saved = store.savePrediction({ matchId, accountId: auth.account.id, home, away, kickoffAt });
+    const saved = await store.savePrediction({ matchId, accountId: auth.account.id, home, away, kickoffAt });
     return {
       code: 200,
       body: {
         prediction: { home: saved.home, away: saved.away, updatedAt: saved.updated_at },
-        summary: predictionSummary(matchId, auth.account.id),
+        summary: await predictionSummary(matchId, auth.account.id),
       },
     };
   }
 
-  function predictionsSummary(req, url) {
+  async function predictionsSummary(req, url) {
     const matchId = String(url.searchParams.get('match') ?? '').trim();
     if (!/^[A-Za-z0-9_-]{2,48}$/.test(matchId)) return fail(400, 'الماتش مش معروف');
     const read = limiter.hit(`read:ip:${clientIp(req)}`, [[120, 60_000]]);
     if (!read.ok) return tooMany(read.retryAfter);
-    const viewer = accountOf(req)?.account ?? null;
+    const viewer = (await accountOf(req))?.account ?? null;
     // Resolve the kickoff here too, so a finished match reads as closed before
     // anyone taps save rather than after.
-    return { code: 200, body: predictionSummary(matchId, viewer?.id ?? null, kickoffOf(matchId, null)) };
+    return { code: 200, body: await predictionSummary(matchId, viewer?.id ?? null, await kickoffOf(matchId, null)) };
   }
 
   // -- admin ----------------------------------------------------------------
@@ -499,41 +499,41 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
 
     if (req.method === 'GET' && url.pathname === '/api/admin/queue') {
       const limit = Math.min(Number(url.searchParams.get('limit') ?? 100) || 100, 200);
-      return { code: 200, body: { comments: store.queue(limit).map((r) => adminComment(r)) } };
+      return { code: 200, body: { comments: await Promise.all((await store.queue(limit)).map((r) => adminComment(r))) } };
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/recent') {
       const limit = Math.min(Number(url.searchParams.get('limit') ?? 50) || 50, 200);
-      return { code: 200, body: { comments: store.recent(limit).map((r) => adminComment(r)) } };
+      return { code: 200, body: { comments: await Promise.all((await store.recent(limit)).map((r) => adminComment(r))) } };
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/log') {
-      return { code: 200, body: { log: store.logTail(50) } };
+      return { code: 200, body: { log: await store.logTail(50) } };
     }
 
     const commentAction = /^\/api\/admin\/comment\/([A-Za-z0-9_]+)\/(hide|show|delete|ban)$/.exec(url.pathname);
     if (req.method === 'POST' && commentAction) {
       const [, id, action] = commentAction;
-      const comment = store.comment(id);
+      const comment = await store.comment(id);
       if (!comment) return fail(404, 'التعليق مش موجود');
-      const author = store.accountById(comment.account_id);
+      const author = await store.accountById(comment.account_id);
 
       if (action === 'hide' || action === 'show') {
         const status = action === 'hide' ? 'hidden' : 'visible';
-        store.setCommentStatus(id, status, action === 'hide' ? 'admin' : null);
-        store.log(action, id, 'admin');
+        await store.setCommentStatus(id, status, action === 'hide' ? 'admin' : null);
+        await store.log(action, id, 'admin');
         // Hiding a comment by hand is a confirmed offence, so it counts.
-        if (action === 'hide' && author) strike(author, `comment ${id} hidden by admin`);
-        return { code: 200, body: { comment: adminComment(store.comment(id)) } };
+        if (action === 'hide' && author) await strike(author, `comment ${id} hidden by admin`);
+        return { code: 200, body: { comment: await adminComment(await store.comment(id)) } };
       }
       if (action === 'delete') {
-        store.setCommentStatus(id, 'deleted', 'admin');
-        store.log('delete', id, 'admin');
-        return { code: 200, body: { comment: adminComment(store.comment(id)) } };
+        await store.setCommentStatus(id, 'deleted', 'admin');
+        await store.log('delete', id, 'admin');
+        return { code: 200, body: { comment: await adminComment(await store.comment(id)) } };
       }
       // ban: one tap does both jobs, because a complaint is what he reacts to.
-      store.setCommentStatus(id, 'hidden', 'admin-ban');
-      store.log('ban', author?.phone ?? '?', 'admin', `comment ${id}`);
-      if (author) store.setAccountStatus(author.id, 'banned', null);
-      return { code: 200, body: { comment: adminComment(store.comment(id)), banned: author ? maskPhone(author.phone) : null } };
+      await store.setCommentStatus(id, 'hidden', 'admin-ban');
+      await store.log('ban', author?.phone ?? '?', 'admin', `comment ${id}`);
+      if (author) await store.setAccountStatus(author.id, 'banned', null);
+      return { code: 200, body: { comment: await adminComment(await store.comment(id)), banned: author ? maskPhone(author.phone) : null } };
     }
 
     if (req.method === 'POST' && url.pathname === '/api/admin/account') {
@@ -541,25 +541,25 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
       if (error) return fail(error.code, error.ar);
       const phone = normalizePhone(value.phone);
       if (!phone) return fail(400, 'رقم غلط');
-      const account = store.accountByPhone(phone);
+      const account = await store.accountByPhone(phone);
       if (!account) return fail(404, 'مفيش حساب بالرقم ده');
       const action = String(value.action ?? '');
 
       if (action === 'ban') {
-        store.setAccountStatus(account.id, 'banned', null);
-        store.log('ban', phone, 'admin');
-        return { code: 200, body: { account: publicAccount(store.accountById(account.id)) } };
+        await store.setAccountStatus(account.id, 'banned', null);
+        await store.log('ban', phone, 'admin');
+        return { code: 200, body: { account: publicAccount(await store.accountById(account.id)) } };
       }
       if (action === 'unban') {
-        store.setAccountStatus(account.id, 'active', null);
-        store.log('unban', phone, 'admin');
-        return { code: 200, body: { account: publicAccount(store.accountById(account.id)) } };
+        await store.setAccountStatus(account.id, 'active', null);
+        await store.log('unban', phone, 'admin');
+        return { code: 200, body: { account: publicAccount(await store.accountById(account.id)) } };
       }
       if (action === 'mute') {
         const minutes = Math.min(Math.max(Number(value.minutes ?? 60) || 60, 1), 60 * 24 * 30);
-        store.setAccountStatus(account.id, 'muted', Date.now() + minutes * 60_000);
-        store.log('mute', phone, 'admin', `${minutes} min`);
-        return { code: 200, body: { account: publicAccount(store.accountById(account.id)) } };
+        await store.setAccountStatus(account.id, 'muted', Date.now() + minutes * 60_000);
+        await store.log('mute', phone, 'admin', `${minutes} min`);
+        return { code: 200, body: { account: publicAccount(await store.accountById(account.id)) } };
       }
       if (action === 'reset-password') {
         // The documented way back in when the answer is forgotten: Ahmed reads
@@ -567,10 +567,10 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
         // readable form.
         const temp = temporaryPassword();
         const pass = hashPassword(temp);
-        store.setAccountPassword(account.id, pass.hash, pass.salt);
-        store.deleteSessionsFor(account.id);
-        store.log('admin_reset', phone, 'admin');
-        return { code: 200, body: { temporaryPassword: temp, account: publicAccount(store.accountById(account.id)) } };
+        await store.setAccountPassword(account.id, pass.hash, pass.salt);
+        await store.deleteSessionsFor(account.id);
+        await store.log('admin_reset', phone, 'admin');
+        return { code: 200, body: { temporaryPassword: temp, account: publicAccount(await store.accountById(account.id)) } };
       }
       return fail(400, 'إجراء مش معروف');
     }
@@ -578,8 +578,8 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     return fail(404, 'not found');
   }
 
-  function adminComment(row) {
-    const author = store.accountById(row.account_id);
+  async function adminComment(row) {
+    const author = await store.accountById(row.account_id);
     return {
       id: row.id,
       matchId: row.match_id,
@@ -589,7 +589,7 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
       createdAt: row.created_at,
       status: row.status,
       hiddenReason: row.hidden_reason ?? null,
-      reports: row.reports ?? store.reportsFor(row.id),
+      reports: row.reports ?? await store.reportsFor(row.id),
       // The admin gets the number itself: a masked one cannot be banned, and
       // this payload only leaves the server behind ADMIN_TOKEN.
       phone: author?.phone ?? null,
@@ -609,13 +609,13 @@ export function createCommentsApi({ store, adminToken = process.env.ADMIN_TOKEN 
     if (req.method === 'POST' && p === '/api/auth/recover') return recover(req);
     if (req.method === 'GET' && p === '/api/auth/question') return questionFor(url);
     if (req.method === 'POST' && p === '/api/auth/logout') {
-      const auth = accountOf(req);
-      if (auth) store.deleteSession(auth.tokenHash);
+      const auth = await accountOf(req);
+      if (auth) await store.deleteSession(auth.tokenHash);
       return { code: 200, body: { ok: true } };
     }
 
     if (req.method === 'GET' && p === '/api/me') {
-      const auth = accountOf(req);
+      const auth = await accountOf(req);
       if (!auth) return fail(401, 'سجل دخول الأول', { code: 'auth_required' });
       return { code: 200, body: { user: publicAccount(auth.account) } };
     }

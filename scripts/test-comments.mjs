@@ -9,13 +9,38 @@
  * HTTP, and prints one line per check. Exit code 0 means every line passed.
  */
 import { spawn } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const PORT = 8899;
 const BASE = `http://127.0.0.1:${PORT}`;
 const DB = '/tmp/korva-comments-test.db';
 const ADMIN = 'test-admin-token-9f2';
+
+/**
+ * Run the same suite against Postgres when a database is offered.
+ *
+ * DATABASE_URL in the environment wins. KORVA_DB_FILE names a file holding the
+ * connection string, so the value never has to be typed into a command line.
+ * Either way the tables are emptied first: this suite creates fixed accounts,
+ * and a second run against the same database would collide with the first.
+ */
+const DB_URL = process.env.DATABASE_URL
+  ?? (process.env.KORVA_DB_FILE ? readFileSync(process.env.KORVA_DB_FILE, 'utf8').trim() : '');
+
+if (DB_URL) {
+  const { default: pg } = await import('pg');
+  const pool = new pg.Pool({ connectionString: DB_URL, ssl: { rejectUnauthorized: false }, max: 1 });
+  try {
+    await pool.query('TRUNCATE accounts, sessions, comments, reports, reactions, predictions, match_locks, mod_log RESTART IDENTITY CASCADE');
+    console.log('postgres: tables emptied for a clean run');
+  } catch (e) {
+    // The tables may not exist yet on a brand new database: the server creates them.
+    console.log('postgres: nothing to empty yet (' + String(e.message).slice(0, 60) + ')');
+  } finally {
+    await pool.end();
+  }
+}
 
 let passed = 0;
 let failed = 0;
@@ -41,7 +66,7 @@ for (const suffix of ['', '-wal', '-shm']) {
 
 const server = spawn('node', ['server/index.mjs'], {
   cwd: new URL('..', import.meta.url).pathname,
-  env: { ...process.env, PORT: String(PORT), COMMENTS_DB: DB, ADMIN_TOKEN: ADMIN, PITCHAPI_KEY: '', GOAL_API_KEY: '', FOOTBALL_DATA_KEY: '' },
+  env: { ...process.env, PORT: String(PORT), COMMENTS_DB: DB, ADMIN_TOKEN: ADMIN, PITCHAPI_KEY: '', GOAL_API_KEY: '', FOOTBALL_DATA_KEY: '', ...(DB_URL ? { DATABASE_URL: DB_URL } : {}) },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let serverLog = '';
@@ -59,6 +84,7 @@ try {
   }
   check('server boots and answers /health', up);
   if (!up) throw new Error('server did not start');
+  console.log(DB_URL ? 'running against postgres' : 'running against sqlite');
 
   const health = await call('GET', '/health');
   check('health still reports the feed', health.json?.ok === true);

@@ -1,0 +1,18 @@
+{
+  "name": "korva-feed-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "KORVA feed server: football data for the app, plus comments, reactions and predictions",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test:comments": "node scripts/test-comments.mjs",
+    "test:persistence": "node scripts/prove-persistence.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}

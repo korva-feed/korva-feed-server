@@ -111,7 +111,11 @@ const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
  * ADMIN_TOKEN is what protects /admin. Left unset, the admin API answers 503 and
  * says so, rather than serving an unguarded moderation page.
  */
-const commentsStore = openStore(process.env.COMMENTS_DB ?? './data/comments.db');
+const commentsStore = process.env.DATABASE_URL
+  // Loaded only when it is used, so a deployment without DATABASE_URL never
+  // needs the pg package installed: the SQLite path stays dependency-free.
+  ? await (await import('./comments-store-pg.mjs')).openPostgresStore(process.env.DATABASE_URL)
+  : openStore(process.env.COMMENTS_DB ?? './data/comments.db');
 
 /**
  * Where a match's kickoff comes from, for the prediction lock.
