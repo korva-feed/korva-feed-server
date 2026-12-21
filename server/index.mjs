@@ -123,6 +123,40 @@ function mergeDatasets(parts, errors) {
  * day assembler's on-demand list. Both providers are normalised to the same
  * dataset shape so a day can mix them.
  */
+/**
+ * One football-data.org competition, in the same shape /api/league returns.
+ *
+ * The big five are served by the day feed and the standings endpoint, so the
+ * app asks for their fixtures the same way it asks for any other league. There
+ * was no branch for them here: provider=pitchapi&id=pl went to PitchAPI, which
+ * answers 400, and the route turned that into a 502 - a dead fixtures tab.
+ *
+ * The fixtures come from the dataset the builder already holds (3 days back, 7
+ * forward), so this costs no vendor call while that cache is warm.
+ */
+async function footballLeagueBody(id, def) {
+  const key = `football-data:${id}`;
+  const hit = leagueCache.get(key);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.body;
+  const ds = await footballData();
+  const league = ds.leagues.find((l) => l.id === id) ?? {
+    id, name: L(def.name.ar, def.name.en), country: L(def.country.ar, def.country.en),
+    short: def.short, color: def.color, colorAlt: def.colorAlt, freeFeed: true,
+  };
+  const matches = (ds.matches ?? []).filter((m) => m.leagueId === id);
+  const teams = {};
+  for (const m of matches) for (const t of [m.homeId, m.awayId]) if (ds.teams?.[t]) teams[t] = ds.teams[t];
+  const body = {
+    leagues: [league], teams, matches,
+    details: Object.fromEntries(matches.map((m) => [m.id, ds.details?.[m.id] ?? { events: [], stats: null, lineups: null, h2h: [], ratings: [] }])),
+    standings: { [id]: ds.standings?.[id] ?? [] },
+    scorers: { [id]: ds.scorers?.[id] ?? [] },
+    players: {}, news: [], updatedAt: new Date().toISOString(), source: 'football-data.org',
+  };
+  leagueCache.set(key, { at: Date.now(), body });
+  return body;
+}
+
 async function leagueBody(provider, vendorId, def) {
   const key = `${provider}:${vendorId}`;
   const hit = leagueCache.get(key);
@@ -507,14 +541,28 @@ const server = http.createServer(async (req, res) => {
       short: (en || 'LG').replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
       color: '#121722', colorAlt: '#B7FF3C',
     };
-    if (provider !== 'pitchapi' && provider !== 'goalapi') return send(400, { error: 'unknown provider' });
+    const isFd = provider === 'football-data' || Boolean(CODES[vendorId]);
+    if (!isFd && provider !== 'pitchapi' && provider !== 'goalapi') return send(400, { error: 'unknown provider' });
+    if (isFd) {
+      if (!CODES[vendorId]) return send(404, { error: `unknown football-data competition: ${vendorId}` });
+      if (!KEY) return send(503, { error: 'server has no FOOTBALL_DATA_KEY configured' });
+      try {
+        return send(200, await footballLeagueBody(vendorId, def));
+      } catch (e) {
+        const message = String(e && e.message ? e.message : e);
+        if (/\b429\b/.test(message)) return send(429, { error: 'provider rate limit reached, try again shortly', retryable: true, retryAfterSeconds: 60 });
+        return send(502, { error: message });
+      }
+    }
     const hit = leagueCache.get(`${provider}:${vendorId}`);
     try {
       const body = await leagueBody(provider, vendorId, def);
       return send(200, body);
     } catch (e) {
+      const message = String(e && e.message ? e.message : e);
       if (hit) return send(200, { ...hit.body, stale: true });
-      return send(502, { error: String(e && e.message ? e.message : e) });
+      if (/^(pitchapi|goal-api) 4\d\d/.test(message)) return send(404, { error: `provider does not know this competition: ${message}` });
+      return send(502, { error: message });
     }
   }
 
