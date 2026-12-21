@@ -339,8 +339,11 @@ async function crossCompetitionH2H({ homeId, awayId, excludeId, fetchImpl, gate,
   }
   if (!meetings.length) return { matches: [], aggregate: { played: 0, homeWins: 0, awayWins: 0, draws: 0 }, window: null };
   meetings.sort((a, b) => String(b.utcDate ?? '').localeCompare(String(a.utcDate ?? '')));
+  // The aggregate is counted over the rows we send, never over a larger set, so
+  // the headline total always equals the list under it.
+  const shown = meetings.slice(0, 10);
   const aggregate = { played: 0, homeWins: 0, awayWins: 0, draws: 0 };
-  for (const m of meetings) {
+  for (const m of shown) {
     const hs = num(m.score?.fullTime?.home);
     const as = num(m.score?.fullTime?.away);
     if (hs === null || as === null) continue;
@@ -352,7 +355,7 @@ async function crossCompetitionH2H({ homeId, awayId, excludeId, fetchImpl, gate,
   }
   const dates = meetings.map((m) => String(m.utcDate ?? '').slice(0, 10)).filter(Boolean).sort();
   return {
-    matches: meetings.slice(0, 6),
+    matches: shown,
     aggregate,
     window: dates.length ? { from: dates[0], to: dates[dates.length - 1] } : null,
   };

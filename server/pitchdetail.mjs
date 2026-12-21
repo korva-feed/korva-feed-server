@@ -522,23 +522,40 @@ export async function fetchPitchH2H({ matchId, key, cache, fetchImpl = fetch, fi
     ? await cache.get(`h2h:${matchId}`, () => pitchGet(`/matches/${encodeURIComponent(matchId)}/h2h`, { key, fetchImpl }), { finished })
     : await pitchGet(`/matches/${encodeURIComponent(matchId)}/h2h`, { key, fetchImpl });
   if (!raw) return null;
-  const recent = (raw.recent_matches ?? []).map((m) => ({
-    date: m?.time_utc ?? null,
-    homeId: m?.home?.id ?? null,
-    awayId: m?.away?.id ?? null,
-    homeName: m?.home?.name ?? '',
-    awayName: m?.away?.name ?? '',
-    homeScore: Number.isFinite(Number(m?.score_home)) ? Number(m.score_home) : null,
-    awayScore: Number.isFinite(Number(m?.score_away)) ? Number(m.score_away) : null,
-    finished: m?.finished !== false,
-  }));
-  return {
-    aggregate: {
-      played: Number(raw.total_matches ?? recent.length) || 0,
-      homeWins: Number(raw.home_wins ?? 0) || 0,
-      awayWins: Number(raw.away_wins ?? 0) || 0,
-      draws: Number(raw.draws ?? 0) || 0,
-    },
-    recent,
-  };
+  const now = Date.now();
+  // Only played meetings: PitchAPI's recent list also carries the scheduled
+  // return fixture, and a future match with no result must never appear as a
+  // 0-0 in a rivalry list or count in the aggregate.
+  const recent = (raw.recent_matches ?? [])
+    .filter((m) => m?.finished !== false)
+    .filter((m) => Number.isFinite(Number(m?.score_home)) && Number.isFinite(Number(m?.score_away)))
+    .filter((m) => {
+      const t = new Date(m?.time_utc ?? 0).getTime();
+      return Number.isFinite(t) && t < now;
+    })
+    .map((m) => ({
+      date: m?.time_utc ?? null,
+      homeId: m?.home?.id ?? null,
+      awayId: m?.away?.id ?? null,
+      homeName: m?.home?.name ?? '',
+      awayName: m?.away?.name ?? '',
+      homeScore: Number(m.score_home),
+      awayScore: Number(m.score_away),
+      finished: true,
+    }));
+
+  // The aggregate is counted from the rows we actually send, so the headline can
+  // never disagree with the list under it.
+  const homeTeamId = raw.home_team?.id ?? null;
+  const aggregate = { played: 0, homeWins: 0, awayWins: 0, draws: 0 };
+  for (const m of recent) {
+    aggregate.played += 1;
+    if (m.homeScore === m.awayScore) aggregate.draws += 1;
+    else {
+      const winnerId = m.homeScore > m.awayScore ? m.homeId : m.awayId;
+      if (homeTeamId && winnerId === homeTeamId) aggregate.homeWins += 1;
+      else aggregate.awayWins += 1;
+    }
+  }
+  return { aggregate, recent };
 }
