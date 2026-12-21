@@ -119,6 +119,72 @@ export function mapKeyEvents(keyEvents, { sideOfTeamId }) {
 }
 
 /**
+ * The eleven statistics the stats tab shows, from the same summary response as
+ * the timeline.
+ *
+ * ESPN carries 28 per team; we take the ones a reader actually asks for. A row
+ * only exists when both clubs have a real number for it - a missing row is left
+ * out rather than filled with a zero, and if too few rows survive the whole card
+ * is withheld so the screen can say the source does not carry statistics.
+ */
+export const STAT_FIELDS = {
+  possession: 'possessionPct',
+  shots: 'totalShots',
+  shotsOnTarget: 'shotsOnTarget',
+  corners: 'wonCorners',
+  fouls: 'foulsCommitted',
+  offsides: 'offsides',
+  yellow: 'yellowCards',
+  red: 'redCards',
+  passes: 'totalPasses',
+  saves: 'saves',
+};
+
+export function mapBoxscore(boxscore, { sideOfTeamId }) {
+  const teams = boxscore?.teams ?? [];
+  const bySide = { home: null, away: null };
+  for (const t of teams) {
+    const side = sideOfTeamId(t?.team?.id);
+    if (side === 'home' || side === 'away') bySide[side] = t;
+  }
+  if (!bySide.home || !bySide.away) return null;
+  const value = (t, name) => {
+    const stat = (t?.statistics ?? []).find((s) => s?.name === name);
+    const n = Number(stat?.displayValue);
+    return Number.isFinite(n) ? n : null;
+  };
+  const rows = {};
+  for (const [key, field] of Object.entries(STAT_FIELDS)) {
+    let home = value(bySide.home, field);
+    let away = value(bySide.away, field);
+    if (home === null || away === null) continue;
+    rows[key] = [home, away];
+  }
+
+  // Pass accuracy is computed from the two pass counts the card also shows, not
+  // from ESPN's passPct: that field is rounded to two decimals (0.70 for 243 of
+  // 331, which is really 73.4%), so using it would print a number that
+  // contradicts the row directly above it. Falls back to passPct when the
+  // counts are missing.
+  const accurate = (t) => value(t, 'accuratePasses');
+  const total = (t) => value(t, 'totalPasses');
+  const pct = (t) => {
+    const a = accurate(t);
+    const b = total(t);
+    if (a !== null && b !== null && b > 0) return Math.round((a / b) * 1000) / 10;
+    const raw = value(t, 'passPct');
+    if (raw === null) return null;
+    return Math.round((raw <= 1 ? raw * 100 : raw) * 10) / 10;
+  };
+  const homePct = pct(bySide.home);
+  const awayPct = pct(bySide.away);
+  if (homePct !== null && awayPct !== null) rows.passAccuracy = [homePct, awayPct];
+  // Half a card is not a card: below six rows the screen says the source has
+  // none, which is true and better than three lonely numbers.
+  return Object.keys(rows).length >= 6 ? rows : null;
+}
+
+/**
  * Timeline cache. A finished match's events never change, so they are kept for
  * the life of the process; a live match is re-read at most once a minute. One
  * fetch per match view, no polling: ESPN publishes no rate limit and we are a
@@ -173,7 +239,9 @@ export async function buildEspnTimeline({
     const comps = event.competitions?.[0]?.competitors ?? [];
     const ids = new Map(comps.map((c) => [String(c.team?.id), c.homeAway]));
     const summary = await fetchSummary({ code, eventId: event.id, fetchImpl });
-    const events = mapKeyEvents(summary?.keyEvents ?? [], { sideOfTeamId: (id) => ids.get(String(id)) ?? null });
-    return { events, source: 'espn', espnEventId: event.id };
+    const sideOf = (id) => ids.get(String(id)) ?? null;
+    const events = mapKeyEvents(summary?.keyEvents ?? [], { sideOfTeamId: sideOf });
+    const stats = mapBoxscore(summary?.boxscore, { sideOfTeamId: sideOf });
+    return { events, stats, source: 'espn', espnEventId: event.id };
   }, { finished });
 }

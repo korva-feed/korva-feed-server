@@ -317,6 +317,7 @@ export async function buildMatchDetail({
   // the reader sees: it means the screen says the source publishes the score
   // only, which is true.
   let espnEvents = [];
+  let espnStats = null;
   let espnSource = 'none';
   if (ESPN_LEAGUES[league]) {
     try {
@@ -330,6 +331,7 @@ export async function buildMatchDetail({
         finished: mapped.meta.status === 'finished',
       });
       espnEvents = espn.events ?? [];
+      espnStats = espn.stats ?? null;
       espnSource = espn.source ?? 'none';
     } catch (e) {
       base.notes.push(`espn timeline unavailable: ${String(e?.message ?? e)}`);
@@ -407,7 +409,7 @@ export async function buildMatchDetail({
       [fixture.homeId]: appTeam(raw?.homeTeam),
       [fixture.awayId]: appTeam(raw?.awayTeam),
     },
-    detail: { ...mapped.detail, events: timeline, h2h, form },
+    detail: { ...mapped.detail, events: timeline, stats: espnStats, h2h, form },
     timelineSource: espnEvents.length ? 'espn' : 'none',
     // Head to head is only available when there is at least one past meeting to
     // show: an empty list that claims to be available is a lie the screen would
@@ -415,6 +417,7 @@ export async function buildMatchDetail({
     sections: {
       ...mapped.sections,
       events: espnEvents.length ? { available: true, source: 'espn' } : mapped.sections.events,
+      stats: espnStats ? { available: true, source: 'espn' } : mapped.sections.stats,
       h2h: h2h.length
         ? { available: true }
         : { available: false, reason: h2hAvailable ? 'no-meetings-this-season' : 'no-season-fixtures' },

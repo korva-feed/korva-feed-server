@@ -230,9 +230,6 @@ const FEED_TARGETS = {
 /** Official tables first, then computed ones. */
 const PROVIDER_RANK = { 'football-data': 0, goalapi: 1, pitchapi: 2 };
 
-/** Arabic competition name -> football-data id, for the big five. */
-const FD_BY_AR = Object.fromEntries(Object.entries(NAMES).map(([id, n]) => [n.ar, id]));
-
 const goalKeyFor = (vendorId) => GOAL_LEAGUES.find((l) => l.id === vendorId)?.key ?? vendorId;
 const pitchKeyFor = (vendorId) => PITCH_LEAGUES.find((l) => l.id === vendorId)?.key ?? vendorId;
 
@@ -256,16 +253,8 @@ async function standingsCandidates(id, provider, vendorId) {
   const out = [];
   const push = (c) => {
     if (!c || !c.provider || !c.vendorId) return;
-    const found = out.find((x) => x.provider === c.provider && x.vendorId === c.vendorId);
-    if (found) {
-      // A later row can know more than the bare id did: the catalogue carries
-      // the display name, country and logo that the id alone does not.
-      for (const k of ['name', 'country', 'logoUrl', 'code', 'key']) {
-        if (found[k] === undefined && c[k] !== undefined) found[k] = c[k];
-      }
-      return;
-    }
-    out.push({ ...c });
+    if (out.some((x) => x.provider === c.provider && x.vendorId === c.vendorId)) return;
+    out.push(c);
   };
 
   if (provider && vendorId) {
@@ -304,16 +293,6 @@ async function standingsCandidates(id, provider, vendorId) {
       }
     }
   } catch { /* the fixed ids above still answer when the catalogue is down */ }
-
-  // The big five are served from football-data.org by the day feed, and only
-  // football-data publishes their scorers. A catalogue row naming the Premier
-  // League (PitchAPI lists it too) must open that table and those scorers, not
-  // a computed table with no scorers at all. Matched on the Arabic name, which
-  // the catalogue gives by country, so Brazil's Serie A is not Italy's.
-  for (const cand of [...out]) {
-    const fd = cand.name?.ar ? FD_BY_AR[cand.name.ar] : null;
-    if (fd) push({ provider: 'football-data', vendorId: fd, key: fd, code: CODES[fd], name: NAMES[fd], country: COUNTRIES[fd] });
-  }
 
   return out.sort((a, b) => (PROVIDER_RANK[a.provider] ?? 9) - (PROVIDER_RANK[b.provider] ?? 9));
 }
@@ -723,7 +702,13 @@ const server = http.createServer(async (req, res) => {
     const force = url.searchParams.get('force') === '1';
     const hit = matchDetailCache.get(id);
     // A finished match never changes again; a live one changes every minute.
-    const ttl = hit?.body?.meta?.status === 'finished' ? 6 * 60 * 60_000 : 60_000;
+    // A finished match with a timeline never changes, so it is cached for six
+    // hours. A finished match WITHOUT one must not be: ESPN can miss a fixture
+    // once and answer the next time, and caching that miss for six hours is
+    // what made the timeline disappear on a live server while the same code
+    // worked a minute later. Two minutes, then try again.
+    const noTimeline = hit?.body?.timelineSource === 'none';
+    const ttl = hit?.body?.meta?.status === 'finished' && !noTimeline ? 6 * 60 * 60_000 : noTimeline ? 2 * 60_000 : 60_000;
     if (hit && !force && Date.now() - hit.at < ttl) return send(200, { ...hit.body, cached: true });
     try {
       const body = await buildMatchDetail({ id, leagueId, key: KEY, gate: fdGate, seasonCache });
@@ -746,6 +731,7 @@ const server = http.createServer(async (req, res) => {
       return send(502, { error: message });
     }
   }
+
   if (url.pathname !== '/api/dataset') return send(404, { error: 'not found' });
   if (!KEY) return send(503, { error: 'server has no FOOTBALL_DATA_KEY configured' });
 
