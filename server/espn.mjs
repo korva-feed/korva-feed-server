@@ -226,6 +226,40 @@ export async function fetchSummary({ code, eventId, fetchImpl = fetch }) {
  * Returns { events, source, espnEventId } or throws; the caller decides what a
  * throw means (it always means the honest sentence, never an error card).
  */
+/**
+ * ESPN's head-to-head block -> our h2h rows.
+ *
+ * `seasonseries` is the series between these two clubs: a list of previous
+ * meetings, newest first, each with the two competitors and their scores. Only
+ * finished meetings are used, and a row with no score is dropped rather than
+ * shown as 0-0.
+ */
+export function mapHeadToHead(summary) {
+  const series = Array.isArray(summary?.seasonseries) ? summary.seasonseries : [];
+  const rows = [];
+  for (const block of series) {
+    for (const e of block?.events ?? []) {
+      const state = e?.statusType?.state ?? e?.status?.type?.state;
+      if (state && state !== 'post') continue;
+      const comps = e?.competitions?.[0]?.competitors ?? [];
+      const home = comps.find((c) => c?.homeAway === 'home');
+      const away = comps.find((c) => c?.homeAway === 'away');
+      if (!home || !away) continue;
+      const hs = Number(home.score);
+      const as = Number(away.score);
+      if (!Number.isFinite(hs) || !Number.isFinite(as)) continue;
+      rows.push({
+        date: e.date ?? null,
+        homeName: home.team?.displayName ?? '',
+        awayName: away.team?.displayName ?? '',
+        homeScore: hs,
+        awayScore: as,
+      });
+    }
+  }
+  return rows;
+}
+
 export async function buildEspnTimeline({
   leagueId, kickoff, homeName, awayName, fetchImpl = fetch, cache = createEspnCache(), finished = false,
 } = {}) {
@@ -242,6 +276,9 @@ export async function buildEspnTimeline({
     const sideOf = (id) => ids.get(String(id)) ?? null;
     const events = mapKeyEvents(summary?.keyEvents ?? [], { sideOfTeamId: sideOf });
     const stats = mapBoxscore(summary?.boxscore, { sideOfTeamId: sideOf });
-    return { events, stats, source: 'espn', espnEventId: event.id };
+    // ESPN carries the two clubs' previous meetings in the same payload, so a
+    // match whose own provider publishes no head-to-head still has one.
+    const headToHead = mapHeadToHead(summary);
+    return { events, stats, headToHead, source: 'espn', espnEventId: event.id };
   }, { finished });
 }

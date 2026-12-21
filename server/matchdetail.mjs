@@ -687,7 +687,8 @@ async function buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitch
   }
 
   const upcoming = status === 'upcoming';
-  const events = pd.events ?? [];
+  let events = pd.events ?? [];
+  let eventsSource = events.length ? 'pitchapi' : 'none';
   const fixture = {
     id, leagueId: league, homeId, awayId,
     kickoff: hint.kickoff ?? m.kickoff ?? null,
@@ -698,6 +699,36 @@ async function buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitch
     round: L(m.round ? `الجولة ${m.round}` : '', m.round ? `Matchday ${m.round}` : ''),
     venue: venueLabel(m.venue || hint.venue),
   };
+  // A twin with no events is not the same as a match with no events: the same
+  // fixture is on ESPN, which is where /api/live gets its timeline for the big
+  // five. Asking here is what stops the detail screen from saying "this source
+  // has no events" while the live screen beside it shows them.
+  if (!events.length && ESPN_LEAGUES[league]) {
+    try {
+      const espn = await buildEspnTimeline({
+        leagueId: league,
+        kickoff: hint.kickoff ?? m.kickoff,
+        homeName: hint.homeName || m.homeTeam?.name,
+        awayName: hint.awayName || m.awayTeam?.name,
+        fetchImpl,
+        finished: status === 'finished',
+      });
+      if ((espn?.events ?? []).length) {
+        events = espn.events;
+        eventsSource = 'espn';
+        notes.push(`events from espn: ${events.length}`);
+      }
+      if (!h2h.length && (espn?.headToHead ?? []).length) {
+        const sideOf = (name) => (nameScore(name, hint.homeName) >= nameScore(name, hint.awayName) ? homeId : awayId);
+        h2h = espn.headToHead.map((r) => h2hRow({
+          date: r.date, homeName: r.homeName, awayName: r.awayName,
+          homeId: sideOf(r.homeName), awayId: sideOf(r.awayName),
+          homeScore: r.homeScore, awayScore: r.awayScore, competition: { ar: null, en: null },
+        }));
+        notes.push(`head to head from espn: ${h2h.length}`);
+      }
+    } catch { /* the honest empty stands */ }
+  }
   const startYear = season ? Number(String(season).slice(0, 4)) : null;
   // Ratings and Arabic names, on the path that actually serves a rate-limited
   // football-data match from the PitchAPI twin. This return used to skip them
@@ -735,12 +766,12 @@ async function buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitch
       h2h, h2hAggregate, h2hWindow: null, form,
       ...(twinRatingReport?.suspicious?.length ? { ratingFlags: twinRatingReport.suspicious } : {}),
     },
-    timelineSource: events.length ? 'pitchapi' : 'none',
+    timelineSource: eventsSource,
     timelineReconciled: pd.reconciled ?? null,
     sections: {
       ...SECTIONS_EMPTY,
       ...(pd.sections ?? {}),
-      events: events.length ? { available: true, source: 'pitchapi' } : SECTIONS_EMPTY.events,
+      events: events.length ? { available: true, source: eventsSource } : SECTIONS_EMPTY.events,
       stats: pd.stats ? { available: true, source: 'pitchapi' } : SECTIONS_EMPTY.stats,
       lineups: pd.lineups ? { available: true, source: 'pitchapi' } : SECTIONS_EMPTY.lineups,
       h2h: h2h.length ? { available: true } : { available: false, reason: 'source-unavailable' },
@@ -1088,6 +1119,7 @@ export async function buildMatchDetail({
 
   let espnEvents = [];
   let espnStats = null;
+  let espnHeadToHead = [];
   let espnSource = 'none';
   if (!pitchEvents.length && ESPN_LEAGUES[league]) {
     try {
@@ -1102,6 +1134,7 @@ export async function buildMatchDetail({
       });
       espnEvents = espn.events ?? [];
       espnStats = espn.stats ?? null;
+      espnHeadToHead = espn.headToHead ?? [];
       espnSource = espn.source ?? 'none';
     } catch (e) {
       base.notes.push(`espn timeline unavailable: ${String(e?.message ?? e)}`);
@@ -1227,6 +1260,33 @@ export async function buildMatchDetail({
       h2hAggregate = pair.aggregate;
       h2hWindow = pair.window;
       h2hAvailable = true;
+    }
+    // ESPN carries the two clubs' previous meetings in the same payload as the
+    // timeline. A big-five fixture whose own providers publish no head-to-head
+    // used to say "no old meetings" while ESPN held five of them, so this is the
+    // last route before that message, and it costs no extra call.
+    if (!h2hAvailable && espnHeadToHead.length) {
+      const sideIdOf = (name) => {
+        const n = String(name ?? '').toLowerCase();
+        const home = String(raw?.homeTeam?.name ?? '').toLowerCase();
+        const away = String(raw?.awayTeam?.name ?? '').toLowerCase();
+        if (!n) return appTeamId(league, raw?.awayTeam?.id);
+        return n === home || home.includes(n) || n.includes(home.split(' ')[0])
+          ? appTeamId(league, raw?.homeTeam?.id)
+          : appTeamId(league, raw?.awayTeam?.id);
+      };
+      h2h = espnHeadToHead.map((r) => h2hRow({
+        date: r.date,
+        homeName: r.homeName,
+        awayName: r.awayName,
+        homeId: sideIdOf(r.homeName),
+        awayId: sideIdOf(r.awayName),
+        homeScore: r.homeScore,
+        awayScore: r.awayScore,
+        competition: { ar: null, en: null },
+      }));
+      h2hAvailable = h2h.length > 0;
+      if (h2hAvailable) base.notes.push(`head to head from espn: ${h2h.length}`);
     }
     // The last-five strip is its own feature: when the twin answered the h2h, the
     // club lists were never fetched, so fetch them for the form alone. Two cached
