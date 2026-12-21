@@ -293,7 +293,12 @@ export function mapLeagueRow(row, provider) {
   let baseAr = ownCountry ? leagueNameAr(en, countryEn, countryAr) : (meta?.ar ?? leagueNameAr(en, countryEn, countryAr));
   // leagueNameAr returns the English name when it has no mapping; a generic
   // competition name ("Cup") is still better Arabic than the vendor string.
-  if (baseAr === String(en) && meta?.ar) baseAr = meta.ar;
+  // The competition's Arabic name from the table is only used when the table's
+  // country agrees with the row's. "Serie B" is Italy's second division and
+  // Brazil's, and the table's answer for the bare name put Italy's Arabic on a
+  // row whose clubs are all Brazilian.
+  const metaAgrees = !countryEn || !meta?.country || norm(meta.country) === norm(countryEn);
+  if (baseAr === String(en) && meta?.ar && metaAgrees) baseAr = meta.ar;
   const ar = countryCupName(baseAr, countryAr);
   return {
     id: `${provider === 'pitchapi' ? 'pa' : 'go'}-${id}`,

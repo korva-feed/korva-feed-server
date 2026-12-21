@@ -159,14 +159,10 @@ export function roundsFromMatches(matches = []) {
  * requests a cup the same way it requests a league.
  */
 export const CUPS = [
-  {
-    // `key` is the id the adapter builds its match ids from: PitchAPI keys a
-    // competition by its vendor id when it is not one of the two leagues the
-    // adapter carries by name, which is how the app already knows these ids.
-    key: 'l_0bfbkO', provider: 'pitchapi', vendorId: 'l_0bfbkO', id: 'pa-l_0bfbkO',
-    name: L('دوري أبطال أوروبا', 'Champions League'), country: L('أوروبا', 'Europe'),
-    short: 'UCL', color: '#0B1E5A', colorAlt: '#C9A227',
-  },
+  // The Champions League is deliberately NOT here yet. It is a cup, but it has
+  // no rounds: its provider sends no round field at all, and marking it a cup
+  // would take away its table in the app and put nothing in its place. It stays
+  // a league until there is a rounds list to flip it with.
   {
     key: 'l_1XLtP0', provider: 'pitchapi', vendorId: 'l_1XLtP0', id: 'pa-l_1XLtP0',
     name: L('كأس العالم', 'World Cup'), country: L('العالم', 'World'),
