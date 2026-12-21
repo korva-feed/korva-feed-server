@@ -37,8 +37,29 @@
  *                                server can serve, grouped by competition in
  *                                display order, assembled once per cache window
  *                                (60s). The app renders a full day in one call.
+ *
+ *   Live comments on match events (see comments-api.mjs):
+ *   POST /api/auth/signup     -> name, phone, password, one security question
+ *   POST /api/auth/login      -> phone, password
+ *   POST /api/auth/recover    -> phone, security answer, new password
+ *   GET  /api/auth/question   -> the question to show for a number
+ *   POST /api/auth/logout     -> ends this session
+ *   GET  /api/me              -> the signed-in account, phone masked
+ *   POST /api/comments        -> one comment on a match, optionally on an event
+ *   GET  /api/comments        -> ?match=&event=&since=&limit=, for polling
+ *   GET  /api/comments/summary-> counts per event, for the badge on a row
+ *   POST /api/comments/:id/report
+ *   GET  /admin               -> Ahmed's moderation page
+ *   /api/admin/*              -> the same, as JSON, behind ADMIN_TOKEN
+ *
+ * Comments are stored in SQLite (comments-store.mjs). On the Render free plan
+ * the filesystem is ephemeral, so the thread is lost on a redeploy, a restart
+ * or a spin-down. That is a known limit of this release, not a bug.
  */
 import http from 'node:http';
+import { openStore } from './comments-store.mjs';
+import { createCommentsApi } from './comments-api.mjs';
+import { ADMIN_HTML } from './comments-admin-page.mjs';
 import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs';
 import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
 import { pitchSaudiPart } from './ksa-fallback.mjs';
@@ -78,6 +99,26 @@ import { findArabicName } from './player-names.mjs';
 import { vendorSignal } from './timeout.mjs';
 
 const KEY = process.env.FOOTBALL_DATA_KEY ?? '';
+
+/**
+ * Comments: one store, one router, created once at boot.
+ *
+ * ADMIN_TOKEN is what protects /admin. Left unset, the admin API answers 503 and
+ * says so, rather than serving an unguarded moderation page.
+ */
+const commentsStore = openStore(process.env.COMMENTS_DB ?? './data/comments.db');
+const commentsApi = createCommentsApi({ store: commentsStore, adminToken: process.env.ADMIN_TOKEN ?? '' });
+
+/**
+ * Where the feed routes go when this box holds no vendor key.
+ *
+ * The keys live on the deployed server, not on a laptop, so a local run of the
+ * comments stack would otherwise have no matches to comment on. Set
+ * FEED_UPSTREAM=https://korva-feed-server.onrender.com and every feed route is
+ * forwarded to a deployment that has the keys, while the comments stay local.
+ * Empty in production, where this server is the one with the keys.
+ */
+const FEED_UPSTREAM = (process.env.FEED_UPSTREAM ?? '').replace(/\/$/, '');
 const PITCH_KEY = process.env.PITCHAPI_KEY ?? '';
 const GOAL_KEY = process.env.GOAL_API_KEY ?? '';
 const PORT = Number(process.env.PORT ?? 8787);
@@ -653,18 +694,55 @@ const server = http.createServer(async (req, res) => {
   // a route handler.
   const CORS = {
     'access-control-allow-origin': '*',
-    'access-control-allow-methods': 'GET,OPTIONS',
-    'access-control-allow-headers': 'content-type,accept',
+    // Comments are posted, so the preflight has to allow POST and the two
+    // headers the app sends with it: its session, and the admin's token.
+    'access-control-allow-methods': 'GET,POST,OPTIONS',
+    'access-control-allow-headers': 'content-type,accept,authorization,x-admin-token',
     'access-control-max-age': '86400',
   };
-  const send = (code, body) => {
-    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', ...CORS });
+  const send = (code, body, extra = {}) => {
+    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', ...CORS, ...extra });
     res.end(JSON.stringify(body));
   };
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, CORS);
     return res.end();
+  }
+
+  if (url.pathname === '/admin' || url.pathname === '/admin/') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...CORS });
+    return res.end(ADMIN_HTML);
+  }
+
+  // Comments, accounts and the admin API. Ours end to end: no vendor is called,
+  // so a busy match thread never spends the feed's request budget.
+  if (/^\/api\/(auth|admin)\//.test(url.pathname) || /^\/api\/comments(\/|$)/.test(url.pathname) || url.pathname === '/api/me') {
+    const result = await commentsApi.handle(req, res, url);
+    if (!result) return send(404, { error: 'not found' });
+    return send(result.code, result.body, result.headers ?? {});
+  }
+
+  // A box without the vendor keys forwards the feed to a deployment that has
+  // them. Comments are already answered above and never leave this process.
+  if (FEED_UPSTREAM && req.method === 'GET') {
+    try {
+      const upstream = await fetch(`${FEED_UPSTREAM}${url.pathname}${url.search}`, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(90_000),
+      });
+      const body = await upstream.text();
+      const retryAfter = upstream.headers.get('retry-after');
+      if (upstream.status >= 400) console.log(`[upstream] ${req.method} ${url.pathname}${url.search} -> ${upstream.status}`);
+      res.writeHead(upstream.status, {
+        'content-type': upstream.headers.get('content-type') ?? 'application/json; charset=utf-8',
+        ...CORS,
+        ...(retryAfter ? { 'retry-after': retryAfter } : {}),
+      });
+      return res.end(body);
+    } catch (e) {
+      return send(502, { error: `upstream feed failed: ${String(e?.message ?? e)}` });
+    }
   }
 
   if (url.pathname === '/health') {
