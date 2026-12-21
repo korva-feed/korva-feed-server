@@ -338,6 +338,39 @@ export async function buildMatchDetail({
     }
   }
 
+  /**
+   * The guard: the header score comes from football-data and is the number we
+   * trust. If the goals we are about to draw do not add up to it, the timeline
+   * is wrong somewhere - a penalty the feed marked as scored that was not, a
+   * disallowed goal, a missing event - and a screen that contradicts its own
+   * header is worse than a shorter timeline. So the side that does not add up
+   * loses its goal events, and the reason is recorded.
+   */
+  const ftScore = raw?.score?.fullTime ?? {};
+  const finalHome = fdStatus(raw?.status) === 'upcoming' ? null : num(ftScore.home);
+  const finalAway = fdStatus(raw?.status) === 'upcoming' ? null : num(ftScore.away);
+  let reconciled = null;
+  if (espnEvents.length && finalHome !== null && finalAway !== null) {
+    // ESPN credits an own goal to the team it counts for, the same way
+    // football-data does, so every goal type counts for its own side.
+    const counted = (side) => espnEvents
+      .filter((e) => (e.type === 'goal' || e.type === 'penalty' || e.type === 'own-goal') && e.side === side).length;
+    const home = counted('home');
+    const away = counted('away');
+    if (home !== finalHome || away !== finalAway) {
+      const bad = new Set();
+      if (home !== finalHome) bad.add('home');
+      if (away !== finalAway) bad.add('away');
+      const before = espnEvents.length;
+      espnEvents = espnEvents.filter((e) => {
+        if ((e.type === 'goal' || e.type === 'penalty' || e.type === 'own-goal') && bad.has(e.side)) return false;
+        return true;
+      });
+      reconciled = { finalHome, finalAway, counted: { home, away }, dropped: before - espnEvents.length };
+      base.notes.push(`timeline did not add up (${home}-${away} against ${finalHome}-${finalAway}); dropped ${before - espnEvents.length} goal events`);
+    }
+  }
+
   let h2h = [];
   let form = [];
   let h2hAvailable = false;
@@ -357,16 +390,15 @@ export async function buildMatchDetail({
 
   // Interleave ESPN's events with the half-time and full-time markers so the
   // list reads in order and the break lines stay where they belong.
-  const markers = mapped.detail.events.filter((e) => e.type === 'ht' || e.type === 'ft');
+  const markers = mapped.detail.events
+    .filter((e) => e.type === 'ht' || e.type === 'ft')
+    // The half-time line belongs after every first-half event, including one in
+    // 45+4, and the full-time line after everything.
+    .map((e) => ({ ...e, sortKey: e.type === 'ht' ? 45.95 : 90.95 }));
   // ESPN's events when it has them; otherwise whatever the score provider gave
   // us, which on this plan is the break markers and nothing else.
   const timeline = espnEvents.length
-    ? [...espnEvents, ...markers].sort((a, b) => {
-      const d = (a.minute ?? 999) - (b.minute ?? 999);
-      if (d !== 0) return d;
-      const order = { ht: 0, ft: 1 };
-      return (order[a.type] ?? 2) - (order[b.type] ?? 2);
-    })
+    ? [...espnEvents, ...markers].sort((a, b) => (a.sortKey ?? 999) - (b.sortKey ?? 999))
     : mapped.detail.events;
 
   // The fixture itself, in the app's own shape, so a deep link to a match the
@@ -411,6 +443,7 @@ export async function buildMatchDetail({
     },
     detail: { ...mapped.detail, events: timeline, stats: espnStats, h2h, form },
     timelineSource: espnEvents.length ? 'espn' : 'none',
+    timelineReconciled: reconciled,
     // Head to head is only available when there is at least one past meeting to
     // show: an empty list that claims to be available is a lie the screen would
     // repeat back to the reader.
