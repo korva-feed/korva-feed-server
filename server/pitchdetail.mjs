@@ -29,7 +29,6 @@
  *  3. A missing row is left out, never filled with a zero.
  */
 import { vendorSignal } from './timeout.mjs';
-import { findScorerPhoto } from './scorer-photos.mjs';
 import { applyArabicPlayerNames } from './player-names-ar.mjs';
 import { readFileSync } from 'node:fs';
 
@@ -261,54 +260,28 @@ export function mapPitchSide(side, which) {
  * out is left as a silhouette for this read and picked up the next time the
  * player appears.
  */
-const LINEUP_PHOTO_TTL_MS = 7 * 24 * 60 * 60_000;
-const lineupPhotoCache = new Map();
-
-export async function fillLineupPhotos(lineups, { homeClub = '', awayClub = '', fetchImpl = fetch, budgetMs = 3000, concurrency = 4 } = {}) {
+/**
+ * Photos for the eleven, from the vendor's own portraits only.
+ *
+ * Two sources, both PitchAPI: the harvested table (scripts/harvest-player-photos.mjs)
+ * and the event payload, which is merged before this runs. There is deliberately
+ * no network lookup here. The only thing such a lookup could still return is a
+ * Wikimedia Commons face, and a Commons file needs its author and licence shown
+ * beside the image; the pitch has no line to put it on, and a face shown without
+ * its credit is not a face we may show. A player with no portrait keeps the
+ * silhouette the app already draws.
+ */
+export function fillLineupPhotos(lineups) {
   if (!Array.isArray(lineups) || !lineups.length) return lineups;
-  const deadline = Date.now() + budgetMs;
-  const jobs = [];
+  const table = playerPhotos();
+  if (!table.size) return lineups;
   for (const side of lineups) {
-    const club = side.side === 'home' ? homeClub : awayClub;
-    if (!club) continue;
     for (const p of [...(side.starters ?? []), ...(side.bench ?? [])]) {
-      if (p.photoUrl || !p.name?.en) continue;
-      jobs.push({ side: side.side, player: p, club });
+      if (p.photoUrl || !p.playerId) continue;
+      const known = table.get(p.playerId);
+      if (known) p.photoUrl = known;
     }
   }
-  if (!jobs.length) return lineups;
-
-  const table = playerPhotos();
-  const resolveOne = async ({ player, club }) => {
-    // The harvested table first: same player id, same vendor, no request.
-    const known = table.get(player.playerId);
-    if (known) { player.photoUrl = known; return; }
-    const key = `${player.playerId}|${String(club).toLowerCase()}`;
-    const hit = lineupPhotoCache.get(key);
-    if (hit && Date.now() - hit.at < LINEUP_PHOTO_TTL_MS) {
-      if (hit.url) player.photoUrl = hit.url;
-      return;
-    }
-    if (Date.now() > deadline) return;
-    let photo = null;
-    try {
-      photo = await findScorerPhoto({ name: player.name.en, club, fetchImpl });
-    } catch {
-      photo = null;
-    }
-    if (lineupPhotoCache.size > 4000) lineupPhotoCache.clear();
-    lineupPhotoCache.set(key, { at: Date.now(), url: photo?.url ?? null });
-    if (photo?.url) player.photoUrl = photo.url;
-  };
-
-  const queue = [...jobs];
-  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-    while (queue.length) {
-      const job = queue.shift();
-      if (!job || Date.now() > deadline) return;
-      await resolveOne(job);
-    }
-  }));
   return lineups;
 }
 
@@ -407,11 +380,7 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
 
   // The rest of the eleven, from the scorer-photo lookup, matched on name and club.
   if (lineups) {
-    lineups = await fillLineupPhotos(lineups, {
-      homeClub: lineupsRaw?.home_team?.name ?? '',
-      awayClub: lineupsRaw?.away_team?.name ?? '',
-      fetchImpl,
-    });
+    lineups = fillLineupPhotos(lineups);
   }
 
   /**

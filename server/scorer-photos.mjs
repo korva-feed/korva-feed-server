@@ -128,12 +128,6 @@ export async function findGoalPlayer({ name, vendorTeamId, goalKey, fetchImpl = 
   return { fullName: String(hits[0].name ?? ''), image: hits[0].image ?? null, id: hits[0].id ?? null };
 }
 
-export async function findGoalPhoto({ name, vendorTeamId, goalKey, fetchImpl = fetch } = {}) {
-  const player = await findGoalPlayer({ name, vendorTeamId, goalKey, fetchImpl });
-  if (!player?.image) return null;
-  return { url: String(player.image), source: 'goal-api', playerId: player.id ?? null };
-}
-
 /**
  * Resolve a player to one Wikipedia entity, with the guards that keep a wrong
  * person out: the page title must carry the player's surname, the page must
@@ -193,11 +187,12 @@ export async function findScorerPhoto({ name, club, vendorTeamId = null, goalKey
   if (hit && Date.now() - hit.at < 7 * 24 * 60 * 60_000) return hit.photo;
 
   let photo = null;
-  try {
-    photo = await findGoalPhoto({ name, vendorTeamId, goalKey, fetchImpl });
-  } catch {
-    photo = null;
-  }
+  // GOAL's own player photos are deliberately not used. Section 7 of their terms
+  // says images are for identification, that they own nothing, and that
+  // "displaying them in your application, website, or product may require
+  // separate authorization or licensing from those rights holders" - which is a
+  // permission we cannot get for each photographer. A row with no face beats a
+  // face published on a maybe, so the chain starts at Commons.
   // TheSportsDB was the third source and is deliberately gone. Its terms keep
   // the free key to development and testing ("publishing an app that uses the
   // API on an app store requires a Premium or Business subscription") and bar
