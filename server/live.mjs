@@ -90,8 +90,14 @@ export function createLiveHub({ fetchOne, now = () => Date.now(), ...options } =
       return { id, pending: true, catchingUp: true, stale: true, ageMs: null, error: e?.error ?? null };
     }
     const ageMs = t - e.at;
+    // A minute computed from kick-off is recomputed on read: the snapshot is a
+    // stored body, and a stored clock would freeze between refreshes, which is
+    // the one thing a live screen cannot do.
+    const body = e.body.minuteComputed && (e.body.status === 'live' || e.body.status === 'ht')
+      ? { ...e.body, ...minuteFor({ kickoff: e.body.kickoff, status: e.body.status, now: t }) }
+      : e.body;
     return {
-      ...e.body,
+      ...body,
       ageMs,
       stale: ageMs > cfg.staleAfterMs,
       catchingUp: Boolean(e.error) || ageMs > cfg.staleAfterMs,

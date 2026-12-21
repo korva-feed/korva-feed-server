@@ -728,7 +728,10 @@ async function fdLiveMatch(id) {
   if (!KEY) throw new Error('server has no FOOTBALL_DATA_KEY configured');
   const hint = fdFixtureHint(id);
   const scope = hint?.leagueId ?? '*';
-  await fdGate(scope);
+  // The live refresher queues for a slot instead of being refused: a match in
+  // play is the one caller that must not lose its turn to the day build, and
+  // waiting a few seconds here costs a snapshot's freshness, not a screen.
+  await fdGate(scope, { wait: true, maxWaitMs: 8_000 });
   const res = await fetch(`https://api.football-data.org/v4/matches/${encodeURIComponent(String(id).replace(/^fd-/, ''))}`, {
     headers: { 'X-Auth-Token': KEY },
     signal: vendorSignal(),
