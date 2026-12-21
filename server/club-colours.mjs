@@ -51,11 +51,17 @@ export function clubColour(team) {
  * rest untouched. Called where team objects are assembled, so the day feed, the
  * table and the match card all carry the same pair.
  */
+export const NEUTRAL_COLOURS = ['#2A3140', '#121722'];
+
 export function applyClubColours(teams) {
   if (!teams || typeof teams !== 'object') return teams;
   for (const team of Object.values(teams)) {
     const c = clubColour(team);
-    if (c) team.colors = [c.primary, c.alt];
+    // Every club gets a decision, not just the verified ones: a verified club
+    // gets its real pair, and a club with no verified row gets the neutral pair.
+    // Leaving the old palette in place for the rest would have drawn a confident
+    // ring for a colour nobody checked, which is the one thing this must not do.
+    team.colors = c ? [c.primary, c.alt] : [...NEUTRAL_COLOURS];
   }
   return teams;
 }
