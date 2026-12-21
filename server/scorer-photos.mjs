@@ -135,32 +135,6 @@ export async function findGoalPhoto({ name, vendorTeamId, goalKey, fetchImpl = f
 }
 
 /**
- * TheSportsDB: a free, no-signup photo source with real player photographs. The
- * public test key "123" is the one their own error message names as the free
- * key; nothing is charged per call and no account is needed.
- *
- * A candidate is accepted only when the entry is a footballer AND its club field
- * names the club the scorer row names. Two players with the same name therefore
- * do not resolve: if more than one candidate matches the club, the row is left
- * without a photo.
- */
-export async function findSportsDbPhoto({ name, club, fetchImpl = fetch } = {}) {
-  const body = await jget(`https://www.thesportsdb.com/api/v1/json/123/searchplayers.php?p=${encodeURIComponent(name)}`, fetchImpl);
-  const players = Array.isArray(body?.player) ? body.player : [];
-  const want = tokens(club).filter((t) => t.length > 3);
-  const hits = players.filter((p) => {
-    if (String(p?.strSport ?? '').toLowerCase() !== 'soccer') return false;
-    if (!p?.strThumb) return false;
-    if (!want.length) return false;
-    const have = tokens(`${p.strTeam ?? ''} ${p.strTeam2 ?? ''}`);
-    return want.every((w) => have.includes(w));
-  });
-  if (hits.length !== 1) return null;
-  const p = hits[0];
-  return { url: String(p.strThumb).replace(/\\/g, ''), source: 'thesportsdb', playerId: p.idPlayer ?? null };
-}
-
-/**
  * Resolve a player to one Wikipedia entity, with the guards that keep a wrong
  * person out: the page title must carry the player's surname, the page must
  * describe a footballer, and the club the row names must appear either in
@@ -224,11 +198,12 @@ export async function findScorerPhoto({ name, club, vendorTeamId = null, goalKey
   } catch {
     photo = null;
   }
-  if (!photo) try {
-    photo = await findSportsDbPhoto({ name, club, fetchImpl });
-  } catch {
-    photo = null;
-  }
+  // TheSportsDB was the third source and is deliberately gone. Its terms keep
+  // the free key to development and testing ("publishing an app that uses the
+  // API on an app store requires a Premium or Business subscription") and bar
+  // artwork whose Creative Commons status is unconfirmed from public use,
+  // published websites included. A face is not worth shipping outside a source's
+  // terms, so the row falls through to Commons, and to initials if that misses.
   if (!photo) try {
     const entity = await resolveWikiEntity({ name, club, fetchImpl });
     const thumb = entity?.summary?.thumbnail?.source ?? '';
