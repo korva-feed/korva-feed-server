@@ -570,6 +570,7 @@ async function buildFromPitchSaudi({ id, leagueId, pitchKey, fetchImpl, pitchCac
     detail: {
       ...emptyDetail(), events, stats: pd.stats ?? null, lineups: pd.lineups ?? null,
       h2h, h2hAggregate, h2hWindow: null, form,
+      ...(twinRatingReport?.suspicious?.length ? { ratingFlags: twinRatingReport.suspicious } : {}),
     },
     timelineSource: events.length ? 'pitchapi' : 'none',
     timelineReconciled: pd.reconciled ?? null,
@@ -678,6 +679,27 @@ async function buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitch
     venue: venueLabel(m.venue || hint.venue),
   };
   const startYear = season ? Number(String(season).slice(0, 4)) : null;
+  // Ratings and Arabic names, on the path that actually serves a rate-limited
+  // football-data match from the PitchAPI twin. This return used to skip them
+  // entirely, which is why a Premier League card came back with lineups and no
+  // numbers while the same payload replayed by hand had eleven per side.
+  let twinRatingReport = null;
+  if (pd.lineups) {
+    try {
+      twinRatingReport = await attachTifoRatings({
+        leagueKey: league,
+        kickoff: hint.kickoff ?? m.kickoff,
+        homeName: hint.homeName || m.homeTeam.name,
+        awayName: hint.awayName || m.awayTeam.name,
+        lineups: pd.lineups,
+        events,
+        fetchImpl,
+      });
+    } catch { twinRatingReport = null; }
+    if (twinRatingReport) {
+      notes.push(`tifo ratings: ${twinRatingReport.reason ?? `attached ${twinRatingReport.attached ?? 0}`}`);
+    }
+  }
   return {
     id,
     provider: 'football-data.org',
@@ -691,6 +713,7 @@ async function buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitch
     detail: {
       ...emptyDetail(), events, stats: pd.stats ?? null, lineups: pd.lineups ?? null,
       h2h, h2hAggregate, h2hWindow: null, form,
+      ...(twinRatingReport?.suspicious?.length ? { ratingFlags: twinRatingReport.suspicious } : {}),
     },
     timelineSource: events.length ? 'pitchapi' : 'none',
     timelineReconciled: pd.reconciled ?? null,
