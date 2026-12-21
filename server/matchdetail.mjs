@@ -398,7 +398,11 @@ export async function buildMatchDetail({
   // ESPN's events when it has them; otherwise whatever the score provider gave
   // us, which on this plan is the break markers and nothing else.
   const timeline = espnEvents.length
-    ? [...espnEvents, ...markers].sort((a, b) => (a.sortKey ?? 999) - (b.sortKey ?? 999))
+    // Every event sorts by its own minute; the markers carry a fractional
+    // sortKey so the half-time line lands after a 45th-minute event and the
+    // full-time line after everything. Without the minute fallback every event
+    // scored 999 and the two markers came out first.
+    ? [...espnEvents, ...markers].sort((a, b) => (a.sortKey ?? a.minute ?? 999) - (b.sortKey ?? b.minute ?? 999))
     : mapped.detail.events;
 
   // The fixture itself, in the app's own shape, so a deep link to a match the
