@@ -19,7 +19,8 @@
 import { mapLimit } from './dayfeed.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
-import { fdGate } from './fd-gate.mjs';
+import { fdGate, fdNoteRateLimit } from './fd-gate.mjs';
+import { rememberFdFixture } from './fd-hints.mjs';
 import { vendorSignal } from './timeout.mjs';
 
 export const FD_BASE = 'https://api.football-data.org/v4';
@@ -51,10 +52,21 @@ export const fdStatus = (s) =>
   s === 'IN_PLAY' ? 'live' : s === 'PAUSED' ? 'ht' : s === 'FINISHED' ? 'finished'
   : s === 'POSTPONED' || s === 'SUSPENDED' ? 'postponed' : 'upcoming';
 
-async function get(path, key, fetchImpl, gate) {
+async function get(path, key, fetchImpl, gate, scope) {
   // The same budget the standings endpoint spends from: see server/fd-gate.mjs.
-  if (gate) await gate();
+  // The scope is the competition, so a refusal the vendor made about one
+  // competition is remembered for that competition and not for the account.
+  if (gate) await gate(scope);
   const res = await fetchImpl(`${FD_BASE}${path}`, { headers: { 'X-Auth-Token': key }, signal: vendorSignal() });
+  if (res.status === 429) {
+    const retryAfter = Number(res.headers?.get?.('retry-after')) || 60;
+    fdNoteRateLimit(scope, retryAfter);
+    const err = new Error(`football-data 429: retry in ${retryAfter}s`);
+    err.status = 429;
+    err.retryable = true;
+    err.retryAfterSeconds = retryAfter;
+    throw err;
+  }
   if (!res.ok) throw new Error(`football-data ${res.status}`);
   return res.json();
 }
@@ -89,7 +101,7 @@ export async function buildDataset({
 
   await mapLimit(Object.entries(CODES), concurrency, async ([id, code]) => {
     try {
-      const ms = await get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`, key, fetchImpl, gate);
+      const ms = await get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`, key, fetchImpl, gate, id);
       for (const m of ms.matches ?? []) {
         const homeId = `${id}-${m.homeTeam.id}`;
         const awayId = `${id}-${m.awayTeam.id}`;
@@ -105,6 +117,15 @@ export async function buildDataset({
           };
         }
         const st = fdStatus(m.status);
+        // Kept so a match football-data refuses later can still be looked up on
+        // another provider by competition, kick-off and the two club names.
+        rememberFdFixture({
+          id: `fd-${m.id}`, leagueId: id, homeId, awayId, kickoff: m.utcDate,
+          homeName: m.homeTeam?.name ?? '', awayName: m.awayTeam?.name ?? '',
+          homeShort: m.homeTeam?.tla ?? '', awayShort: m.awayTeam?.tla ?? '',
+          homeCrest: m.homeTeam?.crest ?? '', awayCrest: m.awayTeam?.crest ?? '',
+          venue: m.venue ?? '',
+        });
         const match = {
           id: `fd-${m.id}`, leagueId: id, homeId, awayId, kickoff: m.utcDate, status: st,
           minute: m.minute ?? undefined,

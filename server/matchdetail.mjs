@@ -29,12 +29,13 @@
  *     second match in the same competition costs nothing extra.
  */
 import { CODES, FD_BASE, fdStatus, NAMES } from './footballdata.mjs';
-import { fdGate } from './fd-gate.mjs';
+import { fdGate, fdNoteRateLimit } from './fd-gate.mjs';
+import { fdFixtureHint, rememberFdFixture } from './fd-hints.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
 import {
   fetchPitchDetail, parsePitchMatchId, createPitchDetailCache, createPitchSeasonCache,
-  resolvePitchTwin, PITCH_COMPETITIONS, fetchPitchFixtures, pitchForm, seasonOf, fetchPitchH2H,
+  resolvePitchTwin, PITCH_COMPETITIONS, fetchPitchFixtures, pitchForm, seasonOf, fetchPitchH2H, nameScore,
 } from './pitchdetail.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { AR_NAMES as PITCH_AR_NAMES, LEAGUES as PITCH_LEAGUES } from './pitchapi.mjs';
@@ -395,11 +396,162 @@ async function crossCompetitionH2H({ homeId, awayId, excludeId, fetchImpl, gate,
 }
 
 
-async function fdGet(path, { key, fetchImpl, gate }) {
-  if (gate) await gate();
+async function fdGet(path, { key, fetchImpl, gate, scope }) {
+  if (gate) await gate(scope);
   const res = await fetchImpl(`${FD_BASE}${path}`, { headers: headers(key), signal: vendorSignal() });
+  if (res.status === 429) {
+    const retryAfter = Number(res.headers?.get?.('retry-after')) || 60;
+    // Remember the refusal against this competition, not the whole account.
+    fdNoteRateLimit(scope, retryAfter);
+    const err = new Error(`football-data 429: retry in ${retryAfter}s`);
+    err.status = 429;
+    err.retryable = true;
+    err.retryAfterSeconds = retryAfter;
+    throw err;
+  }
   if (!res.ok) throw new Error(`football-data ${res.status}`);
   return res.json();
+}
+
+/**
+ * A big-five match built from PitchAPI, because football-data refused this one.
+ *
+ * The reason this exists: the app's big-five ids are football-data's, and a
+ * rate limit used to turn a match the reader had already opened into "come back
+ * shortly". The id does not change - the request was for `fd-<id>` and the answer
+ * is for `fd-<id>` - so nothing above this function has to know which provider
+ * filled it.
+ *
+ * It needs a hint (server/fd-hints.mjs): the id alone cannot be turned back into
+ * a fixture without football-data, so the competition, kick-off and both club
+ * names are recorded whenever a big-five fixture passes through the day feed or
+ * a successful read. With no hint, or no clear PitchAPI twin, it returns null and
+ * the caller answers exactly as it did before.
+ *
+ * Nothing here is invented: every field comes from the PitchAPI match resource,
+ * its events, statistics, lineups and head-to-head. Scorers are not on this
+ * payload for the league table, so the scorer tab keeps coming from
+ * football-data as before.
+ */
+async function buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitchCache, pitchSeasonCache }) {
+  const hint = fdFixtureHint(id);
+  if (!hint || !pitchKey) return null;
+  const league = hint.leagueId || leagueId;
+  const code = CODES[league];
+  if (!code) return null;
+  const season = seasonOf(hint.kickoff);
+  const twin = await resolvePitchTwin({
+    code, kickoff: hint.kickoff, homeName: hint.homeName, awayName: hint.awayName,
+    season, key: pitchKey, cache: pitchSeasonCache, fetchImpl,
+  });
+  if (!twin) return null;
+  const pd = await fetchPitchDetail({ matchId: twin.id, key: pitchKey, cache: pitchCache, fetchImpl, finished: false });
+  const m = pd.match ?? {};
+  // fetchPitchDetail returns the match in its own mapped shape (homeTeam), not
+  // the raw vendor snake_case.
+  if (!m.homeTeam?.id || !m.awayTeam?.id) return null;
+  const status = m.status === 'finished' ? 'finished'
+    : m.status === 'live' || m.status === 'in_play' ? 'live' : 'upcoming';
+  const homeId = hint.homeId || `${league}-${m.homeTeam.id}`;
+  const awayId = hint.awayId || `${league}-${m.awayTeam.id}`;
+  const compLabel = L(COMPETITION_AR[league] ?? NAMES[league]?.ar ?? '', NAMES[league]?.en ?? '');
+  const shortOf = (name, given) => {
+    const known = String(given ?? '').trim();
+    if (known) return known.slice(0, 3).toUpperCase();
+    const words = String(name ?? '').replace(/[^A-Za-z ]/g, '').split(/\s+/).filter(Boolean);
+    return (words.length > 1 ? words.map((w) => w[0]).join('') : (words[0] ?? '')).slice(0, 3).toUpperCase();
+  };
+  const team = (tid, name, short, crest) => ({
+    id: tid, leagueId: league,
+    name: L(AR_CLUBS[normName(name)] ?? name, name),
+    short: shortOf(name, short), city: L('', ''), colors: ['#2A3140', '#121722'],
+    stadium: venueLabel(m.venue || hint.venue), founded: 0, coach: L('', ''),
+    crestUrl: crest || undefined,
+  });
+  const notes = ['football-data was rate limited; this match was built from PitchAPI'];
+
+  let h2h = [];
+  let h2hAggregate = null;
+  try {
+    const body = await fetchPitchH2H({
+      matchId: twin.id, key: pitchKey, cache: pitchCache, fetchImpl, finished: status === 'finished',
+    });
+    if (body) {
+      h2hAggregate = body.aggregate ?? null;
+      const sideOf = (name) => (nameScore(name, hint.homeName) >= nameScore(name, hint.awayName) ? homeId : awayId);
+      h2h = (body.recent ?? []).map((mm) => h2hRow({
+        date: mm.date,
+        homeName: mm.homeName, awayName: mm.awayName,
+        homeId: sideOf(mm.homeName), awayId: sideOf(mm.awayName),
+        homeScore: mm.homeScore, awayScore: mm.awayScore,
+        competition: { ar: null, en: null },
+      }));
+    }
+  } catch (e) {
+    notes.push(`pitchapi h2h unavailable: ${String(e?.message ?? e)}`);
+  }
+
+  let form = [];
+  try {
+    const fixtures = await fetchPitchFixtures({
+      leagueId: m.leagueId, season: seasonOf(m.kickoff) ?? season, key: pitchKey,
+      cache: pitchSeasonCache, fetchImpl,
+    });
+    form = [
+      { side: 'home', items: pitchForm(fixtures, { teamId: m.homeTeam.id, arabicName: arabicClub, competition: compLabel }) },
+      { side: 'away', items: pitchForm(fixtures, { teamId: m.awayTeam.id, arabicName: arabicClub, competition: compLabel }) },
+    ].filter((f) => f.items.length);
+  } catch (e) {
+    notes.push(`pitchapi form unavailable: ${String(e?.message ?? e)}`);
+  }
+
+  const upcoming = status === 'upcoming';
+  const events = pd.events ?? [];
+  const fixture = {
+    id, leagueId: league, homeId, awayId,
+    kickoff: hint.kickoff ?? m.kickoff ?? null,
+    status,
+    minute: num(m.minute) ?? undefined,
+    homeScore: upcoming ? null : num(m.scoreHome),
+    awayScore: upcoming ? null : num(m.scoreAway),
+    round: L(m.round ? `الجولة ${m.round}` : '', m.round ? `Matchday ${m.round}` : ''),
+    venue: venueLabel(m.venue || hint.venue),
+  };
+  const startYear = season ? Number(String(season).slice(0, 4)) : null;
+  return {
+    id,
+    provider: 'football-data.org',
+    leagueId: league,
+    competition: compLabel,
+    fixture,
+    teams: {
+      [homeId]: team(homeId, hint.homeName || m.homeTeam.name, hint.homeShort, hint.homeCrest),
+      [awayId]: team(awayId, hint.awayName || m.awayTeam.name, hint.awayShort, hint.awayCrest),
+    },
+    detail: {
+      ...emptyDetail(), events, stats: pd.stats ?? null, lineups: pd.lineups ?? null,
+      h2h, h2hAggregate, h2hWindow: null, form,
+    },
+    timelineSource: events.length ? 'pitchapi' : 'none',
+    timelineReconciled: pd.reconciled ?? null,
+    sections: {
+      ...SECTIONS_EMPTY,
+      ...(pd.sections ?? {}),
+      events: events.length ? { available: true, source: 'pitchapi' } : SECTIONS_EMPTY.events,
+      stats: pd.stats ? { available: true, source: 'pitchapi' } : SECTIONS_EMPTY.stats,
+      lineups: pd.lineups ? { available: true, source: 'pitchapi' } : SECTIONS_EMPTY.lineups,
+      h2h: h2h.length ? { available: true } : { available: false, reason: 'source-unavailable' },
+    },
+    meta: {
+      leagueId: league, status, kickoff: fixture.kickoff,
+      venue: m.venue || hint.venue || '', referee: m.referee ?? '', matchday: m.round ? num(m.round) : null,
+    },
+    season: startYear ? `${startYear}/${String((startYear + 1) % 100).padStart(2, '0')}` : null,
+    fallback: { source: 'pitchapi', reason: 'football-data rate limit' },
+    notes,
+    cached: false,
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 /**
@@ -598,9 +750,31 @@ export async function buildMatchDetail({
   }
   if (!key) throw new Error('server has no FOOTBALL_DATA_KEY configured');
 
-  const raw = await fdGet(`/matches/${parsed.vendorId}`, { key, fetchImpl, gate });
+  let raw;
+  try {
+    raw = await fdGet(`/matches/${parsed.vendorId}`, { key, fetchImpl, gate, scope: leagueId });
+  } catch (e) {
+    // A rate limit is not "this match does not exist". PitchAPI can answer the
+    // same fixture under the same app id, so the reader gets the match.
+    const limited = e?.status === 429 || /\b429\b/.test(String(e?.message ?? e));
+    if (!limited) throw e;
+    const fromPitch = await buildFromPitchFallback({ id, leagueId, pitchKey, fetchImpl, pitchCache, pitchSeasonCache });
+    if (fromPitch) return fromPitch;
+    throw e;
+  }
   const mapped = mapFdMatch(raw, { leagueId });
   const league = mapped.meta.leagueId || leagueId;
+  // Record the fixture, so a later refusal for this id can be answered from
+  // PitchAPI instead of failing.
+  rememberFdFixture({
+    id, leagueId: league,
+    homeId: `${league}-${raw?.homeTeam?.id}`, awayId: `${league}-${raw?.awayTeam?.id}`,
+    kickoff: raw?.utcDate,
+    homeName: raw?.homeTeam?.name ?? '', awayName: raw?.awayTeam?.name ?? '',
+    homeShort: raw?.homeTeam?.tla ?? '', awayShort: raw?.awayTeam?.tla ?? '',
+    homeCrest: raw?.homeTeam?.crest ?? '', awayCrest: raw?.awayTeam?.crest ?? '',
+    venue: raw?.venue ?? '',
+  });
   const homeId = raw?.homeTeam?.id;
   const awayId = raw?.awayTeam?.id;
   const code = raw?.competition?.code ?? CODES[league];

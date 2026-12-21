@@ -57,6 +57,14 @@ import {
   createStandingsCache, canonicalClub, clubIndex,
 } from './standings.mjs';
 import { fdGate } from './fd-gate.mjs';
+
+/**
+ * The gate the background warm-up uses: it waits for a slot instead of failing,
+ * and it leaves the last few slots of every minute alone so a reader opening a
+ * match never finds the budget spent by work nobody asked for.
+ */
+const warmGate = (scope) => fdGate(scope, { wait: true });
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 import { buildMatchDetail, createSeasonCache } from './matchdetail.mjs';
 import { createPitchDetailCache, createPitchSeasonCache } from './pitchdetail.mjs';
 import { findScorerPhoto, fetchCredits } from './scorer-photos.mjs';
@@ -449,12 +457,12 @@ async function standingsScorers(cand, season, teams, force) {
   }, { force, ttlMs });
 }
 
-async function footballData() {
-  return footballCache.get(() => buildDataset({ key: KEY }));
+async function footballData({ gate = fdGate } = {}) {
+  return footballCache.get(() => buildDataset({ key: KEY, gate }));
 }
-async function footballDataParts() {
+async function footballDataParts({ gate } = {}) {
   if (!KEY) return [];
-  const body = await footballData();
+  const body = await footballData(gate ? { gate } : undefined);
   const parts = partsFromDataset(body, 'football-data.org', true);
   // A competition that failed has no fixtures, so the day would drop it without
   // a word. Carry the builder's own errors onto the parts, where buildDay
@@ -934,17 +942,21 @@ const server = http.createServer(async (req, res) => {
  * a match from yesterday finds it already built. It never blocks the server: the
  * listen callback returns immediately and the pass runs behind it.
  */
-async function warmFinishedDetails({ days = 3, cap = 40 } = {}) {
+async function warmFinishedDetails({ days = 2, cap = 20, dayGapMs = 70_000, gapMs = 8_000 } = {}) {
   const tz = DEFAULT_TZ;
   const ids = new Map();
   for (let i = 0; i < days; i += 1) {
+    // One day at a time, spaced out. A day build is six football-data requests
+    // for the big five, so three of them back to back is the burst that used to
+    // empty the shared budget before a single reader arrived.
+    if (i > 0) await sleep(dayGapMs);
     const date = new Date(Date.now() - i * 24 * 60 * 60_000).toISOString().slice(0, 10);
     try {
       const body = await dayCache.get(date, async () => {
         const deadline = Date.now() + DAY_BUDGET_MS;
         const parts = [
           ...(await withinBudget(arabParts().catch(() => []), deadline, [])),
-          ...(await withinBudget(footballDataParts().catch(() => []), deadline, [])),
+          ...(await withinBudget(footballDataParts({ gate: warmGate }).catch(() => []), deadline, [])),
           ...(await withinBudget(extraParts().catch(() => []), deadline, [])),
         ];
         return { ...buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) }), cap: DAY_LEAGUE_CAP };
@@ -959,19 +971,24 @@ async function warmFinishedDetails({ days = 3, cap = 40 } = {}) {
   if (!ids.size) return 0;
   let built = 0;
   let stop = false;
-  await mapLimit([...ids.entries()].slice(0, cap), 2, async ([id, leagueId]) => {
-    if (stop || matchDetailCache.has(id)) return;
+  // One at a time, with a gap. Each finished match costs one football-data
+  // request plus the two club match lists the form strip is built from, so a
+  // pair in flight was three requests landing together; sequential with a gap
+  // keeps the pass under the shared window without ever failing on it.
+  for (const [id, leagueId] of [...ids.entries()].slice(0, cap)) {
+    if (stop || matchDetailCache.has(id)) continue;
     try {
-      const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: fdGate, seasonCache, pitchCache, pitchSeasonCache });
+      const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: warmGate, seasonCache, pitchCache, pitchSeasonCache });
       matchDetailCache.set(id, { at: Date.now(), body });
       built += 1;
     } catch (e) {
       // Warm-up must never eat the shared football-data budget a reader is
-      // waiting on: the first rate-limit answer ends the pass, and the rest is
-      // warmed on the next boot or built on demand.
+      // waiting on: a rate-limit answer ends the pass, and the rest is warmed on
+      // the next boot or built on demand.
       if (/\b429\b/.test(String(e?.message ?? e))) stop = true;
     }
-  });
+    if (!stop) await sleep(gapMs);
+  }
   console.log(`[warm] match cache: ${built} finished matches prebuilt of ${ids.size} seen`);
   return built;
 }
