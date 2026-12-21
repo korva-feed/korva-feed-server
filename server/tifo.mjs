@@ -125,6 +125,133 @@ export const TIFO_COMP_FOR_LEAGUE = { egy: 519, ksa: 536, pl: 47, pd: 87, sa: 55
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .replace(/[^a-z\u0600-\u06FF ]/g, ' ').split(/\s+/).filter(Boolean);
 
+/** norm() as one comparable string. */
+const normKey = (s) => norm(s).join(' ');
+
+/** Levenshtein distance, for two spellings of one surname. */
+function editDistance(a, b) {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (!m || !n) return Math.max(m, n);
+  let prev = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i += 1) {
+    const row = [i];
+    for (let j = 1; j <= n; j += 1) {
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = row;
+  }
+  return prev[n];
+}
+
+/**
+ * Is the source's player the same man as ours?
+ *
+ * The two feeds spell names differently often enough that a strict match left
+ * gaps on the sheet: "Anas Baniowuda" against the source's "Anas Baniowda", same
+ * shirt number, no match. So the same shirt number plus a name that still agrees
+ * is enough, where agreeing means one word of three letters or more is shared, or
+ * the surnames are within two edits of each other. Number alone is not enough:
+ * "Sharkia" and "Mohamed Sharqieh" share a number and nothing else, and a name
+ * that might belong to another man stays Latin.
+ */
+function sameSourcePlayer(ours, theirs) {
+  const a = normKey(ours?.name?.en ?? '');
+  const b = normKey(theirs?.name ?? '');
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const numA = String(ours?.number ?? '');
+  if (!numA || numA !== String(theirs?.number ?? '')) return false;
+  const ta = a.split(' ');
+  const tb = b.split(' ');
+  if (ta.some((w) => w.length >= 3 && tb.includes(w))) return true;
+  return editDistance(ta[ta.length - 1], tb[tb.length - 1]) <= 2;
+}
+
+/**
+ * Arabic for the whole sheet: the eleven, the bench, the coach, the timeline and
+ * the man a substitution took off.
+ *
+ * One source of names - the tifo match file - and one rule: a name is copied only
+ * when the source's player is provably ours, and nothing is ever transliterated.
+ * The eleven need the name AND the shirt number to agree, because a wrong name on
+ * a starter is on the pitch for ninety minutes. The bench may lean on the number
+ * with a name that still agrees, because that is how the two feeds differ. The
+ * coach is copied only when the source names the same coach we do.
+ *
+ * The substitution line needs its own handling: the off player's name was baked
+ * into `detail` when the timeline was mapped ("Off: Anas Baniowda"), so the
+ * Arabic half of that string has to be rebuilt from the name we resolved.
+ */
+export function applyTifoArabic({ lineups = [], events = null, tifoMatch = null } = {}) {
+  const report = { starters: 0, bench: 0, coach: 0, events: 0, offNames: 0 };
+  const theirSides = tifoMatch?.lineups ?? {};
+  // Our own resolved names, so the timeline can be read back without matching
+  // the source's event players a second time.
+  // The source's event players, by exact name. The off player in a substitution
+  // line comes from here when our own sheet does not name him.
+  const sourceByName = new Map();
+  const addSource = (p) => {
+    const key = normKey(p?.name);
+    if (key && p?.name_ar) sourceByName.set(key, String(p.name_ar).trim());
+  };
+  for (const e of tifoMatch?.events ?? []) { addSource(e?.player); addSource(e?.player_out); addSource(e?.assist); }
+  const arabicByName = new Map();
+  const remember = (p) => {
+    const en = p?.name?.en;
+    const ar = p?.name?.ar;
+    if (en && ar && ar !== en) arabicByName.set(normKey(en), ar);
+  };
+
+  for (const side of lineups ?? []) {
+    const theirs = theirSides[side?.side] ?? {};
+    const theirStarters = theirs.starters ?? [];
+    for (const ours of side.starters ?? []) {
+      const cand = theirStarters.find((t) => sameSourcePlayer(ours, t));
+      if (cand?.name_ar) {
+        ours.name = { ar: String(cand.name_ar).trim(), en: ours.name?.en ?? ours.name?.ar };
+        report.starters += 1;
+      }
+      remember(ours);
+    }
+    const theirSubs = theirs.subs ?? [];
+    for (const ours of side.bench ?? []) {
+      if (ours?.name?.ar && ours.name.ar !== ours.name.en) { remember(ours); continue; }
+      const cand = theirSubs.find((t) => sameSourcePlayer(ours, t));
+      if (cand?.name_ar) {
+        ours.name = { ar: String(cand.name_ar).trim(), en: ours.name?.en ?? ours.name?.ar };
+        report.bench += 1;
+      }
+      remember(ours);
+    }
+    const theirCoach = theirs.coach;
+    const ourCoachEn = side?.coach?.en ?? side?.coach?.name?.en ?? null;
+    if (theirCoach?.name_ar && ourCoachEn && normKey(theirCoach.name) === normKey(ourCoachEn)) {
+      side.coach = side.coach.name
+        ? { ...side.coach, name: { ar: String(theirCoach.name_ar).trim(), en: ourCoachEn } }
+        : { ar: String(theirCoach.name_ar).trim(), en: ourCoachEn };
+      report.coach += 1;
+    }
+  }
+
+  for (const e of events ?? []) {
+    const en = e?.player?.en;
+    const ar = en ? (arabicByName.get(normKey(en)) ?? sourceByName.get(normKey(en))) : null;
+    if (ar) {
+      e.player = { ar, en };
+      report.events += 1;
+    }
+    const off = /^Off:\s*(.+)$/.exec(String(e?.detail?.en ?? ''))?.[1]?.trim();
+    const offAr = off ? (arabicByName.get(normKey(off)) ?? sourceByName.get(normKey(off))) : null;
+    if (offAr) {
+      e.detail = { ar: `خرج: ${offAr}`, en: e.detail.en };
+      report.offNames += 1;
+    }
+  }
+  return report;
+}
+
 /** Same UTC day, and the two club names agree. */
 function sameFixture(m, { kickoff, homeName, awayName }) {
   const a = Date.parse(m?.kickoff_utc ?? m?.kickoff ?? '');
@@ -203,11 +330,10 @@ export function applyTifoRatings(lineups, tifoMatch) {
     }
     for (const [ours, r] of pairs) {
       ours.rating = Math.round(r * 10) / 10;
-      // The same matched player carries his Arabic name in the source, which is
-      // the only place a real Arabic name for these squads exists. It is copied
-      // with the rating, under the same name-and-number rule.
+      // The Arabic name rides with the rating here because the player is already
+      // proven ours; applyTifoArabic covers the eleven that carry no rating.
       const arabic = byNumber.get(String(ours.number ?? '')) ?? byName.get(norm(ours.name?.en ?? '').join(' '));
-      if (arabic?.name_ar) ours.name = { ar: arabic.name_ar, en: ours.name?.en ?? ours.name?.ar };
+      if (arabic?.name_ar && !ours.name?.ar) ours.name = { ar: String(arabic.name_ar).trim(), en: ours.name?.en ?? ours.name?.ar };
       report.attached += 1;
       // A rating that contradicts the result is worth knowing about before it
       // reaches a screen.
@@ -217,28 +343,6 @@ export function applyTifoRatings(lineups, tifoMatch) {
       }
     }
   }
-  // Events and benches: the same source names every event player in Arabic, so a
-  // timeline that reads "Cody Gakpo" in an Arabic app can read كودي جاكبو.
-  const arByName = new Map();
-  const addName = (p) => {
-    if (p?.name && p?.name_ar) arByName.set(norm(p.name).join(' '), p.name_ar);
-  };
-  for (const side of Object.values(tifoMatch?.lineups ?? {})) {
-    for (const p of [...(side?.starters ?? []), ...(side?.subs ?? [])]) addName(p);
-  }
-  for (const e of tifoMatch?.events ?? []) {
-    addName(e?.player); addName(e?.player_out); addName(e?.assist);
-  }
-  if (arByName.size) {
-    for (const side of lineups) {
-      for (const p of [...(side.starters ?? []), ...(side.bench ?? [])]) {
-        const ar = arByName.get(norm(p.name?.en ?? '').join(' '));
-        if (ar && !p.name?.ar_manual) p.name = { ar, en: p.name?.en ?? ar };
-      }
-    }
-  }
-  report.arabicNames = arByName.size;
-
   // A losing side whose whole eleven outrates the winners is the shape of a
   // source that is not really rating this match. Flag it; the badge stays.
   const avg = (side) => {
@@ -271,20 +375,10 @@ export async function attachTifoRatings({ leagueKey, kickoff, homeName, awayName
     if (!res.ok) return { attached: 0, reason: `tifo ${res.status}` };
     const body = await res.json();
     const report = applyTifoRatings(lineups, body);
-    // Arabic names for the timeline, from the same payload.
-    const arByName = new Map();
-    const addName = (p) => { if (p?.name && p?.name_ar) arByName.set(norm(p.name).join(' '), p.name_ar); };
-    for (const side of Object.values(body?.lineups ?? {})) {
-      for (const p of [...(side?.starters ?? []), ...(side?.subs ?? [])]) addName(p);
-    }
-    for (const e of body?.events ?? []) { addName(e?.player); addName(e?.player_out); addName(e?.assist); }
-    if (Array.isArray(events) && arByName.size) {
-      for (const e of events) {
-        const ar = arByName.get(norm(e?.player?.en ?? '').join(' '));
-        if (ar) e.player = { ar, en: e.player.en };
-      }
-    }
-    return { matchId, arabicNames: arByName.size, ...report };
+    // Arabic for the bench, the coach, the timeline and the man taken off, from
+    // the same file. The eleven were named in the rating pass above.
+    const arabic = applyTifoArabic({ lineups, events, tifoMatch: body });
+    return { matchId, arabicNames: arabic.starters + arabic.bench, arabic, ...report };
   } catch (e) {
     return { attached: 0, reason: String(e?.message ?? e) };
   }
