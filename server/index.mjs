@@ -287,6 +287,14 @@ export function decorateCup(body) {
       sort: 1,
     }];
   }
+  // A single-round cup whose round name is the source's season slug ("2026
+  // italian supercoppa") reads as a bug on the screen. When there is exactly one
+  // round and its name carries a year, the competition's own name is the honest
+  // heading: the whole competition is that round.
+  const leagueName = (body?.leagues ?? [])[0]?.name ?? null;
+  if (rounds.length === 1 && leagueName && /\b(19|20)\d\d\b/.test(String(rounds[0]?.name?.en ?? ''))) {
+    rounds = [{ ...rounds[0], name: leagueName }];
+  }
   const leagues = (body?.leagues ?? []).map((l) => ({ ...l, type: 'cup' }));
   return { ...body, leagues, rounds, cup: true };
 }
