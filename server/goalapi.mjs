@@ -396,11 +396,20 @@ async function refusal(res) {
   const reset = res.headers.get('x-ratelimit-reset');
   const retryAfter = res.headers.get('retry-after');
   let code = '';
+  let said = '';
   try {
-    const body = await res.json();
-    code = String(body?.code ?? body?.error?.code ?? body?.error ?? body?.message ?? '').slice(0, 60);
+    const text = await res.text();
+    try {
+      const body = JSON.parse(text);
+      code = String(body?.code ?? body?.error?.code ?? body?.error ?? body?.message ?? '').slice(0, 60);
+      said = String(body?.message ?? body?.error?.message ?? body?.detail ?? '').slice(0, 120);
+    } catch {
+      // Not JSON: the text itself is the only thing they told us.
+      said = text.slice(0, 120).replace(/\s+/g, ' ');
+    }
   } catch { /* a body we cannot read tells us nothing */ }
   if (code) parts.push(code);
+  if (said && said !== code) parts.push(said);
   if (type) parts.push(`window ${type}`);
   if (remaining !== null && remaining !== undefined) parts.push(`remaining ${remaining}`);
   if (reset) parts.push(`reset ${reset}`);
