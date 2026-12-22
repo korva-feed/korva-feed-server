@@ -96,8 +96,13 @@ export async function playedForClub({ name, club, fetchImpl = fetch } = {}) {
   if (clubs === null) return null;
   const want = clubTokens(club);
   if (!want.length) return null;
+  // A word matches when it is equal, or when one is a prefix of the other and both
+  // are four letters or more: Wikidata says "Inter Milan" where the app's record
+  // says "FC Internazionale Milano", and that is a spelling difference, not a
+  // different club. The floor keeps short fragments from matching everything.
+  const same = (a, b) => a === b || (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a)));
   return clubs.some((c) => {
     const have = clubTokens(c);
-    return want.every((w) => have.includes(w));
+    return want.some((w) => have.some((h) => same(w, h)));
   });
 }

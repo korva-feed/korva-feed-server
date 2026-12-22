@@ -181,6 +181,8 @@ export async function resolveWikiEntity({ name, club, fetchImpl = fetch } = {}) 
  * One player's photo, or null. `cache` keeps a decision for a week, misses
  * included, so a scorers build costs nothing after the first.
  */
+import { playedForClub } from './wikidata-clubs.mjs';
+
 export async function findScorerPhoto({ name, club, vendorTeamId = null, goalKey = null, fetchImpl = fetch, cache = null } = {}) {
   const key = `${tokens(name).join(' ')}|${tokens(club).join(' ')}`;
   const hit = cache?.get(key);
@@ -232,8 +234,16 @@ export async function findScorerPhoto({ name, club, vendorTeamId = null, goalKey
       // rugby player or politician is what this guard is for.
       const clubWord = tokens(club).filter((t) => t.length > 3)[0] ?? '';
       const namesClub = clubWord ? tokens(summary?.extract ?? '').includes(clubWord) : false;
+      // The prose is one witness; Wikidata's P54 is the other. The summary often
+      // does not spell the club the way our record does - "Inter Milan" against
+      // "FC Internazionale Milano" - and real faces were being dropped for it. A
+      // club confirmed on Wikidata is accepted too; a player whose club is on
+      // neither still keeps his initials.
+      const confirmedByWikidata = !namesClub && club
+        ? (await playedForClub({ name: title, club, fetchImpl }).catch(() => null)) === true
+        : false;
       const thumb = String(summary?.thumbnail?.source ?? summary?.originalimage?.source ?? '');
-      if (isFootballer && (namesClub || !club) && thumb.includes('/wikipedia/commons/')) {
+      if (isFootballer && (namesClub || confirmedByWikidata || !club) && thumb.includes('/wikipedia/commons/')) {
         photo = {
           url: thumb.split('?')[0],
           file: commonsFileName(thumb),
