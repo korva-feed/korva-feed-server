@@ -91,6 +91,7 @@ import { newsItems } from './news.mjs';
 import { positionLabel, nationalityLabel, positionFromText, nationalityFromName } from './player-labels.mjs';
 import { arabicPlayerName } from './player-ar-names.mjs';
 import { createStageStore } from './stage-store.mjs';
+import { PITCH_COMPETITIONS } from './pitchdetail.mjs';
 import { applyDisplayLabels, isHiddenCompetition } from './display-labels.mjs';
 
 /**
@@ -884,16 +885,27 @@ async function alignToAppClubs(cand, table, teams) {
 /** One competition's table, cached, from the provider that owns it. */
 async function standingsTable(cand, season, force) {
   const ttlMs = cand.provider === 'football-data' ? TABLE_TTL_FD : TABLE_TTL;
+  const dbKey = `table:v1:${cand.provider}:${cand.vendorId}:${season}`;
   return standingsCache.get(`table:${cand.provider}:${cand.vendorId}:${season}`, async () => {
     if (cand.provider === 'football-data') {
       const code = cand.code ?? CODES[cand.key];
-      await fdGate();
-      const body = await get(`/competitions/${code}/standings?season=${season}`);
-      return { ...mapFdStandings(cand.key, body, cand.country), tableSource: 'official' };
+      try {
+        await fdGate();
+        const body = await get(`/competitions/${code}/standings?season=${season}`);
+        const mapped = { ...mapFdStandings(cand.key, body, cand.country), tableSource: 'official' };
+        if (mapped.table?.length) stageStore?.write(dbKey, mapped).catch(() => {});
+        return mapped;
+      } catch (e) {
+        const row = await stageStore?.read(dbKey).catch(() => null);
+        if (row?.body?.table?.length) return { ...row.body, durable: true, stale: true };
+        throw e;
+      }
     }
     if (cand.provider === 'goalapi') {
       const rows = await fetchStandingsById(cand.vendorId, GOAL_KEY);
-      return { ...mapGoalTable(cand.key, rows, defOf(cand), cand.country), tableSource: 'official' };
+      const mapped = { ...mapGoalTable(cand.key, rows, defOf(cand), cand.country), tableSource: 'official' };
+      if (mapped.table?.length) stageStore?.write(dbKey, mapped).catch(() => {});
+      return mapped;
     }
     // PitchAPI: no standings endpoint, so the table is the one its adapter
     // computes from finished fixtures.
@@ -990,18 +1002,34 @@ async function attachScorerPhotos(scorers, teams) {
 
 async function standingsScorers(cand, season, teams, force) {
   const ttlMs = cand.provider === 'football-data' ? TABLE_TTL_FD : TABLE_TTL;
+  // The list also lives in Postgres. The free host wipes the container on every
+  // deploy, and a scorers list that has to be rebuilt from scratch each time is a
+  // list that is empty whenever the account's ten-a-minute budget happens to be
+  // spent - which is exactly what a reader saw. Memory first, then the database,
+  // and only a real answer is stored.
+  const dbKey = `scorers:v1:${cand.provider}:${cand.vendorId}:${season}`;
   return standingsCache.get(`scorers:${cand.provider}:${cand.vendorId}:${season}`, async () => {
     const own = { ...teams };
-    if (cand.provider === 'football-data') {
-      const code = cand.code ?? CODES[cand.key];
-      await fdGate();
-      const body = await get(`/competitions/${code}/scorers?season=${season}&limit=20`);
-      const scorers = mapFdScorers(cand.key, body, own, cand.country);
-      return { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official' };
+    try {
+      let result;
+      if (cand.provider === 'football-data') {
+        const code = cand.code ?? CODES[cand.key];
+        await fdGate();
+        const body = await get(`/competitions/${code}/scorers?season=${season}&limit=20`);
+        const scorers = mapFdScorers(cand.key, body, own, cand.country);
+        result = { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official' };
+      } else {
+        const raw = await fetchGoalTopScorers(cand.vendorId, GOAL_KEY);
+        const scorers = mapGoalScorers(cand.key, raw, own, cand.country);
+        result = { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official' };
+      }
+      if (result.scorers?.length) stageStore?.write(dbKey, result).catch(() => {});
+      return result;
+    } catch (e) {
+      const row = await stageStore?.read(dbKey).catch(() => null);
+      if (row?.body?.scorers?.length) return { ...row.body, durable: true, stale: true };
+      throw e;
     }
-    const raw = await fetchGoalTopScorers(cand.vendorId, GOAL_KEY);
-    const scorers = mapGoalScorers(cand.key, raw, own, cand.country);
-    return { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official' };
   }, { force, ttlMs });
 }
 
@@ -1259,7 +1287,27 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 2_
   const targetId = Object.entries(FEED_TARGETS).find(([, t]) => t.vendorId === vendorId)?.[0] ?? id;
   const fill = resolveStandings({ id: targetId, provider, vendorId, part: 'all', season: new Date().getFullYear(), teams: body.teams ?? {} })
     .catch((e) => ({ table: [], scorers: [], teams: {}, notes: { table: NO_TABLE }, errors: [String(e?.message ?? e)] }));
-  const result = await Promise.race([fill, sleep(budgetMs).then(() => null)]);
+  let result = await Promise.race([fill, sleep(budgetMs).then(() => null)]);
+  // A catalogue id (pa-l_4WFCIZ for the Premier League) names the competition the
+  // way the catalogue does, and PitchAPI - which is what that id resolves to -
+  // publishes no scorers at all. The same competition under football-data does,
+  // so when the PitchAPI resolution leaves the list empty, the football-data
+  // competition is asked for it and the answer is filed under the keys the
+  // caller will read. Without this, the app's own request for the Premier League
+  // came back with a face-less, row-less list while ?id=pl had twenty rows.
+  if (!result?.scorers?.length) {
+    const fdKey = Object.entries(PITCH_COMPETITIONS).find(([, v]) => v === vendorId)?.[0] ?? null;
+    if (fdKey) {
+      try {
+        const second = await resolveStandings({ id: fdKey, provider: 'football-data', vendorId: fdKey, part: 'all', season, teams: body.teams ?? {} });
+        if (second?.scorers?.length || second?.table?.length) {
+          result = result
+            ? { ...result, scorers: second.scorers?.length ? second.scorers : result.scorers, table: second.table?.length ? second.table : result.table, teams: { ...(result.teams ?? {}), ...(second.teams ?? {}) } }
+            : second;
+        }
+      } catch { /* the empty list stands rather than a wrong one */ }
+    }
+  }
   // A source that is still working is not worth holding the fixtures list open
   // for: the resolution carries on in the background and warms the cache, and
   // the next request for this competition carries the table. The app has its own
