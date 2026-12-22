@@ -309,7 +309,8 @@ async function clStageOf() {
     ]);
     if (!held || !Array.isArray(held.entries)) return null;
     const index = new Map(held.entries);
-    return { lookup: stageLookup(index), size: index.size, index };
+    const fixtures = [...index.values()].reduce((n, list) => n + list.length, 0);
+    return { lookup: stageLookup(index), size: fixtures, index };
   } catch {
     return null;
   }
