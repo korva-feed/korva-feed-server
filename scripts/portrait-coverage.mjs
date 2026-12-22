@@ -19,6 +19,8 @@ import { findScorerPhoto, fetchCredits, creditComplete } from '../server/scorer-
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
 const LEAGUES = (process.env.LEAGUES ?? 'pl,pd,sa,bl1,fl1').split(',');
+/** How many rows per league to test: the top ten is the bar. */
+const TOP = Number(process.env.TOP ?? 10);
 
 const cache = new Map();
 
@@ -28,7 +30,7 @@ async function scorersFor(league) {
   const body = await res.json();
   const rows = Object.values(body.scorers ?? {})[0] ?? [];
   const teams = body.teams ?? {};
-  return rows.map((r) => ({
+  return rows.slice(0, TOP).map((r) => ({
     name: r?.name?.en ?? '',
     club: teams[r?.teamId]?.name?.en ?? '',
     goals: r?.goals ?? 0,
@@ -48,7 +50,12 @@ for (const league of LEAGUES) {
 
 let covered = 0;
 const missing = [];
+const perLeague = {};
+const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 for (const row of all) {
+  // Wikipedia answers 429 "You are making too many requests" when a list is read
+  // too fast, and a 429 is indistinguishable from "no photo" in the count below.
+  await pause(400);
   const photo = await findScorerPhoto({ name: row.name, club: row.club, cache });
   let ok = false;
   let why = 'no commons file';
@@ -58,10 +65,13 @@ for (const row of all) {
     ok = creditComplete(credit);
     if (!ok) why = 'file without a complete credit';
   }
-  if (ok) covered += 1; else missing.push({ ...row, why });
+  perLeague[row.league] = perLeague[row.league] ?? { covered: 0, total: 0 };
+  perLeague[row.league].total += 1;
+  if (ok) { covered += 1; perLeague[row.league].covered += 1; } else missing.push({ ...row, why });
 }
 
 console.log(`\nportraits we may show: ${covered} of ${all.length}`);
+for (const [lg, n] of Object.entries(perLeague)) console.log(`  ${lg}: ${n.covered} of ${n.total}`);
 if (missing.length) {
   console.log('without a usable portrait:');
   for (const m of missing.slice(0, 60)) {

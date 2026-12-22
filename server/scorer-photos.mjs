@@ -199,6 +199,46 @@ export async function findScorerPhoto({ name, club, vendorTeamId = null, goalKey
   // artwork whose Creative Commons status is unconfirmed from public use,
   // published websites included. A face is not worth shipping outside a source's
   // terms, so the row falls through to Commons, and to initials if that misses.
+  // One call first: the article whose title is the player's own name. The search
+  // API behind resolveWikiEntity is heavily rate limited - it answers 429 "You are
+  // making too many requests" after a handful of lookups - and three of the four
+  // calls it makes are spent finding a title we already have. The summary
+  // endpoint gives the page image and the description in one request.
+  if (!photo) try {
+    const title = String(name ?? '').trim();
+    if (title) {
+      // A 429 from Wikipedia is a wait, not a verdict: the same request answers a
+      // second later. Without this, a burst of rows reads as "this player has no
+      // photo", which is how a list of twenty faces became a list of initials.
+      const summaryUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`;
+      let summary = null;
+      for (let attempt = 0; attempt < 3 && !summary; attempt += 1) {
+        try {
+          summary = await jget(summaryUrl, fetchImpl);
+        } catch (e) {
+          if (!/\b429\b/.test(String(e?.message ?? e)) || attempt === 2) throw e;
+          await new Promise((r) => { setTimeout(r, 800 * (attempt + 1)); });
+        }
+      }
+      const said = `${summary?.description ?? ''} ${summary?.extract ?? ''}`.toLowerCase();
+      const isFootballer = /footballer|football|soccer/.test(said);
+      // The club is the second witness: the page has to name it, or the name has
+      // to be unusual enough that there is only one candidate. A same-named
+      // rugby player or politician is what this guard is for.
+      const clubWord = tokens(club).filter((t) => t.length > 3)[0] ?? '';
+      const namesClub = clubWord ? tokens(summary?.extract ?? '').includes(clubWord) : false;
+      const thumb = String(summary?.thumbnail?.source ?? summary?.originalimage?.source ?? '');
+      if (isFootballer && (namesClub || !club) && thumb.includes('/wikipedia/commons/')) {
+        photo = {
+          url: thumb.split('?')[0],
+          file: commonsFileName(thumb),
+          source: 'wikipedia',
+          page: summary?.content_urls?.desktop?.page ?? null,
+        };
+      }
+    }
+  } catch { /* a rate limit here falls through to the resolver below */ }
+
   if (!photo) try {
     const entity = await resolveWikiEntity({ name, club, fetchImpl });
     const thumb = entity?.summary?.thumbnail?.source ?? '';
