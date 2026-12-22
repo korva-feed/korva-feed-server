@@ -2609,6 +2609,42 @@ function formFromMatches(matches, ids) {
   }).filter(Boolean);
 }
 
+/**
+ * A club's next fixtures from the season list, when the window has none.
+ *
+ * The football-data dataset asks for three days back and seven forward, so a
+ * competition whose next round is in January shows no upcoming match at all and a
+ * club card reads as empty. PitchAPI holds the whole season for these
+ * competitions - 380 fixtures for the Premier League - and the app already fetches
+ * it by vendor id, so the club's next games are a read of a list we hold, not a
+ * call per club. Clubs are matched on their name, the same way the two ids of one
+ * club are already matched inside a league body.
+ */
+async function pitchSeasonUpcoming({ leagueId, team }) {
+  const vendorId = PITCH_COMPETITIONS[String(leagueId ?? '')];
+  if (!vendorId || !PITCH_KEY) return [];
+  try {
+    const body = await leagueBody('pitchapi', vendorId, {
+      id: leagueId, name: L('', ''), country: L('', ''),
+    });
+    const nameKey = normName(team?.name?.en ?? '');
+    if (!nameKey) return [];
+    const ids = new Set();
+    for (const [tid, t] of Object.entries(body?.teams ?? {})) {
+      if (normName(t?.name?.en ?? '') === nameKey) ids.add(String(tid));
+    }
+    if (!ids.size) return [];
+    const now = Date.now();
+    return (body.matches ?? [])
+      .filter((m) => (ids.has(String(m.homeId)) || ids.has(String(m.awayId)))
+        && m.status !== 'finished'
+        && Date.parse(m.kickoff ?? 0) >= now - 3 * 3600_000)
+      .sort((a, b) => Date.parse(a.kickoff ?? 0) - Date.parse(b.kickoff ?? 0));
+  } catch {
+    return [];
+  }
+}
+
 async function buildTeamCard({ teamId, leagueId }) {
   const body = await teamLeagueBody(leagueId);
   const team = teamOf(body?.teams, teamId);
@@ -2626,9 +2662,20 @@ async function buildTeamCard({ teamId, leagueId }) {
   const matches = (body.matches ?? []).filter((m) => ids.has(String(m.homeId)) || ids.has(String(m.awayId)));
   const now = Date.now();
   const byKick = (a, b) => Date.parse(a.kickoff ?? 0) - Date.parse(b.kickoff ?? 0);
-  const next = matches
+  let upcoming = matches
     .filter((m) => m.status !== 'finished' && Date.parse(m.kickoff ?? 0) >= now - 3 * 3600_000)
-    .sort(byKick)[0] ?? null;
+    .sort(byKick);
+  let next = upcoming[0] ?? null;
+  // Nothing inside the ten-day window: the season list answers instead. This is
+  // the difference between a club card that says "not ready" all through a winter
+  // break and one that shows the fixture it actually plays next.
+  if (!next) {
+    const seasonUpcoming = await pitchSeasonUpcoming({ leagueId, team });
+    if (seasonUpcoming.length) {
+      upcoming = seasonUpcoming;
+      next = seasonUpcoming[0];
+    }
+  }
   let finished = matches.filter((m) => m.status === 'finished').sort((a, b) => byKick(b, a));
   // The big five's own dataset is a ten-day window, so a club there can have one
   // past match in hand. The club's own history fills it, six hours at a time.
@@ -2678,6 +2725,7 @@ async function buildTeamCard({ teamId, leagueId }) {
     },
     standing,
     nextMatch: next,
+    upcoming: upcoming.slice(0, 5),
     lastMatches: finished.slice(0, 5),
     topScorers,
     // A card whose history could not be read in time says so rather than
