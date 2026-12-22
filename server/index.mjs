@@ -1806,14 +1806,28 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
       if (teamRaw && typeof teamRaw === 'object') {
         const teamVendorId = pick(teamRaw, ['id']);
         const clubEn = pick(teamRaw, ['name']) ?? '';
-        out.team = {
-          id: teamVendorId !== undefined ? `${leagueKey}-${teamVendorId}` : null,
-          // The club's Arabic wherever we already know it: a card reading
-          // "Chelsea FC" beside an Arabic player name looks half-translated.
-          name: L(AR_CLUBS[normName(clubEn)] ?? clubEn, clubEn),
-          crest: pick(teamRaw, ['crest']) ?? null,
-          leagueName: NAMES[leagueKey] ?? null,
-        };
+        // football-data's currentTeam for a big-five player is sometimes his
+        // NATIONAL side, which put Norway's name and flag on Haaland's card
+        // where a club belongs. A national team is never the answer here: the
+        // card shows a club or nothing, and the app draws no club row rather
+        // than a wrong one.
+        const teamType = String(pick(teamRaw, ['type']) ?? '').toUpperCase();
+        const natName = String(pick(raw, ['nationality']) ?? '');
+        const looksNational = teamType === 'NATIONAL'
+          || Boolean(clubEn && natName && normName(clubEn).startsWith(normName(natName)));
+        if (looksNational) {
+          out.team = null;
+          out.teamOmitted = 'national';
+        } else {
+          out.team = {
+            id: teamVendorId !== undefined ? `${leagueKey}-${teamVendorId}` : null,
+            // The club's Arabic wherever we already know it: a card reading
+            // "Chelsea FC" beside an Arabic player name looks half-translated.
+            name: L(AR_CLUBS[normName(clubEn)] ?? clubEn, clubEn),
+            crest: pick(teamRaw, ['crest']) ?? null,
+            leagueName: NAMES[leagueKey] ?? null,
+          };
+        }
       }
     }
   } else {

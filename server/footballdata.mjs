@@ -82,6 +82,24 @@ async function get(path, key, fetchImpl, gate, scope) {
  * build at six requests, comfortably inside 10/minute even when a second build
  * follows in the same minute.
  */
+/**
+ * One cache per competition, per window, shared by every caller in the process.
+ *
+ * A fixture list does not change minute to minute: today's is ten minutes old at
+ * worst, and a date in the past or the future can be held far longer, because a
+ * finished fixture never changes and a scheduled one rarely does. This is what
+ * keeps the app, a league tab and a second device from spending the account's
+ * ten calls a minute on the same six competitions.
+ */
+const competitionCache = new Map();
+/** A request already in the air for this competition and window. */
+const competitionInflight = new Map();
+const competitionKey = (id, from, to) => `${id}|${from}|${to}`;
+const competitionTtl = (from, to, nowMs) => {
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  return from <= today && today <= to ? 10 * 60_000 : 30 * 60_000;
+};
+
 export async function buildDataset({
   key, now = Date.now(), concurrency = 2, fetchImpl = fetch, daysBack = 3, daysForward = 7,
   gate = fdGate, retryBudgetMs = 2_500,
@@ -103,18 +121,31 @@ export async function buildDataset({
     out.scorers[id] = [];
   }
 
-  // One competition, one request. Split out of the loop below so a competition
-  // the window refused can be asked for again without rebuilding the rest.
+  // One competition, one request, and that request is cached on its own. A
+  // single 60-second cache for the whole dataset meant every consumer - the day,
+  // a league tab, the app, a second device - rebuilt all six competitions the
+  // moment the minute turned over, which is how ten calls a minute disappeared.
   const loadOne = async (id, code, gateOptions = null) => {
-    const useGate = gateOptions ? (scope) => gate(scope, gateOptions) : gate;
-    const ms = await get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`, key, fetchImpl, useGate, id);
+    const key2 = competitionKey(id, from, to);
+    // A second caller for the same competition waits on the first instead of
+    // making the same call again.
+    const inflight = competitionInflight.get(key2);
+    if (inflight) return inflight;
+    const held = competitionCache.get(key2);
+    if (held && now - held.at < competitionTtl(from, to, now)) {
+      applySlice(held.slice);
+      return;
+    }
+    const run = (async () => {
+      const useGate = gateOptions ? (scope) => gate(scope, gateOptions) : gate;
+      const ms = await get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`, key, fetchImpl, useGate, id);
       const inputRows = (ms.matches ?? []).length;
-      let pushed = 0;
+      const slice = { teams: {}, matches: [], details: {} };
       for (const m of ms.matches ?? []) {
         const homeId = `${id}-${m.homeTeam.id}`;
         const awayId = `${id}-${m.awayTeam.id}`;
         for (const [tid, t] of [[homeId, m.homeTeam], [awayId, m.awayTeam]]) {
-          out.teams[tid] = {
+          slice.teams[tid] = {
             id: tid, leagueId: id, name: L(AR_CLUBS[normName(t.name)] ?? t.name, t.name),
             short: t.tla ?? t.name.slice(0, 3), city: L('', ''), colors: ['#2A3140', '#121722'],
             stadium: L(m.venue ?? '', m.venue ?? ''), founded: 0, coach: L('', ''),
@@ -125,17 +156,28 @@ export async function buildDataset({
           };
         }
         const match = fdMatchRow(m, id, now);
-        out.matches.push(match);
-        pushed += 1;
-        out.details[match.id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
+        slice.matches.push(match);
+        slice.details[match.id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
       }
       // A competition that returned fixtures but produced no rows is a bug in
       // this builder, not an empty matchday. It must be loud: silently serving
       // nothing is how the big-five screens went blank for six minutes.
-      if (inputRows > 0 && pushed === 0) {
+      if (inputRows > 0 && slice.matches.length === 0) {
         throw new Error(`mapped none of ${inputRows} fixtures for ${id}`);
       }
+      competitionCache.set(key2, { at: Date.now(), slice });
+      return slice;
+    })().finally(() => competitionInflight.delete(key2));
+    competitionInflight.set(key2, run);
+    applySlice(await run);
   };
+
+  /** A competition's rows, merged into the dataset being built. */
+  function applySlice(slice) {
+    for (const [tid, t] of Object.entries(slice.teams ?? {})) out.teams[tid] = t;
+    for (const m of slice.matches ?? []) out.matches.push(m);
+    for (const [mid, d] of Object.entries(slice.details ?? {})) out.details[mid] = d;
+  }
 
   const failures = new Map();
   await mapLimit(Object.entries(CODES), concurrency, async ([id, code]) => {
