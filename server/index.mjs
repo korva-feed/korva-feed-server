@@ -89,6 +89,7 @@ import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 import { buildStageIndex, stageLookup } from './stage-join.mjs';
 import { newsItems } from './news.mjs';
 import { positionLabel, nationalityLabel, positionFromText, nationalityFromName } from './player-labels.mjs';
+import { createStageStore } from './stage-store.mjs';
 
 /**
  * The gate the background warm-up uses: it waits for a slot instead of failing,
@@ -351,9 +352,12 @@ function readStageDisk(code) {
     if (!entries?.length) return null;
     // The index is stored as [day, [{home, away, stage, matchday}]]; the club
     // sets come back as arrays and have to be sets again.
-    return entries.map(([day, list]) => [day, list.map((row) => ({
-      home: new Set(row.home), away: new Set(row.away), stage: row.stage, matchday: row.matchday,
-    }))]);
+    return {
+      entries: entries.map(([day, list]) => [day, list.map((row) => ({
+        home: new Set(row.home), away: new Set(row.away), stage: row.stage, matchday: row.matchday,
+      }))]),
+      at: Number(raw.at) || 0,
+    };
   } catch {
     return null;
   }
@@ -372,32 +376,86 @@ function writeStageDisk(code, entries) {
 function stageEntriesNow(code) {
   const held = stageIndexCache._state.get(`${code}|${new Date().getFullYear()}`);
   const cached = held?.body?.entries;
-  if (Array.isArray(cached) && cached.length) return cached;
-  return stageIndexLast.get(code) ?? readStageDisk(code) ?? null;
+  if (Array.isArray(cached) && cached.length) return { entries: cached, at: held.at ?? 0 };
+  const last = stageIndexLast.get(code);
+  if (last?.entries?.length) return last;
+  return readStageDisk(code);
+}
+
+/**
+ * The database copy. The container filesystem does not survive a deploy, and we
+ * deploy several times a night, so the index that a reader sees is the one in
+ * Postgres - memory first, then the database, then the (best-effort) disk file.
+ */
+const stageStore = await createStageStore(process.env.DATABASE_URL).catch(() => null);
+const stageFromDb = new Map();
+
+async function stageEntriesDurable(code) {
+  const now = stageEntriesNow(code);
+  if (now?.entries?.length) return now;
+  const cached = stageFromDb.get(code);
+  if (cached?.entries?.length) return cached;
+  if (!stageStore) return null;
+  // A read that hangs must not hold a reader: the payload is answerable without
+  // the index, so the database gets a second and a half and then gives up.
+  const row = await Promise.race([stageStore.read(`stage-index:${code}`), sleep(1500).then(() => null)]);
+  const entries = row?.body?.entries;
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const revived = {
+    entries: entries.map(([day, list]) => [day, list.map((row2) => ({
+      home: new Set(row2.home), away: new Set(row2.away), stage: row2.stage, matchday: row2.matchday,
+    }))]),
+    // The age comes from the row, not from this read: a copy written before the
+    // last deploy is as old as its write, and a stale one still gets refreshed.
+    at: Date.parse(row.updatedAt) || 0,
+  };
+  stageFromDb.set(code, revived);
+  stageIndexLast.set(code, revived);
+  return revived;
+}
+
+function stageEntriesToJson(entries) {
+  return entries.map(([day, list]) => [day, list.map((row) => ({
+    home: [...row.home], away: [...row.away], stage: row.stage, matchday: row.matchday,
+  }))]);
 }
 
 /** A refresh in flight per competition, so a burst of requests starts one call. */
 const stageWarming = new Set();
 /** What the last season fetch did, so a failure is visible in the payload. */
 const stageDiag = new Map();
+/** When each competition's season fetch was last tried, for the retry backoff. */
+const stageTried = new Map();
+const STAGE_TTL_MS = 6 * 60 * 60_000;
+/** After a refusal, wait this long before spending a slot on it again. */
+const STAGE_RETRY_MS = 8 * 60_000;
 
 /**
  * The stage index for a competition, answered from what we hold.
  *
- * A reader never waits for this: the request gets the cached index, or the last
- * good one, or null, and the fetch that fills it runs behind the request, one
- * competition at a time. That keeps the six-hourly season call off the request
- * path entirely, which matters because it draws on the same ten-a-minute budget
- * as the day feed.
+ * A reader never waits for this: the request gets the index we hold, or null,
+ * and the season fetch that fills it runs behind the request, one competition at
+ * a time, through the shared football-data gate in wait mode. That matters
+ * because the season call draws on the same eight-a-minute budget as the day
+ * feed: asked straight after a day build it used to come back 429 every time,
+ * which is why the names kept vanishing.
  */
 async function stageIndexOf(pitchId) {
   const code = STAGE_SOURCE[String(pitchId)];
   if (!code || !KEY) return null;
-  const entries = stageEntriesNow(code);
-  if (!stageWarming.has(code)) {
+  const held = await stageEntriesDurable(code);
+  const age = held?.at ? Date.now() - held.at : Infinity;
+  const tried = stageTried.get(code);
+  const cooling = Boolean(tried && !tried.ok && Date.now() - tried.at < STAGE_RETRY_MS);
+  const stale = !held?.entries?.length || age > STAGE_TTL_MS;
+  if (stale && !cooling && !stageWarming.has(code)) {
     stageWarming.add(code);
+    stageTried.set(code, { at: Date.now(), ok: false });
     stageIndexCache.get(`${code}|${new Date().getFullYear()}`, async () => {
       try {
+        // The gate, not a bare fetch: a background caller waits for a slot and
+        // leaves the reader reserve alone instead of being refused outright.
+        await fdGate(`stage:${code}`, { wait: true });
         const body = await get(`/competitions/${code}/matches?season=${new Date().getFullYear()}`);
         const fixtures = Array.isArray(body?.matches) ? body.matches : [];
         const fresh = [...buildStageIndex(fixtures)];
@@ -406,17 +464,43 @@ async function stageIndexOf(pitchId) {
           keys: Object.keys(body ?? {}).slice(0, 8),
         });
         if (fresh.length) {
-          stageIndexLast.set(code, fresh);
+          const heldFresh = { entries: fresh, at: Date.now() };
+          stageIndexLast.set(code, heldFresh);
+          stageFromDb.set(code, heldFresh);
           writeStageDisk(code, fresh);
+          stageTried.set(code, { at: Date.now(), ok: true });
+          // The durable copy: this is the one a later deploy reads.
+          stageStore?.write(`stage-index:${code}`, { entries: stageEntriesToJson(fresh) }).catch(() => {});
         }
         return { entries: fresh };
       } catch (e) {
-        stageDiag.set(code, { at: new Date().toISOString(), ok: false, error: String(e?.message ?? e) });
+        const status = Number(e?.status) || 0;
+        if (status === 429) fdNoteRateLimit(`stage:${code}`, e?.retryAfterSeconds ?? 60);
+        stageDiag.set(code, {
+          at: new Date().toISOString(), ok: false, status: status || null,
+          error: String(e?.message ?? e),
+        });
         throw e;
       }
     }).catch(() => {}).finally(() => stageWarming.delete(code));
   }
-  return entries?.length ? stageIndexFrom(entries) : null;
+  return held?.entries?.length ? stageIndexFrom(held.entries) : null;
+}
+
+/**
+ * Fill the database copy after a deploy without waiting for a reader.
+ *
+ * The index is what makes the round names survive a container, so the first
+ * boot after a cold database seeds it on its own, spaced out so the day build
+ * keeps the budget it needs. When the database already holds a fresh index this
+ * costs nothing: the age check in stageIndexOf decides, and no call is made.
+ */
+function warmStageIndexes() {
+  Object.keys(STAGE_SOURCE).forEach((vendorId, i) => {
+    setTimeout(() => {
+      stageIndexOf(vendorId).catch((e) => console.warn('[stage] warm failed:', e?.message ?? e));
+    }, 20_000 + i * 90_000);
+  });
 }
 
 async function leagueBody(provider, vendorId, def) {
@@ -2498,4 +2582,6 @@ server.listen(PORT, () => {
   console.log(`vortex feed server on :${PORT} (vendor key ${KEY ? 'set' : 'NOT set'})`);
   // Behind the listen: the server answers immediately, the warm-up follows.
   setTimeout(() => { warmFinishedDetails().catch((e) => console.warn('[warm] failed:', e?.message ?? e)); }, 1500);
+  // The round index goes into the database on the first boot after a cold one.
+  warmStageIndexes();
 });
