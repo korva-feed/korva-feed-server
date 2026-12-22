@@ -1816,6 +1816,12 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   const scorers = { ...(body.scorers ?? {}) };
   if (result.table?.length) for (const k of keys) standings[k] = result.table;
   if (result.scorers?.length) for (const k of keys) scorers[k] = result.scorers;
+  // A list the source publishes as a short one is marked as partial, so the screen
+  // can say so instead of drawing four rows as if they were the whole season.
+  const partialScorers = {};
+  if (String(id ?? '').replace(/^(pa-|go-)/, '') === 'egy' && (result.scorers?.length ?? 0) < 10) {
+    for (const k of keys) partialScorers[k] = true;
+  }
   const teamsMerged = { ...(body.teams ?? {}), ...(result.teams ?? {}) };
   // A club record the sources cannot name and that plays none of these fixtures
   // is a record, not a club: it was drawing as "Team FC" beside a real badge on
@@ -1837,6 +1843,7 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
     // table, and when it cannot be read the payload says so: a four-row list with no
     // reason on it is a list nobody can act on.
     ...(egyptLastError ? { egyptScorersError: egyptLastError } : {}),
+    ...(Object.keys(partialScorers).length ? { scorersPartial: partialScorers } : {}),
   };
   if (result.notes && Object.keys(result.notes).length) {
     filled.standingsNotes = { ...(body.standingsNotes ?? {}), [leagueId]: result.notes };
