@@ -405,6 +405,18 @@ async function refusal(res) {
   if (remaining !== null && remaining !== undefined) parts.push(`remaining ${remaining}`);
   if (reset) parts.push(`reset ${reset}`);
   if (retryAfter) parts.push(`retry-after ${retryAfter}`);
+  // Their documentation says a refusal carries the four rate-limit headers. If
+  // one does not, the honest answer is to say what it did send rather than to
+  // assume they were there and got lost: every header name and value goes into
+  // the message, capped, so the next refusal answers the question by itself.
+  if (!type && !remaining && !reset) {
+    const sent = [];
+    for (const [k, v] of res.headers.entries()) {
+      if (sent.length >= 12) break;
+      sent.push(`${k}=${String(v).slice(0, 40)}`);
+    }
+    parts.push(sent.length ? `headers [${sent.join('; ')}]` : 'no headers');
+  }
   const err = new Error(parts.join(', '));
   err.status = res.status;
   err.retryable = res.status === 429;
