@@ -1125,15 +1125,15 @@ const EGYPT_TTL = 6 * 60 * 60_000;
  * source's list, published whole, never a blend of two sources' numbers.
  */
 const EGYPT_365_TTL = 6 * 60 * 60_000;
-async function egyptScorers365(teams) {
+async function egyptScorers365(teams, { competitionId = SCORES365_EGYPT.league, name = 'league' } = {}) {
   const season = new Date().getFullYear();
-  const key = `scorers365:v1:league:${season}`;
+  const key = `scorers365:v1:${name}:${season}`;
   const stored = await stageStore?.read(key).catch(() => null);
   const storedAt = stored?.updatedAt ? Date.parse(stored.updatedAt) : 0;
   const fresh = stored?.body?.scorers?.length && Date.now() - storedAt < EGYPT_365_TTL;
   let rows = fresh ? stored.body.scorers : null;
   if (!rows) {
-    rows = await fetch365ScorersPaced({ competitionId: SCORES365_EGYPT.league });
+    rows = await fetch365ScorersPaced({ competitionId });
     if (rows?.length) stageStore?.write(key, { scorers: rows }).catch((e) => console.warn('[365] store failed:', String(e?.message ?? e)));
   }
   if (!rows?.length) return stored?.body?.scorers ?? [];
@@ -1145,6 +1145,28 @@ async function egyptScorers365(teams) {
     const hit = want ? pool.filter((t) => norm(t?.name?.ar) === want) : [];
     return { ...r, teamId: hit.length === 1 ? hit[0].id : null };
   });
+}
+
+/**
+ * The Egyptian cup's scorer list, from the same feed the league's comes from.
+ *
+ * One source for all Egyptian data: the cup is read from 365Scores' own competition
+ * (553) and never from a second source. The Super Cup has no statistics in that feed
+ * at all, so it stays honestly empty rather than borrowing the league's list.
+ */
+async function attachEgyptCupScorers(body, cupId) {
+  if (cupId !== 'egy-cup') return body;
+  try {
+    const rows = await egyptScorers365(body?.teams ?? {}, { competitionId: SCORES365_EGYPT.cup, name: 'cup' });
+    if (!rows.length) return body;
+    return {
+      ...body,
+      scorers: { ...(body.scorers ?? {}), [cupId]: rows },
+      scorersSource: { ...(body.scorersSource ?? {}), [cupId]: '365scores' },
+    };
+  } catch (e) {
+    return { ...body, egyptScorersError: String(e?.message ?? e) };
+  }
 }
 
 async function filgoalScorersFor(teams) {
@@ -3543,9 +3565,9 @@ const server = http.createServer(async (req, res) => {
       if (!KEY) return send(503, { error: 'server has no FOOTBALL_DATA_KEY configured' });
       try {
         const body = await footballLeagueBody(vendorId, def);
-        return send(200, cupOf({ id: rawId, provider, vendorId })
-          ? decorateCup(body)
-          : await withLeagueStandings(body, { id: rawId, provider, vendorId }));
+        const cupDef = cupOf({ id: rawId, provider, vendorId });
+        if (cupDef) return send(200, decorateCup(await attachEgyptCupScorers(body, cupDef.id)));
+        return send(200, await withLeagueStandings(body, { id: rawId, provider, vendorId }));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         if (/\b429\b/.test(message)) return send(429, { error: 'provider rate limit reached, try again shortly', retryable: true, retryAfterSeconds: 60 });
