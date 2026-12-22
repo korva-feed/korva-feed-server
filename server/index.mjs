@@ -3019,17 +3019,26 @@ async function buildTeamCard({ teamId, leagueId }) {
     filled(league?.name)?.ar || targetName?.ar || '',
     filled(league?.name)?.en || targetName?.en || '',
   );
-  const withSides = (m) => {
+  // The same enrichment, against whichever body the fixture came from: a cup tie's
+  // clubs live in the cup's own team map, not in the league's.
+  const sidesFrom = (teamsMap, m, competition) => {
     if (!m) return m;
-    const homeTeam = teamOf(body?.teams, m.homeId) ?? teamByIdTail(body?.teams, m.homeId);
+    const of = (tid) => {
+      const t = teamOf(teamsMap, tid) ?? teamByIdTail(teamsMap, tid);
+      return t
+        ? { id: t.id ?? String(tid ?? ''), name: t.name ?? L('', ''), crest: t.crestUrl ?? null }
+        : { id: String(tid ?? ''), name: L('', ''), crest: null };
+    };
+    const homeTeam = teamOf(teamsMap, m.homeId) ?? teamByIdTail(teamsMap, m.homeId);
     return {
       ...m,
-      home: matchTeam(m.homeId),
-      away: matchTeam(m.awayId),
+      home: of(m.homeId),
+      away: of(m.awayId),
       venue: filled(m.venue) ?? filled(homeTeam?.stadium) ?? m.venue,
-      competition: { id: leagueId, name: competitionName },
+      competition,
     };
   };
+  const withSides = (m) => sidesFrom(body?.teams, m, { id: leagueId, name: competitionName });
 
   const scorersOf = (key) => {
     const all = body?.scorers ?? {};
@@ -3041,6 +3050,41 @@ async function buildTeamCard({ teamId, leagueId }) {
     .sort((a, b) => (b.goals ?? 0) - (a.goals ?? 0))
     .slice(0, 5)
     .map((r) => ({ playerId: r.playerId ?? null, name: r.name ?? L('', ''), goals: r.goals ?? 0 }));
+
+  // A club plays in more than its league, and the card only knew the league's own
+  // window: Zamalek's Egypt Cup tie was invisible. The cups that share this
+  // competition's country are read too, and the club's fixtures there join the same
+  // lists, so the cup tie is the next match when it is the next match.
+  const crossMatches = [];
+  const competitions = [{
+    id: leagueId,
+    name: competitionName,
+    type: body?.cup ? 'cup' : 'league',
+    position: standing?.rank ?? null,
+  }];
+  if (!body?.cup && league?.country?.ar) {
+    for (const cup of CUPS) {
+      if (!cup?.id || cup.id === leagueId || cup.provider === 'none') continue;
+      if (String(cup?.country?.ar ?? '') !== String(league.country.ar)) continue;
+      let cupBody = null;
+      try { cupBody = await teamLeagueBody(cup.id); } catch { cupBody = null; }
+      if (!cupBody) continue;
+      const cupIds = new Set();
+      for (const [tid, t] of Object.entries(cupBody.teams ?? {})) {
+        if (nameKey && normName(t?.name?.en ?? '') === nameKey) cupIds.add(String(tid));
+      }
+      if (!cupIds.size) continue;
+      const cupRows = (cupBody.matches ?? [])
+        .filter((m) => cupIds.has(String(m.homeId)) || cupIds.has(String(m.awayId)))
+        .map((m) => sidesFrom(cupBody.teams, m, { id: cup.id, name: cup.name ?? L('', '') }));
+      if (!cupRows.length) continue;
+      crossMatches.push(...cupRows);
+      competitions.push({ id: cup.id, name: cup.name ?? L('', ''), type: 'cup', position: null });
+    }
+  }
+  const openEnough = (m) => m.status !== 'finished' && Date.parse(m.kickoff ?? 0) >= now - 3 * 3600_000;
+  const upcomingAll = [...upcoming.map(withSides), ...crossMatches.filter(openEnough)].sort(byKick);
+  const finishedAll = [...finished.map(withSides), ...crossMatches.filter((m) => m.status === 'finished')].sort((a, b) => byKick(b, a));
 
   return {
     team: {
@@ -3076,9 +3120,10 @@ async function buildTeamCard({ teamId, leagueId }) {
         source: facts.source ?? null,
       },
     } : {}),
-    nextMatch: withSides(next),
-    upcoming: upcoming.slice(0, 5).map(withSides),
-    lastMatches: finished.slice(0, 5).map(withSides),
+    nextMatch: upcomingAll[0] ?? null,
+    upcoming: upcomingAll.slice(0, 5),
+    lastMatches: finishedAll.slice(0, 5),
+    competitions,
     topScorers,
     // A card whose history could not be read in time says so rather than
     // pretending the club has played once this season.
