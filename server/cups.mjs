@@ -246,6 +246,23 @@ export const CUPS = [
     short: 'SCT', color: '#0B1E5A', colorAlt: '#FFFFFF',
   },
   {
+    // No source we have carries these two. ESPN's catalogue has no Egyptian or
+    // Saudi super cup, PitchAPI's has neither, and the Arabic source that carries
+    // their federations' cups answers 404 on every slug we tried. They are in the
+    // catalogue because the owner asked for them, with an honest empty state: the
+    // competition appears, says it has no fixtures, and no date is invented.
+    key: 'egy-super-cup', provider: 'none', vendorId: 'egy-super-cup', id: 'egy-super-cup',
+    name: L('كأس السوبر المصري', 'Egyptian Super Cup'), country: L('مصر', 'Egypt'),
+    short: 'ESC', color: '#C8102E', colorAlt: '#FFFFFF',
+    emptyReason: L('البطولة لسه من غير ماتشات متاحة', 'No fixtures are available for this competition yet'),
+  },
+  {
+    key: 'ksa-super-cup', provider: 'none', vendorId: 'ksa-super-cup', id: 'ksa-super-cup',
+    name: L('كأس السوبر السعودي', 'Saudi Super Cup'), country: L('السعودية', 'Saudi Arabia'),
+    short: 'KSC', color: '#00563F', colorAlt: '#FFFFFF',
+    emptyReason: L('البطولة لسه من غير ماتشات متاحة', 'No fixtures are available for this competition yet'),
+  },
+  {
     // ESPN files the Community Shield under its old name, the Charity Shield.
     key: 'eng-community-shield', provider: 'espn', vendorId: 'eng.charity', id: 'eng-community-shield',
     name: L('درع المجتمع الإنجليزي', 'Community Shield'), country: L('إنجلترا', 'England'),

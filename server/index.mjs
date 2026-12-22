@@ -331,6 +331,18 @@ function withMonograms(body) {
 }
 
 async function cupLeagueBody(cup) {
+  // A competition we carry without a source: it exists in the catalogue and says
+  // plainly that it has no fixtures, which is the honest state for a cup whose
+  // dates nobody has published. No empty rounds, no invented match.
+  if (cup.provider === 'none') {
+    return {
+      leagues: [{ id: cup.id, name: cup.name, country: cup.country, short: cup.short, color: cup.color, colorAlt: cup.colorAlt, freeFeed: true, type: 'cup' }],
+      teams: {}, matches: [], details: {}, standings: { [cup.id]: [] }, scorers: { [cup.id]: [] },
+      players: {}, news: [], rounds: [], cup: true,
+      notes: { cup: cup.emptyReason },
+      updatedAt: new Date().toISOString(), source: 'none',
+    };
+  }
   if (cup.provider === 'espn') return withMonograms(decorateCup(await espnCupBody(cup)));
   if (cup.provider === 'koorayoum') return withMonograms(decorateCup(await koorayoumCupBody(cup)));
   return withMonograms(decorateCup(await leagueBody(cup.provider, cup.vendorId, cupDef(cup))));
