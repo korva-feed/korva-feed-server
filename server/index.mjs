@@ -633,7 +633,10 @@ function warmStageIndexes() {
 }
 
 async function leagueBody(provider, vendorId, def, opts = {}) {
-  const key = `${provider}:${vendorId}`;
+  // The league id the caller asked by is part of the key: the same competition built
+  // for "pl" and for "pa-l_4WFCIZ" carries different club ids, and one body served to
+  // the other caller names clubs nobody asked for.
+  const key = `${provider}:${vendorId}:${def?.id ?? ''}`;
   const hit = leagueCache.get(key);
   if (hit && Date.now() - hit.at < 5 * 60_000) return hit.body;
   let body;
