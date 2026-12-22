@@ -96,8 +96,19 @@ export async function clubInfobox({ name, fetchImpl = fetch } = {}) {
   const base = 'https://en.wikipedia.org/w/api.php';
   let value = null;
   try {
-    const body = await paced(fetchImpl, `${base}?action=parse&page=${encodeURIComponent(title)}&prop=wikitext&section=0&format=json&redirects=1`);
-    const wikitext = body?.parse?.wikitext?.['*'] ?? '';
+    // A club whose name is also a disambiguation page ("Al Ahli") parses to nothing:
+    // the page lists clubs rather than describing one. The candidates below are the
+    // spellings a club article usually carries, and a page with no founded year, no
+    // ground and no capacity is refused rather than returned as an empty shell.
+    let wikitext = '';
+    for (const candidate of [title, `${title} F.C.`, `${title} FC`]) {
+      const body = await paced(fetchImpl, `${base}?action=parse&page=${encodeURIComponent(candidate)}&prop=wikitext&section=0&format=json&redirects=1`);
+      const text = body?.parse?.wikitext?.['*'] ?? '';
+      if (!text) continue;
+      if (/\{\{\s*(disambig|disambiguation|hndis|geodis)/i.test(text)) continue;
+      wikitext = text;
+      break;
+    }
     if (wikitext) {
       const groundRaw = infoboxField(wikitext, 'ground') ?? infoboxField(wikitext, 'stadium');
       // A club that splits its home games between two grounds lists both; the card
@@ -113,13 +124,17 @@ export async function clubInfobox({ name, fetchImpl = fetch } = {}) {
         const ar = page?.langlinks?.[0]?.['*'] ?? null;
         if (ar && /[\u0600-\u06FF]/.test(ar)) groundAr = String(ar).trim();
       }
-      value = {
-        founded: parseFounded(plainValue(infoboxField(wikitext, 'founded'))),
-        ground: groundEn ? { en: groundEn, ar: groundAr ?? groundEn, ...(groundAlt ? { alt: groundAlt } : {}) } : null,
-        capacity: parseCapacity(infoboxField(wikitext, 'capacity')),
-        nicknames: nicknameRaw ? parseNicknames(nicknameRaw) : [],
-        source: `en.wikipedia.org/wiki/${title.replace(/\s+/g, '_')}`,
-      };
+      const founded = parseFounded(plainValue(infoboxField(wikitext, 'founded')));
+      const capacity = parseCapacity(infoboxField(wikitext, 'capacity'));
+      if (founded || groundEn || capacity) {
+        value = {
+          founded,
+          ground: groundEn ? { en: groundEn, ar: groundAr ?? groundEn, ...(groundAlt ? { alt: groundAlt } : {}) } : null,
+          capacity,
+          nicknames: nicknameRaw ? parseNicknames(nicknameRaw) : [],
+          source: `en.wikipedia.org/wiki/${title.replace(/\s+/g, '_')}`,
+        };
+      }
     }
   } catch {
     value = null;
