@@ -2389,10 +2389,8 @@ async function playerFromEspnLists(playerId) {
     // The club name in the stored list is often Latin only; the Arabic name is the
     // same one the rest of the app uses, from the club table and the Arabic article.
     const teamName = [team?.name, row.teamName].find((n) => n && ((n.ar ?? '') !== '' || (n.en ?? '') !== '')) ?? null;
-    let teamNameDebug = null;
     if (teamName && !teamName.ar && teamName.en) {
-      const ar = await arabicClubNameFor(teamName.en).catch((e) => { teamNameDebug = String(e?.message ?? e); return null; });
-      teamNameDebug = teamNameDebug ?? { looked: teamName.en, got: ar ?? null, title: articleTitleFor(teamName.en) };
+      const ar = await arabicClubNameFor(teamName.en).catch(() => null);
       if (ar) teamName.ar = ar;
     }
     return {
@@ -2414,7 +2412,6 @@ async function playerFromEspnLists(playerId) {
         ...(row.assists !== null && row.assists !== undefined ? { assists: row.assists } : {}),
       },
       recent: [],
-      ...(teamNameDebug ? { teamNameDebug } : {}),
       partial: true,
       message: L(
         'السجل التفصيلي للاعب ده لسه مش متاح، بس أهدافه وموسمه من قايمة الهدافين',
