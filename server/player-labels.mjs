@@ -36,7 +36,7 @@ const COUNTRIES = {
   ENGLAND: ['إنجلترا', 'England'], FI: ['فنلندا', 'Finland'], FR: ['فرنسا', 'France'],
   DE: ['ألمانيا', 'Germany'], GH: ['غانا', 'Ghana'], GR: ['اليونان', 'Greece'],
   HU: ['المجر', 'Hungary'], IS: ['آيسلندا', 'Iceland'], IR: ['إيران', 'Iran'],
-  IQ: ['العراق', 'Iraq'], IE: ['أيرلندا', 'Ireland'], IL: ['إسرائيل', 'Israel'],
+  IQ: ['العراق', 'Iraq'], IE: ['أيرلندا', 'Ireland'], IL: ['الكيان الصهيوني', 'Israel'],
   IT: ['إيطاليا', 'Italy'], CI: ['ساحل العاج', 'Ivory Coast'], JM: ['جامايكا', 'Jamaica'],
   JP: ['اليابان', 'Japan'], JO: ['الأردن', 'Jordan'], KR: ['كوريا الجنوبية', 'South Korea'],
   KW: ['الكويت', 'Kuwait'], LB: ['لبنان', 'Lebanon'], LY: ['ليبيا', 'Libya'],

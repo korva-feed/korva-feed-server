@@ -91,6 +91,7 @@ import { newsItems } from './news.mjs';
 import { positionLabel, nationalityLabel, positionFromText, nationalityFromName } from './player-labels.mjs';
 import { arabicPlayerName } from './player-ar-names.mjs';
 import { createStageStore } from './stage-store.mjs';
+import { applyDisplayLabels, isHiddenCompetition } from './display-labels.mjs';
 
 /**
  * The gate the background warm-up uses: it waits for a slot instead of failing,
@@ -2393,6 +2394,11 @@ const server = http.createServer(async (req, res) => {
     };
     // A cup is asked for by the id the catalogue gave it, whatever source is
     // behind it, and answers with its rounds attached.
+    // The competition the owner does not carry has no league screen at all: a
+    // bookmarked or hand-built link answers 404 rather than drawing it.
+    if (isHiddenCompetition(vendorId) || isHiddenCompetition(rawId)) {
+      return send(404, { error: 'unknown competition' });
+    }
     const cup = cupOf({ id: rawId, provider, vendorId });
     if (cup && (cup.provider === 'espn' || cup.provider === 'koorayoum')) {
       try {
@@ -2427,7 +2433,7 @@ const server = http.createServer(async (req, res) => {
       // A club with no crest still has to draw something: the same monogram the
       // cup path gives it, so a small club is a coloured badge with its initials
       // rather than an empty square.
-      return send(200, withMonograms(cup ? decorateCup(body) : await withLeagueStandings(body, { id: rawId, provider, vendorId })));
+      return send(200, applyDisplayLabels(withMonograms(cup ? decorateCup(body) : await withLeagueStandings(body, { id: rawId, provider, vendorId }))));
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       if (hit) return send(200, { ...hit.body, stale: true });
@@ -2464,7 +2470,7 @@ const server = http.createServer(async (req, res) => {
           cap: DAY_LEAGUE_CAP,
         };
       }, { force: url.searchParams.get('force') === '1' });
-      return send(200, withMonograms(await overlayLive(body)));
+      return send(200, applyDisplayLabels(withMonograms(await overlayLive(body))));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
     }
@@ -2472,7 +2478,7 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/api/leagues') {
     try {
-      const leagues = await catalogueCache.get({ force: url.searchParams.get('force') === '1' });
+      const leagues = applyDisplayLabels({ leagues: await catalogueCache.get({ force: url.searchParams.get('force') === '1' }) }).leagues;
       return send(200, { count: leagues.length, leagues });
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
@@ -2529,7 +2535,7 @@ const server = http.createServer(async (req, res) => {
             errors: [`${cup.provider}: no fixtures for this cup`],
           });
         }
-        return send(200, {
+        return send(200, applyDisplayLabels({
           id,
           leagueId: cup.id,
           provider: cup.provider,
@@ -2548,7 +2554,7 @@ const server = http.createServer(async (req, res) => {
           cached: Boolean(body.cached),
           stale: Boolean(body.stale),
           updatedAt: new Date().toISOString(),
-        });
+        }));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         if (/\b429\b/.test(message)) {
@@ -2618,7 +2624,7 @@ const server = http.createServer(async (req, res) => {
     if (!leagueId) return send(400, { error: 'missing league' });
     try {
       const card = await teamCard({ teamId, leagueId });
-      if (card) return send(200, card);
+      if (card) return send(200, applyDisplayLabels(card));
       // No team found is two different answers: a competition we could not read
       // at all is "try again", and a competition that answered without this club
       // is "no such club". Telling a reader the club does not exist because the
@@ -2693,7 +2699,7 @@ const server = http.createServer(async (req, res) => {
     const koCup = /^ko-/.test(id) ? CUPS.find((c) => c.provider === 'koorayoum' && id.startsWith(`ko-${c.id}-`)) : null;
     if (koCup) {
       try {
-        return send(200, withMonograms(await koorayoumCupMatch(koCup, id)));
+        return send(200, applyDisplayLabels(withMonograms(await koorayoumCupMatch(koCup, id))));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         return send(503, { error: 'this cup match could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 20, id, detail: message });
@@ -2702,7 +2708,7 @@ const server = http.createServer(async (req, res) => {
     const espnCup = /^es-/.test(id) ? CUPS.find((c) => c.provider === 'espn' && id.startsWith(`es-${c.id}-`)) : null;
     if (espnCup) {
       try {
-        return send(200, withMonograms(await espnCupMatch(espnCup, id)));
+        return send(200, applyDisplayLabels(withMonograms(await espnCupMatch(espnCup, id))));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         // A cup that cannot be read shows nothing rather than an empty shell.
@@ -2728,7 +2734,7 @@ const server = http.createServer(async (req, res) => {
     const noTimeline = hit?.body?.timelineSource === 'none';
     const finished = hit?.body?.meta?.status === 'finished';
     const ttl = finished && !noTimeline ? 7 * 24 * 60 * 60_000 : noTimeline ? 2 * 60_000 : 60_000;
-    if (hit && !force && Date.now() - hit.at < ttl) return send(200, withMonograms({ ...hit.body, cached: true }));
+    if (hit && !force && Date.now() - hit.at < ttl) return send(200, applyDisplayLabels(withMonograms({ ...hit.body, cached: true })));
     try {
       const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: fdGate, seasonCache, pitchCache, pitchSeasonCache });
       // A body built around a vendor refusal is not data. Serving it as one would
@@ -2736,7 +2742,7 @@ const server = http.createServer(async (req, res) => {
       // would make that permanent. The last good body wins; with none, the answer
       // is a retryable error so the app tries again.
       if (body.transient) {
-        if (hit) return send(200, withMonograms({ ...hit.body, stale: true, cached: true }));
+        if (hit) return send(200, applyDisplayLabels(withMonograms({ ...hit.body, stale: true, cached: true })));
         return send(429, {
           error: 'the source is busy just now, try again shortly',
           retryable: true,
@@ -2744,7 +2750,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
       matchDetailCache.set(id, { at: Date.now(), body });
-      return send(200, withMonograms(body));
+      return send(200, applyDisplayLabels(withMonograms(body)));
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       // The provider's own rate limit is not a broken server: it is "come back
@@ -2753,7 +2759,7 @@ const server = http.createServer(async (req, res) => {
       // already hold a good body for this match, the reader gets that instead of
       // an error.
       if (/\b429\b/.test(message)) {
-        if (hit) return send(200, withMonograms({ ...hit.body, stale: true, cached: true }));
+        if (hit) return send(200, applyDisplayLabels(withMonograms({ ...hit.body, stale: true, cached: true })));
         return send(429, {
           error: 'provider rate limit reached, try again shortly',
           retryable: true,
@@ -2762,7 +2768,7 @@ const server = http.createServer(async (req, res) => {
       }
       // A failure after a good read is worth saying out loud, with the last
       // good body attached, rather than an empty match screen.
-      if (hit) return send(200, withMonograms({ ...hit.body, stale: true }));
+      if (hit) return send(200, applyDisplayLabels(withMonograms({ ...hit.body, stale: true })));
       return send(502, { error: message });
     }
   }
@@ -2774,7 +2780,7 @@ const server = http.createServer(async (req, res) => {
     // A build that could not reach some competitions still answers 200 - the
     // competitions that worked are worth showing - but it says so in `errors`
     // instead of returning an empty feed with errors: null.
-    return send(200, withMonograms(body));
+    return send(200, applyDisplayLabels(withMonograms(body)));
   } catch (e) {
     return send(502, { error: String(e && e.message ? e.message : e) });
   }
