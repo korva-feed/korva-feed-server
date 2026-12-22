@@ -245,9 +245,10 @@ export function mapGoalScorers(key, payload, teams, country = L('', '')) {
     }
     if (!teamId && teamName) teamId = goalTeamId(key, normName(teamName));
     if (teamId && !teams[teamId] && teamName) {
+      const crestUrl = pick(r, ['teamLogo', 'teamBadge']) ?? team?.logo ?? team?.badge;
       teams[teamId] = makeTeam({
-        id: teamId, leagueId: `go-${key}`, name: teamName, country,
-        crestUrl: pick(r, ['teamLogo', 'teamBadge']) ?? team?.logo ?? team?.badge,
+        id: teamId, leagueId: `go-${key}`, name: placeholderClubName(crestUrl) ?? teamName, country,
+        crestUrl,
         glyph: Object.keys(teams).length,
       });
     }

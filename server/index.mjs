@@ -75,7 +75,7 @@ import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
-import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById } from './goalapi.mjs';
+import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById, isPlaceholderName } from './goalapi.mjs';
 import { LEAGUES as GOAL_LEAGUES } from './goalapi.mjs';
 import { LEAGUES as PITCH_LEAGUES } from './pitchapi.mjs';
 import {
@@ -1177,9 +1177,21 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 2_
   const scorers = { ...(body.scorers ?? {}) };
   if (result.table?.length) for (const k of keys) standings[k] = result.table;
   if (result.scorers?.length) for (const k of keys) scorers[k] = result.scorers;
+  const teamsMerged = { ...(body.teams ?? {}), ...(result.teams ?? {}) };
+  // A club record the sources cannot name and that plays none of these fixtures
+  // is a record, not a club: it was drawing as "Team FC" beside a real badge on
+  // a screen someone reads every day. A club that plays keeps its row even
+  // while its name is still a placeholder, because a fixture without a club is
+  // worse than a name that is not right yet.
+  const playing = new Set();
+  for (const m of body.matches ?? []) { playing.add(m.homeId); playing.add(m.awayId); }
+  for (const [key, team] of Object.entries(teamsMerged)) {
+    if (playing.has(key)) continue;
+    if (isPlaceholderName(team?.name?.en) || isPlaceholderName(team?.name?.ar)) delete teamsMerged[key];
+  }
   const filled = {
     ...body,
-    teams: { ...(body.teams ?? {}), ...(result.teams ?? {}) },
+    teams: teamsMerged,
     standings,
     scorers,
   };
