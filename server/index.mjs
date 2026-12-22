@@ -1276,7 +1276,7 @@ function standingsKeysFor({ id, provider, vendorId, leagueId }) {
  * still has its own request to answer with, so a slow source must not hold the
  * whole league payload open.
  */
-async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 2_500 }) {
+async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_200 }) {
   if (!body || body.cup) return body;
   const leagueId = body.leagues?.[0]?.id ?? id;
   const keys = standingsKeysFor({ id, provider, vendorId, leagueId });
@@ -1285,6 +1285,26 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 2_
   // "pa-egy" says so, so a request by vendor id would never look at GOAL and
   // would come back with a computed table and no scorers.
   const targetId = Object.entries(FEED_TARGETS).find(([, t]) => t.vendorId === vendorId)?.[0] ?? id;
+  /**
+   * The stored list first, before anything is asked of a vendor.
+   *
+   * A deploy empties memory, and the request that arrives first used to pay for
+   * the whole rebuild - twenty football-data and Wikipedia calls on the critical
+   * path - while the screen sat on its skeletons. This is one indexed lookup on
+   * the small table: if a list was ever stored for this competition it is in the
+   * answer before the rebuild even starts.
+   */
+  const seasonYear = season;
+  const storedFdKey = Object.entries(PITCH_COMPETITIONS).find(([, v]) => v === vendorId)?.[0]
+    ?? (CODES[targetId] ? targetId : null);
+  const storedKeys = [];
+  if (storedFdKey) storedKeys.push(`scorers:v1:football-data:${storedFdKey}:${seasonYear}`);
+  if (provider && vendorId) storedKeys.push(`scorers:v1:${provider}:${vendorId}:${seasonYear}`);
+  let stored = null;
+  for (const k of storedKeys) {
+    const row = await stageStore?.read(k).catch(() => null);
+    if (row?.body?.scorers?.length) { stored = row.body; break; }
+  }
   const fill = resolveStandings({ id: targetId, provider, vendorId, part: 'all', season: new Date().getFullYear(), teams: body.teams ?? {} })
     .catch((e) => ({ table: [], scorers: [], teams: {}, notes: { table: NO_TABLE }, errors: [String(e?.message ?? e)] }));
   let result = await Promise.race([fill, sleep(budgetMs).then(() => null)]);
@@ -1312,6 +1332,11 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 2_
   // for: the resolution carries on in the background and warms the cache, and
   // the next request for this competition carries the table. The app has its own
   // /api/standings request for the first time it opens the tab.
+  // A rebuild that failed or came back empty never replaces a list we already
+  // hold: the stored one is the answer, and the screen keeps its rows.
+  if ((!result || !result.scorers?.length) && stored?.scorers?.length) {
+    result = { ...(result ?? { table: [], teams: {}, notes: {} }), scorers: stored.scorers, teams: { ...(stored.teams ?? {}), ...(result?.teams ?? {}) }, durable: true };
+  }
   if (!result) return body;
 
   const standings = { ...(body.standings ?? {}) };
