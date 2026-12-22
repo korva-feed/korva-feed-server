@@ -1492,6 +1492,60 @@ function standingsKeysFor({ id, provider, vendorId, leagueId }) {
  * A short budget keeps a cold sheet from holding the match open: the names that
  * are ready are used, and the rest are filled on the next open.
  */
+/**
+ * One Latin name -> its Arabic name, through the path the formation uses: the
+ * table the app already carries, then the Arabic Wikipedia's own title, asked
+ * once per player and kept in memory and in Postgres.
+ */
+async function arabicNameForLatin(latin) {
+  const text = String(latin ?? '').trim();
+  if (!text) return null;
+  const known = arabicPlayerName(text);
+  if (known) return known;
+  const key = `langlink:${text.toLowerCase()}`;
+  const hit = playerNameCache.get(key);
+  if (hit) return hit.ar;
+  const ar = await arabicNameFromWikipedia({ name: text }).catch(() => null);
+  playerNameCache.set(key, { at: Date.now(), ar });
+  return ar;
+}
+
+/**
+ * Arabic names for the events timeline, through the same path as the formation.
+ *
+ * The timeline is drawn beside the formation, so the same player has to read the
+ * same way in both: an Arabic sheet above a Latin timeline is the bug this closes.
+ * The lookups are shared with the formation, so a match costs each name once.
+ * A substitution carries the player going off inside its label ("Off: X"), so that
+ * name is resolved too and the Arabic label is rewritten with it.
+ */
+async function fillEventsArabic(body) {
+  const events = body?.detail?.events;
+  if (!Array.isArray(events) || !events.length) return;
+  const slots = [];
+  const subs = [];
+  for (const e of events) {
+    if (!e || typeof e !== 'object') continue;
+    if (e.player?.en && (!e.player.ar || e.player.ar === e.player.en)) slots.push(e.player);
+    if (e.assist?.en && (!e.assist.ar || e.assist.ar === e.assist.en)) slots.push(e.assist);
+    const off = typeof e?.detail?.en === 'string' ? e.detail.en.match(/^Off:\s*(.+)$/) : null;
+    if (e.type === 'sub' && off) subs.push({ event: e, latin: off[1].trim() });
+  }
+  if (!slots.length && !subs.length) return;
+  const deadline = Date.now() + 2_500;
+  for (const slot of slots) {
+    if (Date.now() > deadline) break;
+    const ar = await arabicNameForLatin(slot.en);
+    if (ar) slot.ar = ar;
+  }
+  for (const s of subs) {
+    if (Date.now() > deadline) break;
+    const ar = await arabicNameForLatin(s.latin);
+    if (ar) s.event.detail = { ar: `خرج: ${ar}`, en: s.event.detail.en };
+  }
+  persistPlayerArabicNames();
+}
+
 async function fillFormationArabic(body) {
   const lineups = body?.detail?.lineups;
   if (!Array.isArray(lineups) || !lineups.length) return;
@@ -1507,16 +1561,8 @@ async function fillFormationArabic(body) {
   const deadline = Date.now() + 2_500;
   for (const slot of needs) {
     if (Date.now() > deadline) break;
-    const latin = String(slot.en ?? '').trim();
-    if (!latin) continue;
-    const key = `langlink:${latin.toLowerCase()}`;
-    const hit = playerNameCache.get(key);
-    if (hit) {
-      if (hit.ar) slot.ar = hit.ar;
-      continue;
-    }
-    const ar = await arabicNameFromWikipedia({ name: latin });
-    playerNameCache.set(key, { at: Date.now(), ar });
+    if (!String(slot.en ?? '').trim()) continue;
+    const ar = await arabicNameForLatin(slot.en);
     if (ar) slot.ar = ar;
   }
   persistPlayerArabicNames();
@@ -3412,6 +3458,7 @@ const server = http.createServer(async (req, res) => {
       // from, and a cold one gets a short budget here rather than making the tab
       // ask and show "being prepared".
       await fillFormationArabic(body);
+      await fillEventsArabic(body);
       if (leagueId) {
         try {
           const st = await Promise.race([
@@ -3528,6 +3575,11 @@ async function warmFinishedDetails({ days = 2, cap = 20, dayGapMs = 70_000, gapM
     if (stop || matchDetailCache.has(id)) continue;
     try {
       const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: warmGate, seasonCache, pitchCache, pitchSeasonCache });
+      // The warm body is the one a reader gets on a cache hit, and a cache hit
+      // skips the request path's fills: without this the warm matches would be the
+      // only ones drawing Latin names in an Arabic screen.
+      await fillFormationArabic(body);
+      await fillEventsArabic(body);
       matchDetailCache.set(id, { at: Date.now(), body });
       built += 1;
     } catch (e) {
