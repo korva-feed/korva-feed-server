@@ -78,6 +78,7 @@ import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { clubInfobox, articleTitleFor } from './wiki-infobox.mjs';
+import { fetch365ScorersPaced } from './scores365.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
 import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById, isPlaceholderName } from './goalapi.mjs';
@@ -3515,6 +3516,24 @@ const server = http.createServer(async (req, res) => {
     const hit = leagueCache.get(`${provider}:${vendorId}`);
     try {
       const body = await leagueBody(provider, vendorId, def, { debug: url.searchParams.get('debug') === '1' });
+      // A preview, not a switch: the Egyptian scorers come from 365Scores only when the
+      // caller asks for them, so the official four rows stay the published answer until
+      // the owner has seen both lists side by side.
+      if (url.searchParams.get('scorers') === '365' && /^(pa-|go-)?egy$/.test(rawId.trim())) {
+        try {
+          const rows = await fetch365ScorersPaced({});
+          if (rows.length) {
+            const keys = Object.keys(body?.scorers ?? {});
+            const scorers = { ...(body.scorers ?? {}) };
+            for (const k of keys.length ? keys : [rawId]) scorers[k] = rows;
+            body.scorers = scorers;
+            body.scorersSource = '365scores';
+            body.scorersPreview = { source: '365scores.com', rows: rows.length };
+          }
+        } catch (e) {
+          body.scorersPreviewError = String(e?.message ?? e);
+        }
+      }
       // The app reads this payload's standings[leagueId] and scorers[leagueId]
       // as its fallback for the table tab, so they are filled here from the same
       // resolver /api/standings answers with - not left as empty arrays.
