@@ -34,7 +34,7 @@ export async function arabicNameFromWikipedia({ name, fetchImpl = fetch } = {}) 
   // The exact title first, then the two spellings an English article most often
   // uses for a player whose plain name is not an article: the disambiguated form
   // and the hyphenated form. Three asks at most, then the Latin name stands.
-  const variants = [title, `${title} (footballer)`, title.replace(/\s+/g, '-'), title.replace(/-/g, ' ')];
+  const variants = [title, `${title} (footballer)`, ...hyphenatedVariants(title), title.replace(/\s+/g, '-'), title.replace(/-/g, ' ')];
   for (const candidate of [...new Set(variants)]) {
     const ar = await langlinkFor(candidate, fetchImpl);
     if (ar) {
@@ -58,6 +58,19 @@ export async function arabicNameFromWikipedia({ name, fetchImpl = fetch } = {}) 
  *
  * Returns a Map of lower-cased name -> Arabic name (or null when there is none).
  */
+/**
+ * The spelling English Wikipedia uses for a Gulf name: "Mohammed Al Owais" is the
+ * article "Mohammed Al-Owais", with the hyphen inside the name and not across all
+ * of it. Without this variant a Saudi squad resolved none of its own players.
+ */
+function hyphenatedVariants(title) {
+  const parts = String(title).split(/\s+/).filter(Boolean);
+  const out = [];
+  if (parts.length >= 3) out.push([...parts.slice(0, -2), `${parts.at(-2)}-${parts.at(-1)}`].join(' '));
+  if (parts.length === 2) out.push(`${parts[0]}-${parts[1]}`);
+  return out;
+}
+
 export async function arabicNamesFromWikipedia({ names = [], fetchImpl = fetch } = {}) {
   const out = new Map();
   const want = [];
@@ -114,12 +127,13 @@ export async function arabicNamesFromWikipedia({ names = [], fetchImpl = fetch }
     // The second pass is the two spellings an English article most often uses.
     const variants = [];
     for (const t of left) {
-      variants.push(`${t} (footballer)`, t.replace(/\s+/g, '-'), t.replace(/-/g, ' '));
+      variants.push(`${t} (footballer)`, ...hyphenatedVariants(t), t.replace(/\s+/g, '-'), t.replace(/-/g, ' '));
     }
     const second = await ask([...new Set(variants)]);
     for (const t of left) {
       const ar = second.get(t.toLowerCase())
         ?? second.get(`${t} (footballer)`.toLowerCase())
+        ?? hyphenatedVariants(t).map((v) => second.get(v.toLowerCase())).find(Boolean)
         ?? second.get(t.replace(/\s+/g, '-').toLowerCase())
         ?? second.get(t.replace(/-/g, ' ').toLowerCase())
         ?? null;
