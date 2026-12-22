@@ -523,11 +523,13 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
     // Diagnostic, temporary: a finished match with goals and no assist anywhere is
     // either the provider's own answer or a parse that landed on the wrong field,
     // and only the raw row can say which. Kept short and only in that case.
-    if (playersRaw && assistMap && assistMap.size) {
+    if (playersRaw && assistMap) {
       const total = [...assistMap.values()].reduce((a, b) => a + (Number(b) || 0), 0);
       const goals = events.filter((e) => e.type === 'goal' || e.type === 'penalty').length;
       if (goals > 0 && total === 0) {
-        const first = playersRaw?.players?.[0] ?? playersRaw?.data?.[0] ?? (Array.isArray(playersRaw) ? playersRaw[0] : null);
+        const first = playersRaw?.players?.[0] ?? playersRaw?.data?.[0]
+          ?? (Array.isArray(playersRaw) ? playersRaw[0] : null)
+          ?? Object.values(playersRaw ?? {})[0];
         notes.push(`assists all zero on a match with ${goals} goals; first player row: ${JSON.stringify(first).slice(0, 700)}`);
       }
     }
