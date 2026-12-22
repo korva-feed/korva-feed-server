@@ -85,6 +85,7 @@ import { fdGate } from './fd-gate.mjs';
 import { CUPS, cupOf, roundsFromMatches, NO_CUP_TABLE } from './cups.mjs';
 import { espnCupBody, espnCupMatch } from './espncups.mjs';
 import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
+import { buildStageIndex, stageLookup } from './stage-join.mjs';
 
 /**
  * The gate the background warm-up uses: it waits for a slot instead of failing,
@@ -288,6 +289,31 @@ async function cupLeagueBody(cup) {
   return decorateCup(await leagueBody(cup.provider, cup.vendorId, cupDef(cup)));
 }
 
+/**
+ * The Champions League's stages, from football-data, for the fixtures PitchAPI
+ * serves. One season fetch, kept six hours: a stage occupies a range of dates
+ * and does not change between matchdays.
+ */
+const clStageCache = createStandingsCache({ ttlMs: 6 * 60 * 60_000 });
+const CL_PITCH_ID = 'l_0bfbkO';
+
+async function clStageOf() {
+  if (!KEY) return null;
+  try {
+    const held = await Promise.race([
+      clStageCache.get(`cl|${new Date().getFullYear()}`, async () => {
+        const body = await get(`/competitions/CL/matches?season=${new Date().getFullYear()}`);
+        return { entries: [...buildStageIndex(body?.matches ?? [])] };
+      }),
+      sleep(4000).then(() => null),
+    ]);
+    if (!held || !Array.isArray(held.entries)) return null;
+    return stageLookup(new Map(held.entries));
+  } catch {
+    return null;
+  }
+}
+
 async function leagueBody(provider, vendorId, def) {
   const key = `${provider}:${vendorId}`;
   const hit = leagueCache.get(key);
@@ -295,7 +321,10 @@ async function leagueBody(provider, vendorId, def) {
   let body;
   if (provider === 'pitchapi') {
     const raw = await fetchLeagueById(vendorId, PITCH_KEY);
-    const part = mapPitchLeague(vendorId, raw, Date.now(), def);
+    const part = mapPitchLeague(vendorId, raw, Date.now(), def, {
+      // Only the competition we have a stage source for.
+      stageOf: String(vendorId) === CL_PITCH_ID ? await clStageOf() : null,
+    });
     body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: part.standings }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'pitchapi', ...(part.roundStats ? { roundStats: part.roundStats } : {}) };
   } else if (provider === 'goalapi') {
     const raw = await fetchFixturesById(vendorId, GOAL_KEY);

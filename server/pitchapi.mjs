@@ -4,6 +4,7 @@ import { AR_CLUBS } from './club-names.mjs';
 import { unwrapList } from './unwrap.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { roundLabel, matchdayLabel } from './cups.mjs';
+import { roundFields } from './rounds.mjs';
 
 /**
  * PitchAPI adapter (https://api.pitchapi.dev).
@@ -132,7 +133,7 @@ const teamKey = (leagueKey, vendorId) => `pa-${leagueKey}-${vendorId}`;
  * Turn one league's raw PitchAPI match list into the app's Dataset pieces.
  * Pure and side-effect free so it can be tested against a captured payload.
  */
-export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride = null) {
+export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride = null, options = {}) {
   const def = defOverride ?? LEAGUES.find((l) => l.key === leagueKey);
   if (!def) throw new Error(`unknown league ${leagueKey}`);
   const leagueId = `pa-${def.key}`;
@@ -173,6 +174,8 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
   // Every key a fixture actually carries, so "the provider sends no round" can
   // be answered with what it does send instead of another guess.
   const fixtureKeys = new Set();
+  let joined = 0;
+  let unjoined = 0;
   const list = Array.isArray(rawMatches) ? rawMatches : rawMatches ? [rawMatches] : [];
   for (const m of list) {
     if (!m || !m.home_team || !m.away_team) continue;
@@ -195,11 +198,28 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
       ?? matchdayLabel(m.matchday)
       ?? L('', '');
     if (round.en || round.ar) roundCount += 1;
+    // This provider sends no round at all, so a competition whose stages we can
+    // read from football-data gets its heading from that join. Unmatched stays
+    // null: a wrong heading is worse than none.
+    let stageInfo = null;
+    if (options.stageOf) {
+      try {
+        stageInfo = options.stageOf({
+          kickoff: new Date(kickoff).toISOString(),
+          homeName: teams[homeId]?.name?.en ?? m.home_team?.name ?? '',
+          awayName: teams[awayId]?.name?.en ?? m.away_team?.name ?? '',
+        });
+      } catch { stageInfo = null; }
+      if (stageInfo) joined += 1; else unjoined += 1;
+    }
+    const roundInfo = stageInfo ? roundFields({ stage: stageInfo.stage, matchday: stageInfo.matchday }) : null;
     matches.push({
       id: `pa-${def.key}-${m.id}`, leagueId, homeId, awayId,
       kickoff: new Date(kickoff).toISOString(), status,
       homeScore: hs, awayScore: as,
       round, venue: L('', ''),
+      roundName: roundInfo?.roundName ?? null,
+      roundSort: roundInfo?.roundSort ?? null,
     });
     details[`pa-${def.key}-${m.id}`] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
 
@@ -234,6 +254,7 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
     of: matches.length,
     fields: [...roundFields],
     fixtureKeys: [...fixtureKeys].sort(),
+    ...(options.stageOf ? { joined, unjoined } : {}),
   };
   return { league, teams, matches, details, standings, roundStats };
 }

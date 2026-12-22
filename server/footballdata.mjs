@@ -123,6 +123,7 @@ export async function buildDataset({
           };
         }
         const match = fdMatchRow(m, id, now);
+        out.matches.push(match);
         out.details[match.id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
       }
   };
