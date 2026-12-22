@@ -2338,6 +2338,30 @@ const localized = (value) => {
   return L(String(value), String(value));
 };
 
+/**
+ * The club a player is listed under in his competition's scorer list.
+ *
+ * football-data's person resource sometimes names the national side where a club
+ * belongs, and a card with no club reads as broken. The list the app already draws
+ * has the player against his club, so it is read from Postgres - one indexed row,
+ * no vendor call - and used only when it names exactly one club.
+ */
+async function clubFromScorers(leagueKey, playerId) {
+  if (!leagueKey || !playerId) return null;
+  const season = new Date().getFullYear();
+  const stored = await stageStore?.read(`scorers:v1:football-data:${leagueKey}:${season}`).catch(() => null);
+  const rows = stored?.body?.scorers ?? [];
+  if (!rows.length) return null;
+  const hit = rows.find((r) => String(r?.playerId ?? '') === String(playerId));
+  if (!hit?.teamId) return null;
+  return {
+    id: hit.teamId,
+    name: hit.teamName ?? L('', ''),
+    crest: hit.teamCrest ?? null,
+    leagueName: NAMES[leagueKey] ?? null,
+  };
+}
+
 async function buildPlayerCard({ playerId, leagueId, debug = false }) {
   const asked = String(playerId);
   // The app prefixes a vendor id the way it prefixes clubs and matches, so the
@@ -2504,8 +2528,15 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
           const clubRawName = String(clubRaw?.name ?? '');
           const natName = String(pick(raw, ['nationality']) ?? '');
           const clubIsNational = Boolean(clubRawName && natName && normName(clubRawName).startsWith(normName(natName)));
-          const clubId = clubIsNational ? '' : String(clubRaw?.id ?? '').replace(/^[a-z0-9]+-/, '');
+          let clubId = clubIsNational ? '' : String(clubRaw?.id ?? '').replace(/^[a-z0-9]+-/, '');
           const clubName = clubIsNational ? '' : normName(clubRawName);
+          // A national side in currentTeam leaves no club to compare against, so the
+          // scorer list answers instead and the recent rows still get their opponent
+          // and their home/away side.
+          if (!clubId) {
+            const fromList = await clubFromScorers(leagueKey, id);
+            if (fromList?.id) clubId = String(fromList.id).replace(/^[a-z0-9]+-/, '');
+          }
           const sideOf = (m) => {
             const h = m?.homeTeam ?? {};
             const a = m?.awayTeam ?? {};
@@ -2594,6 +2625,14 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
         if (looksNational) {
           out.team = null;
           out.teamOmitted = 'national';
+          // The feed gave his national side where a club belongs. His club is in
+          // our own scorers list for the competition - the same list the app draws
+          // two screens back - so the card is not left without one.
+          const fromList = await clubFromScorers(leagueKey, id);
+          if (fromList) {
+            out.team = fromList;
+            out.teamFrom = 'scorers';
+          }
         } else {
           out.team = {
             id: teamVendorId !== undefined ? `${leagueKey}-${teamVendorId}` : null,
