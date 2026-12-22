@@ -1835,7 +1835,14 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
       // already worth showing.
       try {
         const log = await fetchPersonMatches(personId, { key: KEY, gate: fdGate, scope: CODES[leagueKey] ? leagueKey : null });
-        const agg = log?.aggregations ?? null;
+        const agg = log?.aggregations ?? log?.resultSet?.aggregations ?? null;
+        if (debug) {
+          out.statsRawKeys = Object.keys(log ?? {});
+          out.statsRawFilters = log?.filters ?? null;
+          out.statsRawResultSet = log?.resultSet ?? null;
+          out.statsMatchCount = Array.isArray(log?.matches) ? log.matches.length : null;
+          out.statsFirstMatchKeys = Array.isArray(log?.matches) && log.matches[0] ? Object.keys(log.matches[0]) : null;
+        }
         const n = (v) => (typeof v === 'number' ? v : Number.isFinite(Number(v)) ? Number(v) : undefined);
         const stat = (from, to) => {
           const v = n(agg?.[from]);
