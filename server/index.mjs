@@ -67,6 +67,7 @@ import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goal
 import { pitchSaudiPart } from './ksa-fallback.mjs';
 import { tifoScorersFor } from './tifo.mjs';
 import { fetchEspnScorers } from './espn-leaders.mjs';
+import { arabicNameFromWikipedia } from './ar-langlinks.mjs';
 import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
@@ -983,6 +984,15 @@ async function attachScorerPhotos(scorers, teams) {
         });
       } catch {
         ar = null;
+      }
+      // No Arabic name from the name source: the Arabic Wikipedia's own title for
+      // this player is the name, and it is a real one rather than a transliteration.
+      if (!ar) {
+        try {
+          ar = await arabicNameFromWikipedia({ name: row.name?.en ?? '' });
+        } catch {
+          ar = null;
+        }
       }
       return {
         ...row,
