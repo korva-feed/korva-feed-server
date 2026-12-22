@@ -286,10 +286,38 @@ function cupDef(cup) {
 }
 
 /** One cup's fixtures, from whichever source owns it. */
+/**
+ * A badge for a club whose source publishes no crest.
+ *
+ * Not a logo and not a scraped one: the club's own initials in the colours the
+ * feed already carries for it, so the screen draws something that belongs to the
+ * club instead of an empty circle. The app can also build this itself from
+ * `short` and `colors`; it is spelled out here so it does not have to guess.
+ */
+function withMonograms(body) {
+  const teams = body?.teams ?? {};
+  let added = 0;
+  for (const [id, team] of Object.entries(teams)) {
+    if (!team || team.crestUrl) continue;
+    if (team.monogram) continue;
+    const initials = String(team.short ?? team.name?.en ?? '')
+      .replace(/[^A-Za-z\u0600-\u06FF]/g, '')
+      .slice(0, 3)
+      .toUpperCase();
+    if (!initials) continue;
+    teams[id] = {
+      ...team,
+      monogram: { initials, colors: Array.isArray(team.colors) ? team.colors : ['#2A3140', '#121722'] },
+    };
+    added += 1;
+  }
+  return added ? { ...body, monograms: added } : body;
+}
+
 async function cupLeagueBody(cup) {
-  if (cup.provider === 'espn') return decorateCup(await espnCupBody(cup));
-  if (cup.provider === 'koorayoum') return decorateCup(await koorayoumCupBody(cup));
-  return decorateCup(await leagueBody(cup.provider, cup.vendorId, cupDef(cup)));
+  if (cup.provider === 'espn') return withMonograms(decorateCup(await espnCupBody(cup)));
+  if (cup.provider === 'koorayoum') return withMonograms(decorateCup(await koorayoumCupBody(cup)));
+  return withMonograms(decorateCup(await leagueBody(cup.provider, cup.vendorId, cupDef(cup))));
 }
 
 /**
@@ -340,29 +368,43 @@ function writeStageDisk(code, entries) {
   } catch { /* a disk that will not take it is not a reason to fail the join */ }
 }
 
+/** The index we hold for a competition right now, without touching the network. */
+function stageEntriesNow(code) {
+  const held = stageIndexCache._state.get(`${code}|${new Date().getFullYear()}`);
+  const cached = held?.body?.entries;
+  if (Array.isArray(cached) && cached.length) return cached;
+  return stageIndexLast.get(code) ?? readStageDisk(code) ?? null;
+}
+
+/** A refresh in flight per competition, so a burst of requests starts one call. */
+const stageWarming = new Set();
+
+/**
+ * The stage index for a competition, answered from what we hold.
+ *
+ * A reader never waits for this: the request gets the cached index, or the last
+ * good one, or null, and the fetch that fills it runs behind the request, one
+ * competition at a time. That keeps the six-hourly season call off the request
+ * path entirely, which matters because it draws on the same ten-a-minute budget
+ * as the day feed.
+ */
 async function stageIndexOf(pitchId) {
   const code = STAGE_SOURCE[String(pitchId)];
   if (!code || !KEY) return null;
-  try {
-    const held = await Promise.race([
-      stageIndexCache.get(`${code}|${new Date().getFullYear()}`, async () => {
-        const body = await get(`/competitions/${code}/matches?season=${new Date().getFullYear()}`);
-        const entries = [...buildStageIndex(body?.matches ?? [])];
-        if (entries.length) {
-          stageIndexLast.set(code, entries);
-          writeStageDisk(code, entries);
-        }
-        return { entries };
-      }),
-      sleep(4000).then(() => null),
-    ]);
-    if (held?.entries?.length) return stageIndexFrom(held.entries);
-  } catch { /* fall through to the last good index */ }
-  // A round name, once known, never degrades to null because an upstream call
-  // failed: the last index we built answers instead, in this process or on disk
-  // from before a restart.
-  const fallback = stageIndexLast.get(code) ?? readStageDisk(code);
-  return fallback?.length ? stageIndexFrom(fallback) : null;
+  const entries = stageEntriesNow(code);
+  if (!stageWarming.has(code)) {
+    stageWarming.add(code);
+    stageIndexCache.get(`${code}|${new Date().getFullYear()}`, async () => {
+      const body = await get(`/competitions/${code}/matches?season=${new Date().getFullYear()}`);
+      const fresh = [...buildStageIndex(body?.matches ?? [])];
+      if (fresh.length) {
+        stageIndexLast.set(code, fresh);
+        writeStageDisk(code, fresh);
+      }
+      return { entries: fresh };
+    }).catch(() => {}).finally(() => stageWarming.delete(code));
+  }
+  return entries?.length ? stageIndexFrom(entries) : null;
 }
 
 async function leagueBody(provider, vendorId, def) {
