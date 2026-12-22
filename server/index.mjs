@@ -1762,10 +1762,14 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   // official source refuses, and its table build is slow enough to lose the race),
   // so the page that publishes the list is read here directly. It reads Postgres
   // first, so only the first request every six hours pays for the fetch.
-  if (!result?.scorers?.length && String(targetId ?? id ?? '').replace(/^(pa|go)-/, '').trim() === 'egy') {
+  // Not only when the list is empty: the official source publishes the top four,
+  // so a four-row list is the short one, and the page that prints the season's
+  // scorers is asked for it and wins when it has more rows.
+  const egyptShort = (result?.scorers?.length ?? 0) < 10;
+  if (egyptShort && String(targetId ?? id ?? '').replace(/^(pa|go)-/, '').trim() === 'egy') {
     try {
       const rows = await Promise.race([filgoalScorersFor(body.teams ?? {}), sleep(4000).then(() => null)]);
-      if (rows?.length) {
+      if (rows?.length > (result?.scorers?.length ?? 0)) {
         result = {
           ...(result ?? { table: [], teams: {}, notes: {} }),
           scorers: rows,
