@@ -2844,10 +2844,15 @@ async function buildTeamCard({ teamId, leagueId }) {
   // A body built for a vendor id can carry an unnamed competition ("Saudi Pro
   // League" arrived with an empty name), and the card then showed a fixture with
   // no competition at all. The feed's own table knows what that id is called.
-  const competitionName = filled(league?.name)
-    ?? filled(Object.values(FEED_TARGETS).find((t) => t.vendorId === String(leagueId ?? '').replace(/^(pa|go)-/, '')
-      || t.vendorId === leagueId || t.key === leagueId)?.name)
-    ?? L('', '');
+  // The two sides are filled separately: a competition can arrive named in English
+  // and blank in Arabic, and taking the object whole left the Arabic field empty
+  // even though the feed's own table has the Arabic name for that id.
+  const targetName = filled(Object.values(FEED_TARGETS).find((t) => t.vendorId === String(leagueId ?? '').replace(/^(pa|go)-/, '')
+    || t.vendorId === leagueId || t.key === leagueId)?.name);
+  const competitionName = L(
+    filled(league?.name)?.ar || targetName?.ar || '',
+    filled(league?.name)?.en || targetName?.en || '',
+  );
   const withSides = (m) => {
     if (!m) return m;
     const homeTeam = teamOf(body?.teams, m.homeId) ?? teamByIdTail(body?.teams, m.homeId);
