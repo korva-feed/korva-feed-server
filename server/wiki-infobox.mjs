@@ -87,7 +87,34 @@ export function plainValue(raw) {
  * Read a club's infobox. `arabicName` is filled from the Arabic article's own
  * counterpart when one exists, so the ground reads in Arabic on an Arabic screen.
  */
-export async function clubInfobox({ name, fetchImpl = fetch } = {}) {
+/**
+ * Clubs whose plain English name is a disambiguation page.
+ *
+ * "Al Ahli" is a page that lists a dozen clubs, so the infobox reader refused it and
+ * the card fell back to Latin. These are article titles, checked against Wikipedia
+ * (each exists and carries an Arabic counterpart), not facts: everything a card
+ * shows still comes from the article itself. The country is kept beside the title so
+ * the same name in another country is not silently answered with the wrong club.
+ */
+export const ARTICLE_TITLES = {
+  'al ahli': { title: 'Al-Ahli Saudi FC', country: 'السعودية' },
+  'al hilal': { title: 'Al Hilal SFC', country: 'السعودية' },
+  'al nassr': { title: 'Al-Nassr FC', country: 'السعودية' },
+  'al ittihad': { title: 'Al-Ittihad Club (Jeddah)', country: 'السعودية' },
+  'al ettifaq': { title: 'Al-Ettifaq Club', country: 'السعودية' },
+  'al fateh': { title: 'Al Fateh SC', country: 'السعودية' },
+};
+
+/** The article title to read for a club, when its plain name is a disambiguation page. */
+export function articleTitleFor(name, countryAr = '') {
+  const key = String(name ?? '').trim().toLowerCase();
+  const hit = ARTICLE_TITLES[key];
+  if (!hit) return null;
+  if (!countryAr) return hit.title;
+  return String(countryAr).trim() === hit.country ? hit.title : null;
+}
+
+export async function clubInfobox({ name, countryAr = '', fetchImpl = fetch } = {}) {
   const title = String(name ?? '').trim();
   if (!title) return null;
   const key = title.toLowerCase();
@@ -101,12 +128,15 @@ export async function clubInfobox({ name, fetchImpl = fetch } = {}) {
     // spellings a club article usually carries, and a page with no founded year, no
     // ground and no capacity is refused rather than returned as an empty shell.
     let wikitext = '';
-    for (const candidate of [title, `${title} F.C.`, `${title} FC`]) {
+    let usedTitle = title;
+    const known = articleTitleFor(title, countryAr);
+    for (const candidate of [known, title, `${title} F.C.`, `${title} FC`].filter(Boolean)) {
       const body = await paced(fetchImpl, `${base}?action=parse&page=${encodeURIComponent(candidate)}&prop=wikitext&section=0&format=json&redirects=1`);
       const text = body?.parse?.wikitext?.['*'] ?? '';
       if (!text) continue;
       if (/\{\{\s*(disambig|disambiguation|hndis|geodis)/i.test(text)) continue;
       wikitext = text;
+      usedTitle = candidate;
       break;
     }
     if (wikitext) {
@@ -132,7 +162,7 @@ export async function clubInfobox({ name, fetchImpl = fetch } = {}) {
           ground: groundEn ? { en: groundEn, ar: groundAr ?? groundEn, ...(groundAlt ? { alt: groundAlt } : {}) } : null,
           capacity,
           nicknames: nicknameRaw ? parseNicknames(nicknameRaw) : [],
-          source: `en.wikipedia.org/wiki/${title.replace(/\s+/g, '_')}`,
+          source: `en.wikipedia.org/wiki/${usedTitle.replace(/\s+/g, '_')}`,
         };
       }
     }

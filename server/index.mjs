@@ -77,7 +77,7 @@ import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, f
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
-import { clubInfobox } from './wiki-infobox.mjs';
+import { clubInfobox, articleTitleFor } from './wiki-infobox.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
 import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById, isPlaceholderName } from './goalapi.mjs';
@@ -1539,7 +1539,8 @@ async function arabicNameForLatin(latin) {
   // A name stored before the qualifier was dropped is still in Postgres, so it is
   // cleaned on the way out as well as on a fresh lookup.
   if (hit?.ar) return cleanArabicName(hit.ar) ?? hit.ar;
-  const ar = await arabicNameFromWikipedia({ name: text }).catch(() => null);
+  const knownTitle = articleTitleFor(text);
+  const ar = await arabicNameFromWikipedia({ name: knownTitle ?? text }).catch(() => null);
   playerNameCache.set(key, { at: Date.now(), ar });
   return ar;
 }
@@ -3032,10 +3033,10 @@ const POSITION_AR = {
  * not only the big five: these come from the club's article, not from a feed, so an
  * Egyptian or Saudi card gets them too.
  */
-async function clubFacts({ name }) {
+async function clubFacts({ name, countryAr = '' }) {
   const latin = String(name ?? '').trim();
   if (!latin) return null;
-  const run = teamProfileCache.get(`wiki|${normName(latin)}`, async () => clubInfobox({ name: latin }));
+  const run = teamProfileCache.get(`wiki|${normName(latin)}|${countryAr}`, async () => clubInfobox({ name: latin, countryAr }));
   const raced = await Promise.race([run, sleep(TEAM_PROFILE_WAIT_MS).then(() => null)]);
   return raced ?? null;
 }
@@ -3144,7 +3145,7 @@ async function buildTeamCard({ teamId, leagueId }) {
   let finished = matches.filter((m) => m.status === 'finished').sort((a, b) => byKick(b, a));
   const [profile, facts] = await Promise.all([
     teamProfile({ teamId: team.id ?? teamId, leagueId, team, teams: body?.teams }),
-    clubFacts({ name: team?.name?.en ?? '' }),
+    clubFacts({ name: team?.name?.en ?? '', countryAr: league?.country?.ar ?? '' }),
   ]);
   // The big five's own dataset is a ten-day window, so a club there can have one
   // past match in hand. The club's own history fills it, six hours at a time.
