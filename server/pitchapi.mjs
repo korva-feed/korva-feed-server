@@ -393,6 +393,23 @@ export async function buildPitchDataset(apiKey, { keys = ['egy'], cache } = {}) 
  * The ids the app holds from a line-up or a timeline event (`p_2o1R3c`) are
  * PitchAPI player ids, so this is the source that can open a page for them.
  */
+/**
+ * Every player's line for one match.
+ *
+ * This is the resource the Egyptian scorer table is summed from: one request per
+ * finished match, each line carrying that player's goals and assists for the match.
+ */
+export async function fetchMatchPlayers(matchId, apiKey, { fetchImpl = fetch } = {}) {
+  const res = await fetchImpl(`${PITCH_BASE}/matches/${encodeURIComponent(String(matchId))}/players`, {
+    headers: { 'X-API-KEY': apiKey, accept: 'application/json' },
+    signal: vendorSignal(),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`pitchapi players ${res.status}`);
+  const body = await res.json();
+  return body?.data ?? body ?? null;
+}
+
 export async function fetchPlayerById(playerId, apiKey, { fetchImpl = fetch } = {}) {
   const res = await fetchImpl(`${PITCH_BASE}/players/${encodeURIComponent(String(playerId))}`, {
     headers: { 'X-API-KEY': apiKey, accept: 'application/json' },

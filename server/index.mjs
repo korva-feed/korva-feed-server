@@ -62,7 +62,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { openStore } from './comments-store.mjs';
 import { createCommentsApi } from './comments-api.mjs';
 import { ADMIN_HTML } from './comments-admin-page.mjs';
-import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs';
+import { buildPitchDataset, createCache, fetchPitchLeague, fetchMatchPlayers } from './pitchapi.mjs';
 import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
 import { pitchSaudiPart } from './ksa-fallback.mjs';
 import { tifoScorersFor } from './tifo.mjs';
@@ -77,6 +77,7 @@ import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, f
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
+import { matchContributions, addToTotals, toScorerRows } from './egypt-agg.mjs';
 import { clubInfobox, articleTitleFor } from './wiki-infobox.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
@@ -1114,6 +1115,86 @@ let egyptLastError = null;
 // retried every ten minutes rather than on every request.
 const egyptLastTry = { at: 0, ok: false };
 const EGYPT_TTL = 6 * 60 * 60_000;
+
+/**
+ * Egypt's scorer table, summed from PitchAPI's per-match player lines.
+ *
+ * The crawl runs off the request path, a few matches per tick, and keeps its progress
+ * in Postgres so a deploy resumes rather than starting again. The list is only served
+ * once every finished match of the season has been summed: a half-summed table is not
+ * a shorter table, it is a wrong one.
+ */
+const EGYPT_AGG_SEASON = () => new Date().getFullYear();
+const EGYPT_AGG_BATCH = 6;
+const EGYPT_AGG_GAP_MS = 5_000;
+let egyptAggRunning = false;
+
+const egyptAggKey = () => `egypt-agg:v1:${EGYPT_AGG_SEASON()}`;
+
+async function readEgyptAgg() {
+  const row = await stageStore?.read(egyptAggKey()).catch(() => null);
+  return row?.body ?? null;
+}
+
+/** One pass: sum the next few finished matches into the stored totals. */
+async function runEgyptAggregation() {
+  if (egyptAggRunning || !PITCH_KEY || !stageStore) return;
+  egyptAggRunning = true;
+  try {
+    const body = await teamLeagueBody('pa-egy');
+    const finished = (body?.matches ?? []).filter((m) => m.status === 'finished' && m.id);
+    if (!finished.length) return;
+    const state = (await readEgyptAgg()) ?? { totals: {}, done: [] };
+    const done = new Set(state.done ?? []);
+    let totals = state.totals ?? {};
+    const pending = finished.filter((m) => !done.has(m.id)).slice(0, EGYPT_AGG_BATCH);
+    for (const match of pending) {
+      try {
+        const raw = await fetchMatchPlayers(match.id, PITCH_KEY);
+        if (raw) {
+          totals = addToTotals(totals, matchContributions(raw));
+          done.add(match.id);
+        }
+      } catch (e) {
+        // A match that cannot be read stays pending; it is not counted as goalless.
+        console.warn('[egypt-agg] match failed:', match.id, String(e?.message ?? e));
+      }
+      await sleep(EGYPT_AGG_GAP_MS);
+    }
+    await stageStore.write(egyptAggKey(), {
+      totals, done: [...done], expected: finished.length, updatedAt: new Date().toISOString(),
+    }).catch((e) => console.warn('[egypt-agg] store failed:', String(e?.message ?? e)));
+  } catch (e) {
+    console.warn('[egypt-agg] pass failed:', String(e?.message ?? e));
+  } finally {
+    egyptAggRunning = false;
+  }
+}
+
+/** The aggregated list, when it covers every finished match of the season. */
+async function egyptAggregatedScorers(official = []) {
+  const state = await readEgyptAgg();
+  if (!state?.totals || !state?.expected) return null;
+  if ((state.done?.length ?? 0) < state.expected) return null;
+  const rows = toScorerRows(state.totals, { limit: 30 });
+  if (!rows.length) return null;
+  // Where the official list names a player, its number is the one fans will check:
+  // it wins, and a difference is recorded rather than quietly replaced.
+  const differences = [];
+  const byName = new Map(rows.map((r) => [normName(r.name.ar), r]));
+  for (const row of official) {
+    const key = normName(row?.name?.ar ?? '');
+    const agg = key ? byName.get(key) : null;
+    if (!agg) continue;
+    if (agg.goals !== row.goals) differences.push({ player: row.name.ar, official: row.goals, aggregated: agg.goals });
+    agg.goals = row.goals;
+  }
+  return {
+    rows: rows.sort((a, b) => b.goals - a.goals || b.assists - a.assists).map((r, i) => ({ ...r, rank: i + 1 })),
+    matches: state.expected,
+    differences,
+  };
+}
 
 async function filgoalScorersFor(teams) {
   const stored = await stageStore?.read(EGYPT_KEY).catch(() => null);
