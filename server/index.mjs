@@ -69,6 +69,7 @@ import { tifoScorersFor } from './tifo.mjs';
 import { fetchEspnScorers } from './espn-leaders.mjs';
 import { arabicNameFromWikipedia } from './ar-langlinks.mjs';
 import { fetchFilgoalEgyptScorers } from './filgoal.mjs';
+import { fetchYallaKoraEgyptScorers } from './yallakora.mjs';
 import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
@@ -1101,23 +1102,32 @@ async function standingsScorers(cand, season, teams, force) {
  * reads the stored list, and a page that changes shape leaves the last good list
  * standing rather than an empty one.
  */
-const FILGOAL_KEY = 'scorers:v1:filgoal:egy';
-const FILGOAL_TTL = 6 * 60 * 60_000;
+const EGYPT_KEY = 'scorers:v1:egypt';
+const EGYPT_TTL = 6 * 60 * 60_000;
 
 async function filgoalScorersFor(teams) {
-  const stored = await stageStore?.read(FILGOAL_KEY).catch(() => null);
+  const stored = await stageStore?.read(EGYPT_KEY).catch(() => null);
   const storedAt = stored?.updatedAt ? Date.parse(stored.updatedAt) : 0;
-  const fresh = stored?.body?.scorers?.length && Date.now() - storedAt < FILGOAL_TTL;
+  const fresh = stored?.body?.scorers?.length && Date.now() - storedAt < EGYPT_TTL;
   if (fresh) return stored.body.scorers;
   try {
-    const rows = await fetchFilgoalEgyptScorers({ limit: 20 });
+    // Yalla Kora first: it publishes the whole list, where FilGoal publishes the
+    // top four. FilGoal answers only if the fuller page cannot be read, so a
+    // four-row list still beats an empty tab.
+    let rows = null;
+    try {
+      rows = await fetchYallaKoraEgyptScorers({ limit: 20 });
+    } catch (e) {
+      console.warn('[egypt] yallakora failed:', String(e?.message ?? e));
+      rows = await fetchFilgoalEgyptScorers({ limit: 20 });
+    }
     const pool = Object.values(teams ?? {});
     const norm = (v) => normName(String(v ?? ''));
     const scorers = rows.map((r) => {
       const want = norm(r.club);
       const hit = want ? pool.filter((t) => norm(t?.name?.ar) === want || (norm(t?.name?.ar) && norm(t.name.ar).includes(want))) : [];
       return {
-        playerId: `filgoal-p${r.filgoalPersonId ?? encodeURIComponent(r.name)}`,
+        playerId: `egp-${r.yallakoraPlayerId ?? r.filgoalPersonId ?? encodeURIComponent(r.name)}`,
         // The name is the Arabic one the page prints; there is no Latin name to
         // show beside it and none is invented.
         name: { ar: r.name, en: r.name },
@@ -1129,7 +1139,7 @@ async function filgoalScorersFor(teams) {
         photoUrl: null,
       };
     });
-    if (scorers.length) stageStore?.write(FILGOAL_KEY, { scorers, teams: {} }).catch((e) => console.warn('[filgoal] store failed:', String(e?.message ?? e)));
+    if (scorers.length) stageStore?.write(EGYPT_KEY, { scorers, teams: {} }).catch((e) => console.warn('[filgoal] store failed:', String(e?.message ?? e)));
     return scorers;
   } catch (e) {
     console.warn('[filgoal] read failed:', String(e?.message ?? e));
@@ -1377,7 +1387,7 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
         out.scorers = rows;
         out.scorersSource = 'filgoal';
         out.failedScorers = false;
-        out.notes.scorersSource = { source: 'filgoal.com', url: 'https://www.filgoal.com/championships/1667/scorers/', cached: true };
+        out.notes.scorersSource = { source: 'yallakora.com', cached: true };
       }
     } catch (e) {
       errors.push(`filgoal scorers: ${String(e?.message ?? e)}`);
@@ -1542,7 +1552,7 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   // path has to look there too: the first request after a deploy only warms it,
   // and without this key every request would warm it again and answer empty.
   const strippedId = [id, targetId].map((v) => String(v ?? '').replace(/^(pa|go)-/, '').trim());
-  if (strippedId.some((v) => v === 'egy')) storedKeys.push(FILGOAL_KEY);
+  if (strippedId.some((v) => v === 'egy')) storedKeys.push(EGYPT_KEY);
   let stored = null;
   let storedKey = null;
   for (const k of storedKeys) {
