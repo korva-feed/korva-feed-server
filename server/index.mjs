@@ -1534,6 +1534,19 @@ async function fillFormationArabic(body) {
  * A name is asked for once: the answer is kept in memory and in Postgres, so a
  * deploy does not throw the work away.
  */
+/**
+ * A Wikipedia title is not always a name: "النادي الأهلي (توضيح)" is the page that
+ * lists the clubs with that name, and "(football club)" is a qualifier. The
+ * qualifier is dropped; a disambiguation page is refused outright rather than
+ * shortened into a club that may not be this one.
+ */
+function sanitiseArabicTitle(raw) {
+  let ar = typeof raw === 'string' ? raw.trim() : null;
+  if (ar && /توضيح|disambiguation/i.test(ar)) return null;
+  if (ar) ar = ar.replace(/\s*[(（][^()（）]*[)）]\s*$/u, '').trim() || null;
+  return ar;
+}
+
 async function arabicClubNameFor(nameEn) {
   const latin = String(nameEn ?? '').trim();
   if (!latin) return null;
@@ -1541,8 +1554,15 @@ async function arabicClubNameFor(nameEn) {
   if (known) return known;
   const key = `club:${normName(latin)}`;
   const hit = playerNameCache.get(key);
-  if (hit) return hit.ar;
-  const ar = await arabicNameFromWikipedia({ name: latin }).catch(() => null);
+  // A name stored before the qualifier was dropped is still in Postgres, so the
+  // sanitiser runs on the way out too, not only on a fresh lookup.
+  if (hit) return sanitiseArabicTitle(hit.ar);
+  const raw = await arabicNameFromWikipedia({ name: latin }).catch(() => null);
+  // A Wikipedia title is not always a name: "النادي الأهلي (توضيح)" is the page that
+  // lists the clubs with that name, and "(football club)" is a qualifier. Neither
+  // belongs on a card, so the qualifier is dropped and a disambiguation page is
+  // refused outright rather than shortened into a club that may not be this one.
+  const ar = sanitiseArabicTitle(raw);
   playerNameCache.set(key, { at: Date.now(), ar });
   return ar;
 }
@@ -2821,6 +2841,12 @@ async function buildTeamCard({ teamId, leagueId }) {
       : { id: String(tid ?? ''), name: L('', ''), crest: null };
   };
   const filled = (label) => (label && ((label.ar ?? '') !== '' || (label.en ?? '') !== '') ? label : null);
+  // A body built for a vendor id can carry an unnamed competition ("Saudi Pro
+  // League" arrived with an empty name), and the card then showed a fixture with
+  // no competition at all. The feed's own table knows what that id is called.
+  const competitionName = filled(league?.name)
+    ?? filled(Object.values(FEED_TARGETS).find((t) => t.vendorId === leagueId || t.key === leagueId)?.name)
+    ?? L('', '');
   const withSides = (m) => {
     if (!m) return m;
     const homeTeam = teamOf(body?.teams, m.homeId) ?? teamByIdTail(body?.teams, m.homeId);
@@ -2829,7 +2855,7 @@ async function buildTeamCard({ teamId, leagueId }) {
       home: matchTeam(m.homeId),
       away: matchTeam(m.awayId),
       venue: filled(m.venue) ?? filled(homeTeam?.stadium) ?? m.venue,
-      competition: { id: leagueId, name: league?.name ?? L('', '') },
+      competition: { id: leagueId, name: competitionName },
     };
   };
 
