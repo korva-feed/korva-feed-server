@@ -165,7 +165,13 @@ export async function buildDataset({
       if (inputRows > 0 && slice.matches.length === 0) {
         throw new Error(`mapped none of ${inputRows} fixtures for ${id}`);
       }
-      competitionCache.set(key2, { at: Date.now(), slice });
+      // An empty answer is not cached. A competition that came back with no
+      // fixtures inside the window - because the vendor refused, or timed out, or
+      // served an empty page once - used to be stored as "this competition has no
+      // fixtures", and every later reader was served that emptiness until the
+      // window turned over. That is how Ligue 1 lost its whole fixture list while
+      // its table, its clubs and its scorers stayed fine.
+      if (slice.matches.length > 0) competitionCache.set(key2, { at: Date.now(), slice });
       return slice;
     })().finally(() => competitionInflight.delete(key2));
     competitionInflight.set(key2, run);
