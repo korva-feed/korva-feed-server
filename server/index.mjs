@@ -256,9 +256,6 @@ async function footballLeagueBody(id, def) {
     scorers: { [id]: ds.scorers?.[id] ?? [] },
     players: {}, news: [], updatedAt: new Date().toISOString(), source: 'football-data.org',
   };
-  // If the index was written while this body was being built, the body may have
-  // been assembled against an empty index: hand it back but do not keep it.
-  if (stageCode && (stageGen.get(stageCode) ?? 0) !== genAtStart) return body;
   leagueCache.set(key, { at: Date.now(), body });
   return body;
 }
@@ -560,6 +557,9 @@ async function leagueBody(provider, vendorId, def, opts = {}) {
   } else {
     throw new Error(`unknown provider ${provider}`);
   }
+  // If the index was written while this body was being built, the body may have
+  // been assembled against an empty index: hand it back but do not keep it.
+  if (stageCode && (stageGen.get(stageCode) ?? 0) !== genAtStart) return body;
   leagueCache.set(key, { at: Date.now(), body });
   return body;
 }
