@@ -1115,7 +1115,11 @@ const EGYPT_TTL = 6 * 60 * 60_000;
 async function filgoalScorersFor(teams) {
   const stored = await stageStore?.read(EGYPT_KEY).catch(() => null);
   const storedAt = stored?.updatedAt ? Date.parse(stored.updatedAt) : 0;
-  const fresh = stored?.body?.scorers?.length && Date.now() - storedAt < EGYPT_TTL;
+  const storedRows = stored?.body?.scorers?.length ?? 0;
+  // A short list is not the whole list. FilGoal prints the top four and the fuller
+  // page prints the season's scorers, so a four-row list kept for six hours is what
+  // held the tab at four rows; a short one is trusted for half an hour only.
+  const fresh = storedRows > 0 && Date.now() - storedAt < (storedRows >= 10 ? EGYPT_TTL : 30 * 60_000);
   if (fresh) return stored.body.scorers;
   try {
     // Yalla Kora first: it publishes the whole list, where FilGoal publishes the
@@ -1398,6 +1402,9 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
         out.scorersSource = 'filgoal';
         out.failedScorers = false;
         out.notes.scorersSource = { source: egyptLastError ? 'filgoal.com' : 'yallakora.com', cached: true, ...(egyptLastError ? { yallakoraError: egyptLastError } : {}) };
+        // Beside the list, so a short one can say why it is short without anyone
+        // having to read the server's logs.
+        if (egyptLastError) out.egyptScorersError = egyptLastError;
       }
     } catch (e) {
       errors.push(`filgoal scorers: ${String(e?.message ?? e)}`);
