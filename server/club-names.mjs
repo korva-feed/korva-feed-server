@@ -132,7 +132,15 @@ export const AR_CLUBS = {
   'dagenham redbridge': 'داجنهام وريدبريدج',
   'dayrout': 'ديروط',
   'delphi': 'دلفي',
+  'deportivo a coruna': 'ديبورتيفو لاكورونيا',
   'deportivo alaves': 'ألافيس',
+  'elversberg': 'إلفرسبيرج',
+  'frosinone': 'فروزينوني',
+  'mainz 05': 'ماينز',
+  'monza': 'مونزا',
+  'paderborn': 'بادربورن',
+  'racing santander': 'راسينغ سانتاندير',
+  'troyes': 'تروا',
   'derby county': 'ديربي كاونتي',
   'dinamo zagreb': 'دينامو زغرب',
   'doncaster rovers': 'دونكاستر روفرز',
@@ -461,4 +469,4 @@ export const AR_CLUBS = {
 };
 
 /** Clubs left in English because I could not stand behind a transliteration. */
-export const LEFT_ENGLISH = ["RAAL La Louvière", "Zulte Waregem", "Sønderjyske", "Wieczysta Kraków", "Wisła Płock", "Rudeš", "Team"];
+export const LEFT_ENGLISH = ["RAAL La Louvière", "Zulte Waregem", "Sønderjyske", "Wieczysta Kraków", "Wisła Płock", "Rudeš"];
