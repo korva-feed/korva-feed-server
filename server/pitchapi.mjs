@@ -176,6 +176,7 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
   const fixtureKeys = new Set();
   let joined = 0;
   let unjoined = 0;
+  const unjoinedSample = [];
   const list = Array.isArray(rawMatches) ? rawMatches : rawMatches ? [rawMatches] : [];
   for (const m of list) {
     if (!m || !m.home_team || !m.away_team) continue;
@@ -210,7 +211,16 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
           awayName: teams[awayId]?.name?.en ?? m.away_team?.name ?? '',
         });
       } catch { stageInfo = null; }
-      if (stageInfo) joined += 1; else unjoined += 1;
+      if (stageInfo) joined += 1; else {
+        unjoined += 1;
+        if (unjoinedSample.length < 6) {
+          unjoinedSample.push({
+            ko: new Date(kickoff).toISOString().slice(0, 10),
+            home: teams[homeId]?.name?.en ?? m.home_team?.name ?? '',
+            away: teams[awayId]?.name?.en ?? m.away_team?.name ?? '',
+          });
+        }
+      }
     }
     const roundInfo = stageInfo ? roundFields({ stage: stageInfo.stage, matchday: stageInfo.matchday }) : null;
     matches.push({
@@ -254,7 +264,7 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
     of: matches.length,
     fields: [...roundishKeys],
     fixtureKeys: [...fixtureKeys].sort(),
-    ...(options.stageOf ? { joined, unjoined } : {}),
+    ...(options.stageOf ? { joined, unjoined, unjoinedSample, stageIndexSize: options.stageIndexSize ?? null } : {}),
   };
   return { league, teams, matches, details, standings, roundStats };
 }
