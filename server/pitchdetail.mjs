@@ -376,9 +376,25 @@ function assistsOf(node) {
       found = Number(n.assists);
       return;
     }
-    if (n.key === 'assists' || n.name === 'assists' || n.stat === 'assists') {
-      const v = num(n.value ?? n.raw ?? n.total ?? n.display_value ?? n.displayValue);
-      if (v !== null) { found = v; return; }
+    const label = String(n.key ?? n.name ?? n.stat ?? '').toLowerCase();
+    if (label === 'assists') {
+      // The number may sit on the entry, or one level down inside a value
+      // object carrying its own raw/display pair. Both are read; the entry's own
+      // label is matched case-insensitively because the display label is
+      // capitalised and the key is not.
+      const direct = num(n.value ?? n.raw ?? n.total ?? n.display_value ?? n.displayValue);
+      if (direct !== null) { found = direct; return; }
+      const inner = (node2, depth = 0) => {
+        if (found !== null || depth > 4 || !node2 || typeof node2 !== 'object') return;
+        if (Array.isArray(node2)) { node2.forEach((x) => inner(x, depth + 1)); return; }
+        for (const v of Object.values(node2)) {
+          const asNum = typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? num(v) : null;
+          if (asNum !== null && String(v).length < 6) { found = asNum; return; }
+          inner(v, depth + 1);
+        }
+      };
+      inner(n.value ?? n.raw ?? n.total ?? n.display_value ?? n.displayValue);
+      if (found !== null) return;
     }
     for (const v of Object.values(n)) walk(v);
   };
