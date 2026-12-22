@@ -31,6 +31,27 @@ export async function arabicNameFromWikipedia({ name, fetchImpl = fetch } = {}) 
   const wait = lastCall + MIN_GAP_MS - Date.now();
   if (wait > 0) await sleep(wait);
   lastCall = Date.now();
+  // The exact title first, then the two spellings an English article most often
+  // uses for a player whose plain name is not an article: the disambiguated form
+  // and the hyphenated form. Three asks at most, then the Latin name stands.
+  const variants = [title, `${title} (footballer)`, title.replace(/\s+/g, '-'), title.replace(/-/g, ' ')];
+  for (const candidate of [...new Set(variants)]) {
+    const ar = await langlinkFor(candidate, fetchImpl);
+    if (ar) {
+      memo.set(key, { at: Date.now(), ar });
+      return ar;
+    }
+    if (Date.now() < backoffUntil) break;
+  }
+  memo.set(key, { at: Date.now(), ar: null });
+  return null;
+}
+
+async function langlinkFor(title, fetchImpl) {
+  if (Date.now() < backoffUntil) return null;
+  const wait = lastCall + MIN_GAP_MS - Date.now();
+  if (wait > 0) await sleep(wait);
+  lastCall = Date.now();
   const url = `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(title)}&prop=langlinks&lllang=ar&format=json&redirects=1`;
   try {
     const res = await fetchImpl(url, { headers: { 'user-agent': UA, accept: 'application/json' } });
@@ -42,9 +63,7 @@ export async function arabicNameFromWikipedia({ name, fetchImpl = fetch } = {}) 
     if (!ar) return null;
     const said = String(ar).trim();
     // A title in Latin script is not an Arabic name; leave the Latin one in place.
-    const out = /[\u0600-\u06FF]/.test(said) ? said : null;
-    memo.set(key, { at: Date.now(), ar: out });
-    return out;
+    return /[\u0600-\u06FF]/.test(said) ? said : null;
   } catch {
     return null;
   }
