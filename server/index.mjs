@@ -1766,7 +1766,14 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
     try {
       const rows = await Promise.race([filgoalScorersFor(body.teams ?? {}), sleep(4000).then(() => null)]);
       if (rows?.length) {
-        result = { ...(result ?? { table: [], teams: {}, notes: {} }), scorers: rows, scorersSource: 'filgoal' };
+        result = {
+          ...(result ?? { table: [], teams: {}, notes: {} }),
+          scorers: rows,
+          scorersSource: egyptLastError ? 'filgoal.com' : 'yallakora.com',
+          // The list says where it came from and, when it is the short one, why the
+          // fuller page could not be read - on the payload, not only in the logs.
+          ...(egyptLastError ? { egyptScorersError: egyptLastError } : {}),
+        };
       }
     } catch (e) {
       console.warn('[filgoal] league path failed:', String(e?.message ?? e));
