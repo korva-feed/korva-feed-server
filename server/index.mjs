@@ -1394,10 +1394,13 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
   }
 
   // Egypt last: the official list first, then the page that publishes it.
-  if (part !== 'table' && !out.scorers.length && /^(pa-)?egy$/.test(String(id ?? '').trim())) {
+  // Not only when the list is empty: GOAL publishes the top four, so a four-row
+  // list is the short one and the page that prints the season's scorers is asked
+  // for it, and wins whenever it has more rows.
+  if (part !== 'table' && (out.scorers?.length ?? 0) < 10 && /^(pa-|go-)?egy$/.test(String(id ?? '').trim())) {
     try {
       const rows = await filgoalScorersFor(teams);
-      if (rows?.length) {
+      if ((rows?.length ?? 0) > (out.scorers?.length ?? 0)) {
         out.scorers = rows;
         out.scorersSource = 'filgoal';
         out.failedScorers = false;
