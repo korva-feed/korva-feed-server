@@ -1402,6 +1402,9 @@ function standingsKeysFor({ id, provider, vendorId, leagueId }) {
  * still has its own request to answer with, so a slow source must not hold the
  * whole league payload open.
  */
+/** Stored lists whose faces are being re-resolved, so a burst asks once. */
+const refreshingScorerFaces = new Set();
+
 async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_200 }) {
   if (!body || body.cup) return body;
   const leagueId = body.leagues?.[0]?.id ?? id;
@@ -1435,9 +1438,24 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
     .find(Boolean);
   if (espnSlug) storedKeys.push(`scorers:v1:espn:${espnSlug}:${seasonYear}`);
   let stored = null;
+  let storedKey = null;
   for (const k of storedKeys) {
     const row = await stageStore?.read(k).catch(() => null);
-    if (row?.body?.scorers?.length) { stored = row.body; break; }
+    if (row?.body?.scorers?.length) { stored = row.body; storedKey = k; break; }
+  }
+  // A stored list that is mostly faces-less is a list that was stored while the
+  // lookups were being refused. It is served, and a rebuild is asked for behind
+  // the answer, so the next reader gets the faces without anyone waiting.
+  if (stored?.scorers?.length) {
+    const withFace = stored.scorers.filter((r) => r?.photoUrl).length;
+    if (withFace / stored.scorers.length < 0.6 && !refreshingScorerFaces.has(storedKey)) {
+      refreshingScorerFaces.add(storedKey);
+      setTimeout(() => {
+        resolveStandings({ id, provider, vendorId, part: 'all', season: new Date().getFullYear(), teams: body.teams ?? {}, force: true })
+          .catch(() => {})
+          .finally(() => refreshingScorerFaces.delete(storedKey));
+      }, 50);
+    }
   }
   const fill = resolveStandings({ id: targetId, provider, vendorId, part: 'all', season: new Date().getFullYear(), teams: body.teams ?? {} })
     .catch((e) => ({ table: [], scorers: [], teams: {}, notes: { table: NO_TABLE }, errors: [String(e?.message ?? e)] }));
