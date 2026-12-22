@@ -2845,7 +2845,8 @@ async function buildTeamCard({ teamId, leagueId }) {
   // League" arrived with an empty name), and the card then showed a fixture with
   // no competition at all. The feed's own table knows what that id is called.
   const competitionName = filled(league?.name)
-    ?? filled(Object.values(FEED_TARGETS).find((t) => t.vendorId === leagueId || t.key === leagueId)?.name)
+    ?? filled(Object.values(FEED_TARGETS).find((t) => t.vendorId === String(leagueId ?? '').replace(/^(pa|go)-/, '')
+      || t.vendorId === leagueId || t.key === leagueId)?.name)
     ?? L('', '');
   const withSides = (m) => {
     if (!m) return m;
