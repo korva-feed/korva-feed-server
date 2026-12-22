@@ -2510,6 +2510,24 @@ async function teamLeagueBody(leagueId) {
     };
     return await withLeagueStandings(await footballLeagueBody(id, def), { id, provider: 'football-data', vendorId: id });
   }
+  // A vendor-shaped league id ("pa-l_4WFCIZ") names the same competition as our own
+  // key ("pl"), and the club ids in a card asked that way are the vendor's. The
+  // PitchAPI body is the one that carries those ids, so it is the one to build -
+  // with the competition's real name, not the id as a title.
+  const vendorBare = /^pa-(l_[A-Za-z0-9]+)$/.exec(id)?.[1] ?? null;
+  if (vendorBare) {
+    const appKey = Object.entries(PITCH_SEASON_IDS).find(([, v]) => v === vendorBare)?.[0] ?? null;
+    const name = (appKey && NAMES[appKey]) ? NAMES[appKey] : L('', id);
+    const def = {
+      key: appKey ?? id, id, season: '2026/2027',
+      name, country: (appKey && COUNTRIES[appKey]) ? COUNTRIES[appKey] : L('', ''),
+      short: (name?.en ?? 'LG').replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
+      color: '#121722', colorAlt: '#B7FF3C',
+    };
+    const body = await leagueBody('pitchapi', vendorBare, def);
+    return await withLeagueStandings(body, { id, provider: 'pitchapi', vendorId: vendorBare });
+  }
+
   const target = FEED_TARGETS[id]
     ?? Object.values(FEED_TARGETS).find((t) => t.vendorId === id || `pa-${t.vendorId}` === id);
   if (target) {
@@ -2885,8 +2903,12 @@ const server = http.createServer(async (req, res) => {
     // The name the app sends wins; without one, a competition we know keeps its
     // own name instead of answering with its vendor id as the title.
     const knownName = (provider === 'pitchapi' ? PITCH_LEAGUES.find((l) => l.key === rawId.trim().replace(/^pa-/, '') || l.id === rawId.trim().replace(/^pa-/, '')) : null)?.name;
-    const en = url.searchParams.get('name') ?? knownName?.en ?? vendorId;
-    const ar = url.searchParams.get('ar') ?? knownName?.ar ?? en;
+    // The five leagues and the Champions League have names in the app already; a
+    // vendor id is not a title, and answering with one put "l_0bfbkO" in a header.
+    const appKeyForName = Object.entries(PITCH_SEASON_IDS).find(([, v]) => v === vendorId)?.[0] ?? null;
+    const appName = appKeyForName ? NAMES[appKeyForName] : null;
+    const en = url.searchParams.get('name') ?? appName?.en ?? knownName?.en ?? vendorId;
+    const ar = url.searchParams.get('ar') ?? appName?.ar ?? knownName?.ar ?? en;
     const countryEn = url.searchParams.get('country') ?? '';
     if (!vendorId) return send(400, { error: 'missing id' });
     if (provider === 'pitchapi' && !PITCH_KEY) return send(503, { error: 'server has no PITCHAPI_KEY configured' });
