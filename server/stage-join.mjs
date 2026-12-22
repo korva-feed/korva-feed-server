@@ -50,8 +50,25 @@ const tokensOf = (name) => new Set(
   clubKey(name).split(' ').filter(Boolean),
 );
 
+/**
+ * Does one word of a club name appear on the other side?
+ *
+ * Equal, or one a prefix of the other once both are four letters or longer:
+ * "Inter" is how PitchAPI writes the club football-data calls "Internazionale
+ * Milano", and a prefix is a spelling difference, not a guess. Four letters is
+ * the floor because "Inter" is four and shorter fragments start matching clubs
+ * that have nothing to do with each other.
+ */
+const tokenHit = (t, set) => {
+  for (const x of set) {
+    if (x === t) return true;
+    if (t.length >= 4 && x.length >= 4 && (x.startsWith(t) || t.startsWith(x))) return true;
+  }
+  return false;
+};
+
 /** Every token of `a` appears in `b` (and `a` is not empty). */
-const within = (a, b) => a.size > 0 && [...a].every((t) => b.has(t));
+const within = (a, b) => a.size > 0 && [...a].every((t) => tokenHit(t, b));
 
 /**
  * An index of one competition's football-data fixtures, by date, with each club
@@ -80,20 +97,28 @@ export function buildStageIndex(fixtures) {
 /**
  * The stage of one fixture, or null when the join cannot name it.
  *
- * One rule, applied on the date the two sources already agree on: every word of
- * a club's name on one side must appear in the other side's name, and exactly
- * one football-data fixture on that date may satisfy it. Two candidates is an
- * ambiguity and stays unnamed, and so does a club whose names have nothing in
- * common - "Inter" and "Internazionale Milano" are left alone rather than
- * guessed at.
+ * One rule, applied to the date of the kick-off and the day either side: every
+ * word of a club's name on one side must appear in the other side's name, and
+ * exactly one football-data fixture across those three days may satisfy it. Two
+ * candidates is an ambiguity and stays unnamed, and so does a club whose names
+ * have nothing in common - "Real Madrid" and "Real Sociedad" share a word and
+ * are still told apart by the second one.
  */
 export function stageLookup(index) {
   return ({ kickoff, homeName, awayName } = {}) => {
     if (!index || !index.size) return null;
     const day = dayOf(kickoff);
     if (!day) return null;
-    const list = index.get(day);
-    if (!list || !list.length) return null;
+    // The two sources do not always agree on the UTC date of a late kick-off,
+    // so the day either side is searched as well. The rule stays one candidate
+    // across all three days: two fixtures that could be this one stay unnamed.
+    const list = [];
+    for (const offset of [-1, 0, 1]) {
+      const d = new Date(Date.parse(`${day}T00:00:00Z`) + offset * 86_400_000).toISOString().slice(0, 10);
+      const rows = index.get(d);
+      if (rows && rows.length) list.push(...rows);
+    }
+    if (!list.length) return null;
     const home = tokensOf(homeName);
     const away = tokensOf(awayName);
     if (!home.size || !away.size) return null;
