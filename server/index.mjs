@@ -1416,7 +1416,13 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   const storedKeys = [];
   if (storedFdKey) storedKeys.push(`scorers:v1:football-data:${storedFdKey}:${seasonYear}`);
   if (provider && vendorId) storedKeys.push(`scorers:v1:${provider}:${vendorId}:${seasonYear}`);
-  const espnSlug = ESPN_SCORER_SLUGS[String(storedFdKey ?? id ?? '')];
+  // The ESPN list is stored under its own slug, and the id this request carries
+  // is a vendor id ("pa-l_0Lpz1f") or an app id ("pa-ksa"), neither of which is
+  // the slug. Every form is tried before the fast path is called empty.
+  const espnSlug = [storedFdKey, id, targetId, vendorId]
+    .map((v) => String(v ?? '').replace(/^(pa|go)-/, ''))
+    .map((v) => ESPN_SCORER_SLUGS[v])
+    .find(Boolean);
   if (espnSlug) storedKeys.push(`scorers:v1:espn:${espnSlug}:${seasonYear}`);
   let stored = null;
   for (const k of storedKeys) {
