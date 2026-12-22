@@ -1828,10 +1828,11 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
         result = {
           ...(result ?? { table: [], teams: {}, notes: {} }),
           scorers: rows,
-          scorersSource: egyptLastError ? 'filgoal.com' : 'yallakora.com',
+          scorersSource: '365scores',
           // The list says where it came from and, when it is the short one, why the
           // fuller page could not be read - on the payload, not only in the logs.
           ...(egyptLastError ? { egyptScorersError: egyptLastError } : {}),
+          notes: { scorersSource: { source: '365scores.com', rows: rows.length } },
         };
       }
     } catch (e) {
