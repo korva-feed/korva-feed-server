@@ -3134,12 +3134,26 @@ async function buildTeamCard({ teamId, leagueId }) {
     type: body?.cup ? 'cup' : 'league',
     position: standing?.rank ?? null,
   }];
-  if (!body?.cup && league?.country?.ar) {
+  // The competition's country can arrive empty (Egypt's league body carries none),
+  // and gating the cup lookup on it is what dropped the cup from the card: the feed
+  // knows what the competition is, so the country is taken from there when the body
+  // does not state one.
+  const bareLeague = String(leagueId ?? '').replace(/^(pa-|go-)/, '');
+  const target = Object.values(FEED_TARGETS).find((t) => t.vendorId === bareLeague
+    || t.vendorId === leagueId || t.key === bareLeague || t.key === leagueId);
+  const countryAr = String(league?.country?.ar || target?.country?.ar || '');
+  const cardErrors = [];
+  if (!body?.cup && countryAr) {
     for (const cup of CUPS) {
       if (!cup?.id || cup.id === leagueId || cup.provider === 'none') continue;
-      if (String(cup?.country?.ar ?? '') !== String(league.country.ar)) continue;
+      if (String(cup?.country?.ar ?? '') !== countryAr) continue;
       let cupBody = null;
-      try { cupBody = await teamLeagueBody(cup.id); } catch { cupBody = null; }
+      try { cupBody = await teamLeagueBody(cup.id); } catch (e) {
+        cupBody = null;
+        // A competition that disappears from the card has to say why: silence here
+        // read as a client bug for two rounds.
+        cardErrors.push({ id: cup.id, error: String(e?.message ?? e) });
+      }
       if (!cupBody) continue;
       const cupIds = new Set();
       for (const [tid, t] of Object.entries(cupBody.teams ?? {})) {
@@ -3148,7 +3162,10 @@ async function buildTeamCard({ teamId, leagueId }) {
           || sameClubName(t?.name?.en, team?.name?.ar)
           || sameClubName(t?.name?.ar, team?.name?.en)) cupIds.add(String(tid));
       }
-      if (!cupIds.size) continue;
+      if (!cupIds.size) {
+        if ((cupBody.matches ?? []).length) cardErrors.push({ id: cup.id, error: 'club not found in this competition' });
+        continue;
+      }
       const cupRows = (cupBody.matches ?? [])
         .filter((m) => cupIds.has(String(m.homeId)) || cupIds.has(String(m.awayId)))
         .map((m) => sidesFrom(cupBody.teams, m, { id: cup.id, name: cup.name ?? L('', '') }));
@@ -3199,6 +3216,7 @@ async function buildTeamCard({ teamId, leagueId }) {
     upcoming: upcomingAll.slice(0, 5),
     lastMatches: finishedAll.slice(0, 5),
     competitions,
+    ...(cardErrors.length ? { errors: cardErrors } : {}),
     topScorers,
     // A card whose history could not be read in time says so rather than
     // pretending the club has played once this season.
