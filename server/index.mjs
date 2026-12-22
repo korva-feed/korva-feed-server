@@ -294,15 +294,22 @@ async function cupLeagueBody(cup) {
  * serves. One season fetch, kept six hours: a stage occupies a range of dates
  * and does not change between matchdays.
  */
-const clStageCache = createStandingsCache({ ttlMs: 6 * 60 * 60_000 });
-const CL_PITCH_ID = 'l_0bfbkO';
+const stageIndexCache = createStandingsCache({ ttlMs: 6 * 60 * 60_000 });
 
-async function clStageOf() {
-  if (!KEY) return null;
+/**
+ * The competitions whose stages we can read from football-data while PitchAPI
+ * serves the fixtures. The Premier League's round is its matchday, which
+ * football-data sends; the CL's is its stage.
+ */
+const STAGE_SOURCE = { l_0bfbkO: 'CL', l_4WFCIZ: 'PL' };
+
+async function stageIndexOf(pitchId) {
+  const code = STAGE_SOURCE[String(pitchId)];
+  if (!code || !KEY) return null;
   try {
     const held = await Promise.race([
-      clStageCache.get(`cl|${new Date().getFullYear()}`, async () => {
-        const body = await get(`/competitions/CL/matches?season=${new Date().getFullYear()}`);
+      stageIndexCache.get(`${code}|${new Date().getFullYear()}`, async () => {
+        const body = await get(`/competitions/${code}/matches?season=${new Date().getFullYear()}`);
         return { entries: [...buildStageIndex(body?.matches ?? [])] };
       }),
       sleep(4000).then(() => null),
@@ -323,7 +330,7 @@ async function leagueBody(provider, vendorId, def) {
   let body;
   if (provider === 'pitchapi') {
     const raw = await fetchLeagueById(vendorId, PITCH_KEY);
-    const stage = String(vendorId) === CL_PITCH_ID ? await clStageOf() : null;
+    const stage = STAGE_SOURCE[String(vendorId)] ? await stageIndexOf(vendorId) : null;
     const part = mapPitchLeague(vendorId, raw, Date.now(), def, {
       // Only the competition we have a stage source for.
       stageOf: stage?.lookup ?? null,
