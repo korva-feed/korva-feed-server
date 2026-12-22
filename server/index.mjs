@@ -1498,6 +1498,11 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
     .map((v) => ESPN_SCORER_SLUGS[v])
     .find(Boolean);
   if (espnSlug) storedKeys.push(`scorers:v1:espn:${espnSlug}:${seasonYear}`);
+  // Egypt's list is stored under its own key by the FilGoal reader, and the fast
+  // path has to look there too: the first request after a deploy only warms it,
+  // and without this key every request would warm it again and answer empty.
+  const strippedId = [id, targetId].map((v) => String(v ?? '').replace(/^(pa|go)-/, '').trim());
+  if (strippedId.some((v) => v === 'egy')) storedKeys.push(FILGOAL_KEY);
   let stored = null;
   let storedKey = null;
   for (const k of storedKeys) {
