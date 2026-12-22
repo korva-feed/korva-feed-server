@@ -71,7 +71,7 @@ import { arabicNameFromWikipedia, arabicNamesFromWikipedia } from './ar-langlink
 import { fetchFilgoalEgyptScorers } from './filgoal.mjs';
 import { fetchYallaKoraEgyptScorers } from './yallakora.mjs';
 import { applyClubColours } from './club-colours.mjs';
-import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
+import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues, leagueNameAr } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
 import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches, fetchTeamProfile, fetchPerson, fetchPersonMatches } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
@@ -2865,11 +2865,22 @@ const POSITION_AR = {
   Offence: L('مهاجم', 'Offence'),
 };
 
-async function teamProfile({ teamId, leagueId }) {
+async function teamProfile({ teamId, leagueId, team = null, teams = null }) {
   if (!CODES[leagueId] || !KEY) return null;
   const prefix = `${leagueId}-`;
   const id = String(teamId);
-  const vendorId = id.startsWith(prefix) ? id.slice(prefix.length) : '';
+  let vendorId = id.startsWith(prefix) ? id.slice(prefix.length) : '';
+  // The same club arrives as a football-data id ("pl-402") or a vendor id
+  // ("pa-l_0ErfuF-t_0HBI4G"), and football-data only knows its own numbering. The
+  // club's name is the one thing both rows agree on, so a card asked for by the
+  // vendor shape finds the football-data row by name.
+  if (!/^\d+$/.test(vendorId)) {
+    const wanted = normName(team?.name?.en ?? '');
+    const match = Object.entries(teams ?? {}).find(([tid, t]) => wanted
+      && String(tid).startsWith(prefix) && /^\d+$/.test(String(tid).slice(prefix.length))
+      && normName(t?.name?.en ?? '') === wanted);
+    vendorId = match ? String(match[0]).slice(prefix.length) : '';
+  }
   if (!/^\d+$/.test(vendorId)) return null;
   const run = teamProfileCache.get(`${leagueId}|${vendorId}`, async () => {
     const raw = await fetchTeamProfile(vendorId, { key: KEY, gate: fdGate, scope: leagueId });
@@ -2891,7 +2902,11 @@ async function teamProfile({ teamId, leagueId }) {
       website: raw?.website ?? null,
       coach: raw?.coach?.name ? L(raw.coach.name, raw.coach.name) : null,
       competitions: (raw?.runningCompetitions ?? []).map((c) => ({
-        id: c?.id ?? null, code: c?.code ?? null, name: L(c?.name ?? '', c?.name ?? ''), type: c?.type ?? null,
+        id: c?.id ?? null,
+        code: c?.code ?? null,
+        // football-data names a competition in English; the app draws it in Arabic.
+        name: L(leagueNameAr(c?.name ?? '', raw?.area?.name ?? '') ?? (c?.name ?? ''), c?.name ?? ''),
+        type: c?.type ?? null,
       })),
       squad,
     };
@@ -2932,7 +2947,7 @@ async function buildTeamCard({ teamId, leagueId }) {
     }
   }
   let finished = matches.filter((m) => m.status === 'finished').sort((a, b) => byKick(b, a));
-  const profile = await teamProfile({ teamId: team.id ?? teamId, leagueId });
+  const profile = await teamProfile({ teamId: team.id ?? teamId, leagueId, team, teams: body?.teams });
   // The big five's own dataset is a ten-day window, so a club there can have one
   // past match in hand. The club's own history fills it, six hours at a time.
   let partial = false;
