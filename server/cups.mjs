@@ -223,8 +223,11 @@ export const CUPS = [
     short: 'EC', color: '#C8102E', colorAlt: '#FFFFFF',
   },
   {
-    key: 'ksa-cup', provider: 'koorayoum', vendorId: 'ksa-cup', id: 'ksa-cup',
-    page: '/league/%D9%83%D8%A3%D8%B3-%D8%AE%D8%A7%D8%AF%D9%85-%D8%A7%D9%84%D8%AD%D8%B1%D9%85%D9%8A%D9%86-%D8%A7%D9%84%D8%B4%D8%B1%D9%8A%D9%81%D9%8A%D9%86/matches',
+    // ESPN carries this one as ksa.kings.cup, which is the same path the FA Cup
+    // and the other domestic cups already take: fixtures, a timeline and line-ups
+    // from one source. It was on koorayoum, which publishes no timeline at all and
+    // had not yet shown a team sheet for it.
+    key: 'ksa-cup', provider: 'espn', vendorId: 'ksa.kings.cup', id: 'ksa-cup',
     name: L('كأس خادم الحرمين الشريفين', "King's Cup"), country: L('السعودية', 'Saudi Arabia'),
     short: 'KC', color: '#00563F', colorAlt: '#FFFFFF',
   },
