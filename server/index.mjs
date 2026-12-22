@@ -1128,6 +1128,8 @@ const EGYPT_AGG_SEASON = () => new Date().getFullYear();
 const EGYPT_AGG_BATCH = 6;
 const EGYPT_AGG_GAP_MS = 5_000;
 let egyptAggRunning = false;
+// The last reason a match could not be read, so the status route can say it.
+let lastEgyptAggError = null;
 
 const egyptAggKey = () => `egypt-agg:v1:${EGYPT_AGG_SEASON()}`;
 
@@ -1150,19 +1152,26 @@ async function runEgyptAggregation() {
     const pending = finished.filter((m) => !done.has(m.id)).slice(0, EGYPT_AGG_BATCH);
     for (const match of pending) {
       try {
-        const raw = await fetchMatchPlayers(match.id, PITCH_KEY);
+        // The card carries the app's own id ("pa-egy-m_4eeLsT"); the vendor only
+        // answers to the bare one ("m_4eeLsT").
+        const vendorId = String(match.id).slice(String(match.id).lastIndexOf('m_') === -1 ? 0 : String(match.id).lastIndexOf('m_'));
+        const raw = await fetchMatchPlayers(vendorId, PITCH_KEY);
         if (raw) {
           totals = addToTotals(totals, matchContributions(raw));
           done.add(match.id);
+        } else {
+          lastEgyptAggError = `no player lines for ${vendorId}`;
         }
       } catch (e) {
         // A match that cannot be read stays pending; it is not counted as goalless.
-        console.warn('[egypt-agg] match failed:', match.id, String(e?.message ?? e));
+        lastEgyptAggError = String(e?.message ?? e);
+        console.warn('[egypt-agg] match failed:', match.id, lastEgyptAggError);
       }
       await sleep(EGYPT_AGG_GAP_MS);
     }
     await stageStore.write(egyptAggKey(), {
       totals, done: [...done], expected: finished.length, updatedAt: new Date().toISOString(),
+      ...(lastEgyptAggError ? { lastError: lastEgyptAggError } : {}),
     }).catch((e) => console.warn('[egypt-agg] store failed:', String(e?.message ?? e)));
   } catch (e) {
     console.warn('[egypt-agg] pass failed:', String(e?.message ?? e));
@@ -3638,6 +3647,7 @@ const server = http.createServer(async (req, res) => {
       complete: (state.done?.length ?? 0) >= (state.expected ?? 0) && (state.expected ?? 0) > 0,
       players: Object.keys(state.totals ?? {}).length,
       updatedAt: state.updatedAt ?? null,
+      ...(state.lastError ? { lastError: state.lastError } : {}),
     });
   }
 
