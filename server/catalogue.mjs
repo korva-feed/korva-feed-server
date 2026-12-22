@@ -137,14 +137,26 @@ const FEED_IDS = {
 const SERVED_LEAGUES = [
   { feed: 'pa-egy', country: 'egypt', names: ['premier league', 'egyptian premier league', 'egyptian league'] },
   { feed: 'go-ksa', country: 'saudi arabia', names: ['saudi pro league', 'saudi league', 'roshn saudi league', 'saudi premier league'] },
+  // The six competitions the adapter serves, so the client can go from an app league
+  // id to its catalogue row without guessing by name. Four competitions are called
+  // "Premier League" (Egypt, England, Russia, Canada) and the name alone put
+  // Haaland's matches under الدوري المصري.
+  { feed: 'pl', country: 'england', names: ['premier league', 'english premier league', 'epl'] },
+  { feed: 'pd', country: 'spain', names: ['la liga', 'laliga', 'primera division', 'spanish la liga'] },
+  { feed: 'bl1', country: 'germany', names: ['bundesliga', 'german bundesliga'] },
+  { feed: 'fl1', country: 'france', names: ['ligue 1', 'french ligue 1'] },
+  { feed: 'sa', country: 'italy', names: ['serie a', 'italian serie a'] },
+  { feed: 'cl', countries: ['europe', 'world', ''], names: ['uefa champions league', 'champions league'] },
 ];
 
 export function servedFeedId(entry) {
   const country = norm(entry?.country?.en ?? '');
   const name = norm(entry?.name?.en ?? '');
   // Both sides now carry a country, so the match is exact: a bare "Premier
-  // League" row is England, never Egypt.
-  const hit = SERVED_LEAGUES.find((s) => s.names.includes(name) && country === s.country);
+  // League" row is England, never Egypt. A competition with no single country
+  // (the Champions League) lists the ones it can carry.
+  const hit = SERVED_LEAGUES.find((s) => s.names.includes(name)
+    && (s.countries ? s.countries.includes(country) : country === s.country));
   return hit ? hit.feed : null;
 }
 

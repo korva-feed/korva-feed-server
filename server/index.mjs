@@ -1413,14 +1413,19 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
   if (part !== 'table' && (out.scorers?.length ?? 0) < 10 && /^(pa-|go-)?egy$/.test(String(id ?? '').trim())) {
     try {
       const rows = await filgoalScorersFor(teams);
+      // The note is written whether or not the fuller list wins: a four-row list has
+      // to say where it came from and why the fuller page was not used, on the
+      // payload itself rather than only in the server's logs.
+      out.notes.scorersSource = {
+        source: egyptLastError ? 'filgoal.com' : 'yallakora.com',
+        rows: rows?.length ?? 0,
+        ...(egyptLastError ? { yallakoraError: egyptLastError } : {}),
+      };
+      if (egyptLastError) out.egyptScorersError = egyptLastError;
       if ((rows?.length ?? 0) > (out.scorers?.length ?? 0)) {
         out.scorers = rows;
-        out.scorersSource = 'filgoal';
+        out.scorersSource = egyptLastError ? 'filgoal.com' : 'yallakora.com';
         out.failedScorers = false;
-        out.notes.scorersSource = { source: egyptLastError ? 'filgoal.com' : 'yallakora.com', cached: true, ...(egyptLastError ? { yallakoraError: egyptLastError } : {}) };
-        // Beside the list, so a short one can say why it is short without anyone
-        // having to read the server's logs.
-        if (egyptLastError) out.egyptScorersError = egyptLastError;
       }
     } catch (e) {
       errors.push(`filgoal scorers: ${String(e?.message ?? e)}`);
@@ -2511,6 +2516,10 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
                 matchId: `${leagueKey}-${m?.id}`,
                 date: m?.utcDate ?? null,
                 competition: m?.competition?.name ?? null,
+                // The app league id beside the English name: four competitions are
+                // called "Premier League", so the client must not resolve one by
+                // name. Null when the row's code is not one we serve.
+                competitionId: leagueKeyOfCode(m?.competition?.code) ?? null,
                 matchday: m?.matchday ?? null,
                 opponent: opponent ? { name: L(AR_CLUBS[normName(opponent?.name)] ?? opponent?.name, opponent?.name), crest: null } : null,
                 homeAway: isHome,
