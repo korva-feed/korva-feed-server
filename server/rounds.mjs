@@ -153,8 +153,12 @@ export function roundFields({ stage = null, matchday = null, round = null } = {}
   if (fromStage) return fromStage;
   // A league has no stage, only a matchday: the same heading and the same place
   // in the order, so a league tab can group and sort by the same two fields.
+  // football-data marks a league's own fixtures "REGULAR_SEASON", which is not a
+  // round: a league's round is its matchday, and that is the heading here.
+  const stageKey = fold(stage);
+  const neutral = !stageKey || stageKey === 'regular season' || stageKey === 'regular season stage';
   const day = Number(matchday);
-  if (!fold(stage) && Number.isFinite(day) && day > 0) {
+  if (neutral && Number.isFinite(day) && day > 0) {
     return { roundName: L(`الجولة ${day}`, `Matchday ${day}`), roundSort: 100 + day };
   }
   const text = typeof round === 'string'
