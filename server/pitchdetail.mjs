@@ -382,7 +382,13 @@ function assistsOf(node) {
       // object carrying its own raw/display pair. Both are read; the entry's own
       // label is matched case-insensitively because the display label is
       // capitalised and the key is not.
-      const direct = num(n.value ?? n.raw ?? n.total ?? n.display_value ?? n.displayValue);
+      // The provider's shape, seen on a real Saudi fixture: each stat is an
+      // object keyed by its display label, carrying the machine `key` and a
+      // `stat` object of its own - {type:'integer', value:N}. The number is
+      // inside `stat`, not on the entry.
+      const statObj = n.stat && typeof n.stat === 'object' ? n.stat : null;
+      const direct = num(n.value ?? n.raw ?? n.total ?? n.display_value ?? n.displayValue
+        ?? statObj?.value ?? statObj?.total ?? statObj?.raw);
       if (direct !== null) { found = direct; return; }
       const inner = (node2, depth = 0) => {
         if (found !== null || depth > 4 || !node2 || typeof node2 !== 'object') return;
