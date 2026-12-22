@@ -69,7 +69,7 @@ import { tifoScorersFor } from './tifo.mjs';
 import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
-import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches, fetchPerson } from './footballdata.mjs';
+import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches, fetchPerson, fetchPersonMatches } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
@@ -1826,6 +1826,37 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
       }
       const shirt = numOrUndef(pick(raw, ['shirtNumber']));
       if (shirt !== undefined) out.player.shirtNumber = shirt;
+
+      // Season numbers, from the person's own match log: one call returns the
+      // vendor's aggregations for the season - matches on the pitch, starts,
+      // minutes, goals, assists and cards - which is the whole of what a card
+      // shows. A plan tier that does not cover this subresource answers 403, and
+      // that is "no stats", never an error on the card: the identity above is
+      // already worth showing.
+      try {
+        const log = await fetchPersonMatches(personId, { key: KEY, gate: fdGate, scope: CODES[leagueKey] ? leagueKey : null });
+        const agg = log?.aggregations ?? null;
+        const n = (v) => (typeof v === 'number' ? v : Number.isFinite(Number(v)) ? Number(v) : undefined);
+        const stat = (from, to) => {
+          const v = n(agg?.[from]);
+          if (v !== undefined) out.stats[to] = v;
+        };
+        if (agg) {
+          stat('matchesOnPitch', 'appearances');
+          stat('startingXI', 'starts');
+          stat('minutesPlayed', 'minutes');
+          stat('goals', 'goals');
+          stat('assists', 'assists');
+          stat('yellowCards', 'yellowCards');
+          stat('redCards', 'redCards');
+          out.stats.season = log?.filters?.season ?? null;
+          out.stats.competitions = String(log?.filters?.competitions ?? '') || null;
+        }
+      } catch (e) {
+        // 403 is the plan, 429 is the minute: neither empties the card.
+        out.statsUnavailable = /\b403\b/.test(String(e?.message ?? e)) ? 'plan' : 'temporarily';
+        if (debug) out.statsError = String(e?.message ?? e);
+      }
 
       // A face, from the same Commons lookup the scorers list already uses.
       // Every football-data card drew initials while the list two screens back

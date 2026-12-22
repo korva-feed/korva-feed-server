@@ -307,6 +307,19 @@ export async function fetchPerson(personId, { key, fetchImpl = fetch, gate = nul
   return get(`/persons/${encodeURIComponent(String(personId))}`, key, fetchImpl, gate, scope);
 }
 
+/**
+ * A player's matches this season, with the vendor's own totals on top.
+ *
+ * The response carries an `aggregations` block - matchesOnPitch, startingXI,
+ * minutesPlayed, goals, assists and the cards - which is exactly what a player
+ * card wants, in one call. The `permission` field on that block says which plan
+ * tier is answering; a tier that does not cover it answers 403, which the caller
+ * treats as "no stats", never as an error on the card.
+ */
+export async function fetchPersonMatches(personId, { key, fetchImpl = fetch, gate = null, scope = null } = {}) {
+  return get(`/persons/${encodeURIComponent(String(personId))}/matches?limit=1`, key, fetchImpl, gate, scope);
+}
+
 /** One club's finished matches, newest first, straight from football-data. */
 export async function fetchTeamMatches(teamId, { key, fetchImpl = fetch, gate = null, scope = null } = {}) {
   const body = await get(`/teams/${encodeURIComponent(String(teamId))}/matches?status=FINISHED&limit=10`, key, fetchImpl, gate, scope);
