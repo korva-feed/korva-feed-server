@@ -1882,16 +1882,66 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
   return out;
 }
 
+/**
+ * The player endpoint's own floor, on top of the shared gate.
+ *
+ * Tapping through a squad is a burst of opens, and each open is a person fetch.
+ * The vendor allows ten calls a minute for the whole account, so the endpoint
+ * gets its own small window: past it, a card is answered from what we hold, or
+ * with the partial message, and no call is made. Six a minute leaves the day and
+ * the league tabs their share.
+ */
+const PLAYER_CALLS_PER_MIN = 6;
+const playerCalls = [];
+function playerBudget() {
+  const t = Date.now();
+  while (playerCalls.length && t - playerCalls[0] > 60_000) playerCalls.shift();
+  if (playerCalls.length >= PLAYER_CALLS_PER_MIN) return false;
+  playerCalls.push(t);
+  return true;
+}
+/** A partial card is kept this long, so a burst cannot spend a call per tap. */
+const PLAYER_PARTIAL_MS = 25_000;
+const playerPartial = new Map();
+/** The last full card for an id, so a refusal serves it stale instead of nothing. */
+const playerLastGood = new Map();
+
 async function playerCard({ playerId, leagueId, debug = false }) {
   const key = `${leagueId}|${playerId}|${debug ? 'd' : ''}`;
-  const card = await playerCache.get(key, async () => (await buildPlayerCard({ playerId, leagueId, debug })) ?? { missing: true });
-  if (!card || card.missing) return null;
-  // A partial answer is a miss, and a miss must not be kept for a month: the
-  // player cache holds one decision per player per month, misses included, so a
-  // card built before the id was understood would still be served long after the
-  // fix. Partial cards are not kept at all; the branch that produces them does
-  // no vendor call, so asking again costs nothing.
-  if (card.partial) playerCache._state?.delete(key);
+  const now = Date.now();
+  const held = playerPartial.get(key);
+  if (held && now - held.at < PLAYER_PARTIAL_MS) return held.card;
+  const cached = playerCache._state?.get(key);
+  if (cached && now - cached.at < 6 * 60 * 60_000) return { ...cached.body, cached: true, stale: false };
+  if (!playerBudget()) {
+    // The endpoint has spent its minute. What we hold answers; otherwise the
+    // caller is told to come back rather than the vendor being asked again.
+    const lastGood = playerLastGood.get(key);
+    if (lastGood) return { ...lastGood, cached: true, stale: true };
+    const card = {
+      player: { id: String(playerId) }, team: null, stats: {}, recent: [], partial: true,
+      message: L('بيانات اللاعب مش جاهزة دلوقتي، جرّب تاني بعد لحظات', 'The player’s details are not ready just now, try again in a moment'),
+      updatedAt: new Date().toISOString(), cached: false, stale: false,
+    };
+    playerPartial.set(key, { at: now, card });
+    return card;
+  }
+  const card = await buildPlayerCard({ playerId, leagueId, debug });
+  if (!card) return null;
+  if (card.partial) {
+    // A refusal serves the last full card for this id, marked stale: a card that
+    // was right a minute ago is better than an empty one that says "not ready".
+    const lastGood = playerLastGood.get(key);
+    if (lastGood) {
+      playerPartial.set(key, { at: now, card });
+      return { ...lastGood, cached: true, stale: true };
+    }
+    playerPartial.set(key, { at: now, card });
+    return card;
+  }
+  playerLastGood.set(key, card);
+  playerCache._state?.set(key, { at: now, body: card });
+  playerPartial.delete(key);
   return card;
 }
 
