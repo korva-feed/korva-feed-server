@@ -255,6 +255,9 @@ async function footballLeagueBody(id, def) {
     scorers: { [id]: ds.scorers?.[id] ?? [] },
     players: {}, news: [], updatedAt: new Date().toISOString(), source: 'football-data.org',
   };
+  // If the index was written while this body was being built, the body may have
+  // been assembled against an empty index: hand it back but do not keep it.
+  if (stageCode && (stageGen.get(stageCode) ?? 0) !== genAtStart) return body;
   leagueCache.set(key, { at: Date.now(), body });
   return body;
 }
@@ -426,6 +429,18 @@ const stageWarming = new Set();
 const stageDiag = new Map();
 /** When each competition's season fetch was last tried, for the retry backoff. */
 const stageTried = new Map();
+/**
+ * A counter that moves every time an index for a competition is written.
+ *
+ * A league body is cached for five minutes. A body built before the index
+ * existed carries empty round names, and once cached it sits in front of the
+ * fix for those five minutes - which looks exactly like the index having failed.
+ * So a request remembers the counter it started with, and a body whose counter
+ * moved underneath it is not cached; and writing an index drops the body held
+ * for that competition.
+ */
+const stageGen = new Map();
+const bumpStageGen = (code) => stageGen.set(code, (stageGen.get(code) ?? 0) + 1);
 const STAGE_TTL_MS = 6 * 60 * 60_000;
 /** After a refusal, wait this long before spending a slot on it again. */
 const STAGE_RETRY_MS = 8 * 60_000;
@@ -469,6 +484,12 @@ async function stageIndexOf(pitchId) {
           stageFromDb.set(code, heldFresh);
           writeStageDisk(code, fresh);
           stageTried.set(code, { at: Date.now(), ok: true });
+          bumpStageGen(code);
+          // The body cached before this index existed carries empty names: drop
+          // it, so the next reader gets the names instead of the old answer.
+          for (const [id, src] of Object.entries(STAGE_SOURCE)) {
+            if (src === code) leagueCache.delete(`pitchapi:${id}`);
+          }
           // The durable copy: this is the one a later deploy reads.
           stageStore?.write(`stage-index:${code}`, { entries: stageEntriesToJson(fresh) }).catch(() => {});
         }
@@ -508,9 +529,11 @@ async function leagueBody(provider, vendorId, def) {
   const hit = leagueCache.get(key);
   if (hit && Date.now() - hit.at < 5 * 60_000) return hit.body;
   let body;
+  const stageCode = STAGE_SOURCE[String(vendorId)] ?? null;
+  const genAtStart = stageCode ? (stageGen.get(stageCode) ?? 0) : 0;
   if (provider === 'pitchapi') {
     const raw = await fetchLeagueById(vendorId, PITCH_KEY);
-    const stage = STAGE_SOURCE[String(vendorId)] ? await stageIndexOf(vendorId) : null;
+    const stage = stageCode ? await stageIndexOf(vendorId) : null;
     const part = mapPitchLeague(vendorId, raw, Date.now(), def, {
       // Only the competition we have a stage source for.
       stageOf: stage?.lookup ?? null,
