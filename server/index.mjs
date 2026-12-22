@@ -3552,7 +3552,7 @@ const server = http.createServer(async (req, res) => {
     const cup = cupOf({ id: rawId, provider, vendorId });
     if (cup && (cup.provider === 'espn' || cup.provider === 'koorayoum' || cup.provider === 'none')) {
       try {
-        return send(200, applyDisplayLabels(withMonograms(await cupLeagueBody(cup))));
+        return send(200, applyDisplayLabels(withMonograms(await attachEgyptCupScorers(await cupLeagueBody(cup), cup.id))));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         return send(502, { error: message });
