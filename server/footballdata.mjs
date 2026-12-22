@@ -122,39 +122,7 @@ export async function buildDataset({
             crestUrl: t.crest ?? undefined,
           };
         }
-        const st = fdStatus(m.status);
-        // Kept so a match football-data refuses later can still be looked up on
-        // another provider by competition, kick-off and the two club names.
-        rememberFdFixture({
-          id: `fd-${m.id}`, leagueId: id, homeId, awayId, kickoff: m.utcDate,
-          homeName: m.homeTeam?.name ?? '', awayName: m.awayTeam?.name ?? '',
-          homeShort: m.homeTeam?.tla ?? '', awayShort: m.awayTeam?.tla ?? '',
-          homeCrest: m.homeTeam?.crest ?? '', awayCrest: m.awayTeam?.crest ?? '',
-          venue: m.venue ?? '',
-        });
-        const match = {
-          id: `fd-${m.id}`, leagueId: id, homeId, awayId, kickoff: m.utcDate, status: st,
-          // The vendor's minute when it sends one; otherwise the elapsed
-          // minutes since kick-off, marked so the screen can present it as
-          // approximate. A live row with no minute at all is what made the day
-          // view show a match in play with nothing counting.
-          ...((() => {
-            const { minute, minuteComputed } = minuteFor({ vendorMinute: m.minute, kickoff: m.utcDate, status: st, now });
-            return minute === null ? {} : { minute, minuteComputed };
-          })()),
-          homeScore: st === 'upcoming' ? null : m.score.fullTime.home,
-          awayScore: st === 'upcoming' ? null : m.score.fullTime.away,
-          round: L(`الجولة ${m.matchday ?? ''}`, `Matchday ${m.matchday ?? ''}`),
-          // The CL sends a stage and no round name at all, which is why its
-          // fixtures could not be grouped. roundName is that heading in both
-          // languages and roundSort orders the rounds of one competition.
-          ...(() => {
-            const r = roundFields({ stage: m.stage, matchday: m.matchday, round: null });
-            return { roundName: r.roundName, roundSort: r.roundSort };
-          })(),
-          venue: L(m.venue ?? '', m.venue ?? ''),
-        };
-        out.matches.push(match);
+        const match = fdMatchRow(m, id, now);
         out.details[match.id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
       }
   };
@@ -241,6 +209,53 @@ function carryForward(prev, next) {
  * one: rebuilding immediately is what turned one rate-limit burst into four
  * minutes of empty days.
  */
+
+/**
+ * One football-data fixture as the app's match row.
+ *
+ * Shared by the day dataset and the club card's recent results, so a match looks
+ * the same wherever it is read from - same ids, same round fields, same minute
+ * rules.
+ */
+export function fdMatchRow(m, id, now = Date.now()) {
+  const homeId = `${id}-${m.homeTeam.id}`;
+  const awayId = `${id}-${m.awayTeam.id}`;
+  const st = fdStatus(m.status);
+  // Kept so a match football-data refuses later can still be looked up on
+  // another provider by competition, kick-off and the two club names.
+  rememberFdFixture({
+    id: `fd-${m.id}`, leagueId: id, homeId, awayId, kickoff: m.utcDate,
+    homeName: m.homeTeam?.name ?? '', awayName: m.awayTeam?.name ?? '',
+    homeShort: m.homeTeam?.tla ?? '', awayShort: m.awayTeam?.tla ?? '',
+    homeCrest: m.homeTeam?.crest ?? '', awayCrest: m.awayTeam?.crest ?? '',
+    venue: m.venue ?? '',
+  });
+  return {
+    id: `fd-${m.id}`, leagueId: id, homeId, awayId, kickoff: m.utcDate, status: st,
+    ...((() => {
+      const { minute, minuteComputed } = minuteFor({ vendorMinute: m.minute, kickoff: m.utcDate, status: st, now });
+      return minute === null ? {} : { minute, minuteComputed };
+    })()),
+    homeScore: st === 'upcoming' ? null : m.score.fullTime.home,
+    awayScore: st === 'upcoming' ? null : m.score.fullTime.away,
+    round: L(`الجولة ${m.matchday ?? ''}`, `Matchday ${m.matchday ?? ''}`),
+    // The CL sends a stage and no round name at all, which is why its fixtures
+    // could not be grouped. roundName is that heading in both languages and
+    // roundSort orders the rounds of one competition.
+    ...(() => {
+      const r = roundFields({ stage: m.stage, matchday: m.matchday, round: null });
+      return { roundName: r.roundName, roundSort: r.roundSort };
+    })(),
+    venue: L(m.venue ?? '', m.venue ?? ''),
+  };
+}
+
+/** One club's finished matches, newest first, straight from football-data. */
+export async function fetchTeamMatches(teamId, { key, fetchImpl = fetch, gate = null, scope = null } = {}) {
+  const body = await get(`/teams/${encodeURIComponent(String(teamId))}/matches?status=FINISHED&limit=10`, key, fetchImpl, gate, scope);
+  return Array.isArray(body?.matches) ? body.matches : [];
+}
+
 export function createFootballCache({ ttlMs = 60_000, now = () => Date.now() } = {}) {
   let state = { at: 0, body: null };
   async function get(loader, { force = false } = {}) {

@@ -68,7 +68,7 @@ import { tifoScorersFor } from './tifo.mjs';
 import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
-import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus } from './footballdata.mjs';
+import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
@@ -1417,6 +1417,55 @@ async function teamLeagueBody(leagueId) {
   return null;
 }
 
+/**
+ * A club's last five, for the big five.
+ *
+ * The day dataset only holds three days back and seven forward, so a Premier
+ * League card could show one past match while an Egyptian card showed five.
+ * football-data answers a club's finished matches directly, and a card is read
+ * rarely enough that one call per club per six hours is affordable - but it must
+ * never make the reader wait, so a cold call that has not answered in 2.5s
+ * leaves the card partial instead.
+ */
+const teamRecentCache = createStandingsCache({ ttlMs: 6 * 60 * 60_000 });
+const TEAM_RECENT_WAIT_MS = 2500;
+
+const leagueKeyOfCode = (code) => {
+  const wanted = String(code ?? '').toUpperCase();
+  return Object.entries(CODES).find(([, c]) => c === wanted)?.[0] ?? null;
+};
+
+async function teamRecentMatches({ teamId, leagueId }) {
+  const prefix = `${leagueId}-`;
+  const id = String(teamId);
+  const vendorId = id.startsWith(prefix) ? id.slice(prefix.length) : '';
+  if (!/^\d+$/.test(vendorId)) return { rows: [], partial: false };
+  if (!KEY) return { rows: [], partial: true };
+  const key = `${leagueId}|${vendorId}`;
+  const run = teamRecentCache.get(key, async () => {
+    const raw = await fetchTeamMatches(vendorId, { key: KEY, gate: fdGate, scope: leagueId });
+    const rows = raw
+      // Only the competitions we label correctly: a cup tie read here would be
+      // drawn with its league's name over it, which is worse than not listing it.
+      .filter((m) => !m?.competition?.code || leagueKeyOfCode(m.competition.code))
+      .map((m) => {
+        const league = leagueKeyOfCode(m?.competition?.code) ?? leagueId;
+        try {
+          return fdMatchRow(m, league);
+        } catch {
+          return null;
+        }
+      })
+      .filter((r) => r && r.status === 'finished')
+      .sort((a, b) => Date.parse(b.kickoff ?? 0) - Date.parse(a.kickoff ?? 0))
+      .slice(0, 5);
+    return { rows };
+  });
+  const raced = await Promise.race([run, sleep(TEAM_RECENT_WAIT_MS).then(() => null)]);
+  if (!raced) return { rows: [], partial: true };
+  return { rows: Array.isArray(raced.rows) ? raced.rows : [], partial: false };
+}
+
 const teamOf = (teams, teamId) => teams?.[teamId]
   ?? Object.values(teams ?? {}).find((t) => String(t?.id) === String(teamId))
   ?? null;
@@ -1472,7 +1521,15 @@ async function buildTeamCard({ teamId, leagueId }) {
   const next = matches
     .filter((m) => m.status !== 'finished' && Date.parse(m.kickoff ?? 0) >= now - 3 * 3600_000)
     .sort(byKick)[0] ?? null;
-  const finished = matches.filter((m) => m.status === 'finished').sort((a, b) => byKick(b, a));
+  let finished = matches.filter((m) => m.status === 'finished').sort((a, b) => byKick(b, a));
+  // The big five's own dataset is a ten-day window, so a club there can have one
+  // past match in hand. The club's own history fills it, six hours at a time.
+  let partial = false;
+  if (CODES[leagueId] && finished.length < 5) {
+    const more = await teamRecentMatches({ teamId, leagueId });
+    if (more.rows.length > finished.length) finished = more.rows;
+    partial = more.partial && finished.length < 5;
+  }
 
   const tableOf = (key) => {
     const all = body?.standings ?? {};
@@ -1515,6 +1572,9 @@ async function buildTeamCard({ teamId, leagueId }) {
     nextMatch: next,
     lastMatches: finished.slice(0, 5),
     topScorers,
+    // A card whose history could not be read in time says so rather than
+    // pretending the club has played once this season.
+    ...(partial ? { partial: true } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
