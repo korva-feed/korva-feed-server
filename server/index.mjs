@@ -885,8 +885,10 @@ async function attachScorerPhotos(scorers, teams) {
     }
     return {
       ...r,
+      photoSource: 'commons',
       photo: {
         ...r.photo,
+        photoSource: 'commons',
         credit: {
           ...credit,
           // We serve Commons' own thumbnail, which is a resized copy of the
@@ -1706,7 +1708,12 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
     if (typeof photo === 'string' && photo) {
       // A vendor portrait: licensed to us through the vendor, so no
       // Commons-style credit, and the source field says so plainly.
-      out.player.photo = { url: photo, source: 'pitchapi', credit: null, creditRequired: false };
+      // A vendor portrait is licensed to us through the vendor: the app draws
+      // it with no credit line. photoSource says which kind it is, because a
+      // Commons portrait may not be drawn without its creator, page and licence.
+      out.player.photo = {
+        url: photo, photoSource: 'vendor', source: 'pitchapi', credit: null, creditRequired: false,
+      };
     }
     const teamRaw = pick(raw, ['team', 'club', 'current_team']);
     if (teamRaw && typeof teamRaw === 'object') {

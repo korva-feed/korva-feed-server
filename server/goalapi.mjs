@@ -147,10 +147,30 @@ const teamKey = (leagueKey, id) => `go-${leagueKey}-${id}`;
  * A name that is not a name. The source sends "Team" for a club it cannot name,
  * and drawing that next to a real club reads as our bug.
  */
-const PLACEHOLDER_NAMES = new Set(['team', 'tbd', 'tba', 'unknown', 'n/a', 'na', '-', '?']);
+const PLACEHOLDER_NAMES = new Set(['team', 'tbd', 'tba', 'unknown', 'n/a', 'na', '-', '?', 'team fc']);
 export const isPlaceholderName = (name) => {
   const key = String(name ?? '').trim().toLowerCase();
   return !key || PLACEHOLDER_NAMES.has(key);
+};
+
+/**
+ * Clubs the vendor leaves unnamed, named from the badge it sends for them.
+ *
+ * The Egyptian Second Division A carries a club whose name comes back as
+ * "Team FC" with an empty stadium and no coach, so every one of its fixtures was
+ * being dropped - a club that plays every week vanished from the day and from
+ * the table. Its badge is 23150_dayrout.jpg, and the club is نادي ديروط, which
+ * plays in that division: its own site (dayroutsc.com) reports its matches
+ * against Kahrabaa Ismailia, a club in the same table. The key is the badge's
+ * own file slug, so the fix follows the badge rather than a vendor id that may
+ * change.
+ */
+const PLACEHOLDER_CLUB_FIXES = { dayrout: 'Dayrout' };
+
+/** The club slug inside a badge url, e.g. 23150_dayrout.jpg -> dayrout. */
+const badgeSlug = (badge) => {
+  const m = /_([a-z0-9]+)\.(?:jpe?g|png|webp|svg)(?:\?|$)/i.exec(String(badge ?? ''));
+  return m ? m[1].toLowerCase() : null;
 };
 
 export function mapLeague(leagueKey, fixtures, defOverride = null) {
@@ -188,8 +208,12 @@ export function mapLeague(leagueKey, fixtures, defOverride = null) {
 
   for (const f of (Array.isArray(fixtures) ? fixtures : fixtures ? [fixtures] : [])) {
     if (!f || !f.homeTeamId || !f.awayTeamId) continue;
-    const homeName = f.homeTeam?.name ?? f.homeTeamName;
-    const awayName = f.awayTeam?.name ?? f.awayTeamName;
+    const homeBadge = f.teamHomeBadge ?? f.homeTeam?.badge;
+    const awayBadge = f.teamAwayBadge ?? f.awayTeam?.badge;
+    // A club the vendor cannot name is named from its badge before the
+    // placeholder check, so its fixtures are drawn instead of dropped.
+    const homeName = PLACEHOLDER_CLUB_FIXES[badgeSlug(homeBadge)] ?? f.homeTeam?.name ?? f.homeTeamName;
+    const awayName = PLACEHOLDER_CLUB_FIXES[badgeSlug(awayBadge)] ?? f.awayTeam?.name ?? f.awayTeamName;
     // The source fills in a placeholder for a club it cannot name - "Team" is
     // the one we have seen, on the Egyptian second division. A row reading
     // الإسماعيلي against "Team" is worse than a missing fixture, so the fixture
@@ -198,8 +222,8 @@ export function mapLeague(leagueKey, fixtures, defOverride = null) {
       dropped += 1;
       continue;
     }
-    const homeId = touch(f.homeTeamId, homeName, f.teamHomeBadge ?? f.homeTeam?.badge);
-    const awayId = touch(f.awayTeamId, awayName, f.teamAwayBadge ?? f.awayTeam?.badge);
+    const homeId = touch(f.homeTeamId, homeName, homeBadge);
+    const awayId = touch(f.awayTeamId, awayName, awayBadge);
     const status = mapStatus(f.matchStatus);
     const scored = status === 'finished' || status === 'live';
     const hs = scored ? num(f.homeTeamScore ?? f.homeTeamFtScore) : null;

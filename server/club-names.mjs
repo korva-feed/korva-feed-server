@@ -36,6 +36,7 @@ export const AR_CLUBS = {
   'aj auxerre': 'أوكسير',
   'ajax': 'أياكس',
   'al nasr': 'النصر',
+  'dayrout': 'ديروط',
   'al qanah': 'أولمبيك القناة', 'kahrabaa ismailia': 'كهرباء الإسماعيلية',
   'al taawon': 'التعاون', 'al taawoun': 'التعاون',
   'alanyaspor': 'ألانيا سبور',
