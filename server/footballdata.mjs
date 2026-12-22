@@ -108,6 +108,8 @@ export async function buildDataset({
   const loadOne = async (id, code, gateOptions = null) => {
     const useGate = gateOptions ? (scope) => gate(scope, gateOptions) : gate;
     const ms = await get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`, key, fetchImpl, useGate, id);
+      const inputRows = (ms.matches ?? []).length;
+      let pushed = 0;
       for (const m of ms.matches ?? []) {
         const homeId = `${id}-${m.homeTeam.id}`;
         const awayId = `${id}-${m.awayTeam.id}`;
@@ -124,7 +126,14 @@ export async function buildDataset({
         }
         const match = fdMatchRow(m, id, now);
         out.matches.push(match);
+        pushed += 1;
         out.details[match.id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
+      }
+      // A competition that returned fixtures but produced no rows is a bug in
+      // this builder, not an empty matchday. It must be loud: silently serving
+      // nothing is how the big-five screens went blank for six minutes.
+      if (inputRows > 0 && pushed === 0) {
+        throw new Error(`mapped none of ${inputRows} fixtures for ${id}`);
       }
   };
 
