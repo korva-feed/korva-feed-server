@@ -1547,8 +1547,10 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
       raw = await fetchPerson(personId, { key: KEY, gate: fdGate, scope: CODES[leagueKey] ? leagueKey : null });
     } catch (e) {
       const message = String(e?.message ?? e);
+      if (debug) out.fetchError = message;
       if (!/\b429\b|timed out|fetch failed/i.test(message)) throw e;
     }
+    if (debug) out.fetchReturned = raw === null ? 'null' : raw === undefined ? 'undefined' : typeof raw;
     if (!raw) {
       out.partial = true;
       out.message = L('بيانات اللاعب مش جاهزة دلوقتي، جرّب تاني بعد لحظات', 'The player’s details are not ready just now, try again in a moment');
