@@ -58,6 +58,7 @@
  */
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { openStore } from './comments-store.mjs';
 import { createCommentsApi } from './comments-api.mjs';
 import { ADMIN_HTML } from './comments-admin-page.mjs';
@@ -305,6 +306,40 @@ const stageIndexCache = createStandingsCache({ ttlMs: 6 * 60 * 60_000 });
  */
 const STAGE_SOURCE = { l_0bfbkO: 'CL', l_4WFCIZ: 'PL' };
 
+/** The last index we built for a competition, so a refusal never empties it. */
+const stageIndexLast = new Map();
+const stageDiskPath = (code) => `/tmp/korva-stage-${code}.json`;
+
+const stageIndexFrom = (entries) => {
+  const index = new Map(entries);
+  const fixtures = [...index.values()].reduce((n, list) => n + list.length, 0);
+  return { lookup: stageLookup(index), size: fixtures, index };
+};
+
+function readStageDisk(code) {
+  try {
+    const raw = JSON.parse(readFileSync(stageDiskPath(code), 'utf8'));
+    const entries = Array.isArray(raw?.entries) ? raw.entries : null;
+    if (!entries?.length) return null;
+    // The index is stored as [day, [{home, away, stage, matchday}]]; the club
+    // sets come back as arrays and have to be sets again.
+    return entries.map(([day, list]) => [day, list.map((row) => ({
+      home: new Set(row.home), away: new Set(row.away), stage: row.stage, matchday: row.matchday,
+    }))]);
+  } catch {
+    return null;
+  }
+}
+
+function writeStageDisk(code, entries) {
+  try {
+    const plain = entries.map(([day, list]) => [day, list.map((row) => ({
+      home: [...row.home], away: [...row.away], stage: row.stage, matchday: row.matchday,
+    }))]);
+    writeFileSync(stageDiskPath(code), JSON.stringify({ at: Date.now(), entries: plain }));
+  } catch { /* a disk that will not take it is not a reason to fail the join */ }
+}
+
 async function stageIndexOf(pitchId) {
   const code = STAGE_SOURCE[String(pitchId)];
   if (!code || !KEY) return null;
@@ -312,17 +347,22 @@ async function stageIndexOf(pitchId) {
     const held = await Promise.race([
       stageIndexCache.get(`${code}|${new Date().getFullYear()}`, async () => {
         const body = await get(`/competitions/${code}/matches?season=${new Date().getFullYear()}`);
-        return { entries: [...buildStageIndex(body?.matches ?? [])] };
+        const entries = [...buildStageIndex(body?.matches ?? [])];
+        if (entries.length) {
+          stageIndexLast.set(code, entries);
+          writeStageDisk(code, entries);
+        }
+        return { entries };
       }),
       sleep(4000).then(() => null),
     ]);
-    if (!held || !Array.isArray(held.entries)) return null;
-    const index = new Map(held.entries);
-    const fixtures = [...index.values()].reduce((n, list) => n + list.length, 0);
-    return { lookup: stageLookup(index), size: fixtures, index };
-  } catch {
-    return null;
-  }
+    if (held?.entries?.length) return stageIndexFrom(held.entries);
+  } catch { /* fall through to the last good index */ }
+  // A round name, once known, never degrades to null because an upstream call
+  // failed: the last index we built answers instead, in this process or on disk
+  // from before a restart.
+  const fallback = stageIndexLast.get(code) ?? readStageDisk(code);
+  return fallback?.length ? stageIndexFrom(fallback) : null;
 }
 
 async function leagueBody(provider, vendorId, def) {
