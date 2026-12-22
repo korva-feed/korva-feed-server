@@ -2750,6 +2750,27 @@ const server = http.createServer(async (req, res) => {
         });
       }
       matchDetailCache.set(id, { at: Date.now(), body });
+      // The table tab costs the app no request at all: the match payload carries
+      // the competition's table from the same resolver /api/standings uses. The
+      // resolver is normally warm from the league or day screen the reader came
+      // from, and a cold one gets a short budget here rather than making the tab
+      // ask and show "being prepared".
+      if (leagueId) {
+        try {
+          const st = await Promise.race([
+            resolveStandings({ id: leagueId, part: 'table', season: new Date().getFullYear() }),
+            sleep(1200).then(() => null),
+          ]);
+          if (st?.table?.length) {
+            body.standings = { ...(body.standings ?? {}), [leagueId]: st.table };
+            body.standingsSource = { ...(body.standingsSource ?? {}), [leagueId]: { table: st.tableSource ?? 'computed' } };
+            if (st.notes && Object.keys(st.notes).length) body.standingsNotes = { ...(body.standingsNotes ?? {}), [leagueId]: st.notes };
+            if (typeof st.tableMatches === 'number') body.standingsMatches = { ...(body.standingsMatches ?? {}), [leagueId]: st.tableMatches };
+          } else {
+            body.standingsPending = true;
+          }
+        } catch { body.standingsPending = true; }
+      }
       return send(200, applyDisplayLabels(withMonograms(body)));
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
