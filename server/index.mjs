@@ -2933,6 +2933,24 @@ async function teamProfile({ teamId, leagueId, team = null, teams = null }) {
   return raced ?? null;
 }
 
+/**
+ * Do two club names from different feeds mean the same club?
+ *
+ * The Egyptian cup is read from an Arabic source, which gives the club as "الزمالك"
+ * where the league gives "Zamalek SC" - and either side may carry a leading "نادي"
+ * or "Club". Comparing the normalised names after that prefix is dropped is what
+ * joins the two rows; nothing else about the club is inferred from the name.
+ */
+function sameClubName(a, b) {
+  const clean = (v) => normName(String(v ?? ''))
+    .replace(/^(nady|club|fc)\s+/, '')
+    .replace(/^(نادي|نادى)\s+/, '')
+    .trim();
+  const left = clean(a);
+  const right = clean(b);
+  return Boolean(left) && left === right;
+}
+
 async function buildTeamCard({ teamId, leagueId }) {
   const body = await teamLeagueBody(leagueId);
   const team = teamOf(body?.teams, teamId) ?? teamByIdTail(body?.teams, teamId);
@@ -3071,7 +3089,10 @@ async function buildTeamCard({ teamId, leagueId }) {
       if (!cupBody) continue;
       const cupIds = new Set();
       for (const [tid, t] of Object.entries(cupBody.teams ?? {})) {
-        if (nameKey && normName(t?.name?.en ?? '') === nameKey) cupIds.add(String(tid));
+        if (sameClubName(t?.name?.en, team?.name?.en)
+          || sameClubName(t?.name?.ar, team?.name?.ar)
+          || sameClubName(t?.name?.en, team?.name?.ar)
+          || sameClubName(t?.name?.ar, team?.name?.en)) cupIds.add(String(tid));
       }
       if (!cupIds.size) continue;
       const cupRows = (cupBody.matches ?? [])
