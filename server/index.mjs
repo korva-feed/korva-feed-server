@@ -89,6 +89,7 @@ import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 import { buildStageIndex, stageLookup } from './stage-join.mjs';
 import { newsItems } from './news.mjs';
 import { positionLabel, nationalityLabel, positionFromText, nationalityFromName } from './player-labels.mjs';
+import { arabicPlayerName } from './player-ar-names.mjs';
 import { createStageStore } from './stage-store.mjs';
 
 /**
@@ -1701,7 +1702,9 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
       out.rawCountryCode = raw?.country_code ?? null;
     }
     const name = pick(raw, ['name', 'full_name', 'display_name', 'fullName']);
-    out.player.name = localized(name) ?? { ar: '', en: '' };
+    const pitchName = localized(name) ?? { ar: '', en: '' };
+    const pitchAr = arabicPlayerName(pitchName.en);
+    out.player.name = pitchAr ? { ar: pitchAr, en: pitchName.en } : pitchName;
     const position = pick(raw, ['position', 'position_name', 'positionName', 'role'])
       ?? positionLabel(pick(raw, ['position_id', 'positionId']));
     if (position) out.player.position = localized(position);
@@ -1782,7 +1785,9 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
       out.message = L('بيانات اللاعب مش جاهزة دلوقتي، جرّب تاني بعد لحظات', 'The player’s details are not ready just now, try again in a moment');
     } else {
       if (debug) out.shape = Object.keys(raw);
-      out.player.name = localized(pick(raw, ['name'])) ?? { ar: '', en: '' };
+      const fdName = localized(pick(raw, ['name'])) ?? { ar: '', en: '' };
+      const fdAr = arabicPlayerName(fdName.en);
+      out.player.name = fdAr ? { ar: fdAr, en: fdName.en } : fdName;
       const positionRaw = pick(raw, ['position', 'role']);
       const position = positionFromText(positionRaw) ?? (positionRaw ? localized(positionRaw) : undefined);
       if (position) out.player.position = position;
@@ -1800,9 +1805,12 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
       const teamRaw = pick(raw, ['currentTeam']);
       if (teamRaw && typeof teamRaw === 'object') {
         const teamVendorId = pick(teamRaw, ['id']);
+        const clubEn = pick(teamRaw, ['name']) ?? '';
         out.team = {
           id: teamVendorId !== undefined ? `${leagueKey}-${teamVendorId}` : null,
-          name: localized(pick(teamRaw, ['name'])) ?? { ar: '', en: '' },
+          // The club's Arabic wherever we already know it: a card reading
+          // "Chelsea FC" beside an Arabic player name looks half-translated.
+          name: L(AR_CLUBS[normName(clubEn)] ?? clubEn, clubEn),
           crest: pick(teamRaw, ['crest']) ?? null,
           leagueName: NAMES[leagueKey] ?? null,
         };
