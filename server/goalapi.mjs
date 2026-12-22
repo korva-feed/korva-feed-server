@@ -380,12 +380,45 @@ export function hasOpenMatch(matches, now = Date.now()) {
   return (matches ?? []).some((m) => fixtureOpen(m, now));
 }
 
+/**
+ * A refusal from GOAL, with the reason the headers give.
+ *
+ * Their 429 is two different things: a burst ceiling (130 a second, 6,000 a
+ * minute) that clears on its own, or the plan's DAILY quota, which only clears at
+ * the reset. A bare "goal-api 429" cannot tell them apart, and the answer differs
+ * - wait a minute, or stop asking until tomorrow - so the headers travel with the
+ * error instead of being thrown away.
+ */
+async function refusal(res) {
+  const parts = [`goal-api ${res.status}`];
+  const type = res.headers.get('x-ratelimit-type');
+  const remaining = res.headers.get('x-ratelimit-remaining');
+  const reset = res.headers.get('x-ratelimit-reset');
+  const retryAfter = res.headers.get('retry-after');
+  let code = '';
+  try {
+    const body = await res.json();
+    code = String(body?.code ?? body?.error?.code ?? body?.error ?? body?.message ?? '').slice(0, 60);
+  } catch { /* a body we cannot read tells us nothing */ }
+  if (code) parts.push(code);
+  if (type) parts.push(`window ${type}`);
+  if (remaining !== null && remaining !== undefined) parts.push(`remaining ${remaining}`);
+  if (reset) parts.push(`reset ${reset}`);
+  if (retryAfter) parts.push(`retry-after ${retryAfter}`);
+  const err = new Error(parts.join(', '));
+  err.status = res.status;
+  err.retryable = res.status === 429;
+  const retry = Number(retryAfter);
+  if (Number.isFinite(retry) && retry > 0) err.retryAfterSeconds = retry;
+  return err;
+}
+
 async function call(path, apiKey) {
   const res = await fetch(`${GOAL_BASE}${path}`, {
     headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
     signal: vendorSignal(),
   });
-  if (!res.ok) throw new Error(`goal-api ${res.status}`);
+  if (!res.ok) throw await refusal(res);
   const body = await res.json();
   return Array.isArray(body) ? body : body.data ?? body.fixtures ?? body.response ?? [];
 }
@@ -396,7 +429,7 @@ async function callWithPagination(path, apiKey) {
     headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
     signal: vendorSignal(),
   });
-  if (!res.ok) throw new Error(`goal-api ${res.status}`);
+  if (!res.ok) throw await refusal(res);
   const body = await res.json();
   if (Array.isArray(body)) return { data: body, pagination: null };
   return {
@@ -476,20 +509,32 @@ export function createCache({ fetchFixtures: getFixtures, fetchLive: getLive, no
   const OPEN_MS = 60_000;
   const IDLE_MS = 10 * 60_000;
 
+  const inflight = new Map();
   async function fixturesFor(key, { force = false } = {}) {
     const s = state.get(key);
     const t = now();
     const ttl = s && hasOpenMatch(s.matches, t) ? OPEN_MS : IDLE_MS;
     if (!force && s && t - s.at < ttl) return s;
-    try {
-      const list = await getFixtures(key);
-      const next = { matches: list, at: t, liveAt: s?.liveAt ?? 0 };
-      state.set(key, next);
-      return next;
-    } catch (e) {
-      if (s) return s; // keep the last good fixtures
-      throw e;
-    }
+    // A second caller for the same competition waits on the first call instead
+    // of making another one. Every request counts against the plan's daily
+    // quota, so a burst of readers must not become a burst of calls.
+    const pending = inflight.get(key);
+    if (pending) return pending;
+    const run = (async () => {
+      try {
+        const list = await getFixtures(key);
+        const next = { matches: list, at: now(), liveAt: s?.liveAt ?? 0 };
+        state.set(key, next);
+        return next;
+      } catch (e) {
+        if (s) return s; // keep the last good fixtures
+        throw e;
+      } finally {
+        inflight.delete(key);
+      }
+    })();
+    inflight.set(key, run);
+    return run;
   }
 
   /** Overlay live scores on the fixtures we already hold. Never fetches a league. */
