@@ -87,7 +87,7 @@ import { espnCupBody, espnCupMatch } from './espncups.mjs';
 import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 import { buildStageIndex, stageLookup } from './stage-join.mjs';
 import { newsItems } from './news.mjs';
-import { positionLabel, nationalityLabel } from './player-labels.mjs';
+import { positionLabel, nationalityLabel, positionFromText, nationalityFromName } from './player-labels.mjs';
 
 /**
  * The gate the background warm-up uses: it waits for a slot instead of failing,
@@ -1557,10 +1557,12 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
     } else {
       if (debug) out.shape = Object.keys(raw);
       out.player.name = localized(pick(raw, ['name'])) ?? { ar: '', en: '' };
-      const position = pick(raw, ['position', 'role']);
-      if (position) out.player.position = localized(position);
-      const nat = pick(raw, ['nationality']);
-      if (nat) out.player.nationality = localized(nat);
+      const positionRaw = pick(raw, ['position', 'role']);
+      const position = positionFromText(positionRaw) ?? (positionRaw ? localized(positionRaw) : undefined);
+      if (position) out.player.position = position;
+      const natRaw = pick(raw, ['nationality']);
+      const nat = nationalityFromName(natRaw) ?? (natRaw ? localized(natRaw) : undefined);
+      if (nat) out.player.nationality = nat;
       const birth = dateOrUndef(pick(raw, ['dateOfBirth', 'birthDate']));
       if (birth) {
         out.player.birthDate = birth;

@@ -75,3 +75,43 @@ export function nationalityLabel(code) {
   const hit = COUNTRIES[key] ?? COUNTRIES[ALIASES[key]];
   return hit ? L(hit[0], hit[1]) : null;
 }
+
+/** football-data sends the position as English text; this is its Arabic. */
+const POSITIONS = {
+  'goalkeeper': ['حراسة المرمى', 'Goalkeeper'],
+  'defence': ['خط الدفاع', 'Defence'],
+  'defense': ['خط الدفاع', 'Defence'],
+  'centre-back': ['قلب الدفاع', 'Centre-back'],
+  'center-back': ['قلب الدفاع', 'Centre-back'],
+  'left-back': ['ظهير أيسر', 'Left-back'],
+  'right-back': ['ظهير أيمن', 'Right-back'],
+  'midfield': ['خط الوسط', 'Midfield'],
+  'central midfield': ['وسط الملعب', 'Central midfield'],
+  'defensive midfield': ['وسط مدافع', 'Defensive midfield'],
+  'attacking midfield': ['وسط مهاجم', 'Attacking midfield'],
+  'offence': ['الهجوم', 'Offence'],
+  'offense': ['الهجوم', 'Offence'],
+  'centre-forward': ['مهاجم صريح', 'Centre-forward'],
+  'center-forward': ['مهاجم صريح', 'Centre-forward'],
+  'left winger': ['جناح أيسر', 'Left winger'],
+  'right winger': ['جناح أيمن', 'Right winger'],
+  'forward': ['مهاجم', 'Forward'],
+};
+
+/** A position from the source's own English text, or null when unknown. */
+export function positionFromText(text) {
+  const key = String(text ?? '').trim().toLowerCase();
+  if (!key) return null;
+  const hit = POSITIONS[key];
+  return hit ? L(hit[0], hit[1]) : null;
+}
+
+/** A nationality from the source's English country name, or null. */
+export function nationalityFromName(name) {
+  const key = String(name ?? '').trim().toLowerCase();
+  if (!key) return null;
+  for (const [, [ar, en]] of Object.entries(COUNTRIES)) {
+    if (String(en).toLowerCase() === key) return L(ar, en);
+  }
+  return null;
+}
