@@ -59,10 +59,30 @@ const tokensOf = (name) => new Set(
  * the floor because "Inter" is four and shorter fragments start matching clubs
  * that have nothing to do with each other.
  */
+/**
+ * The spellings the two sources use for the same club, one pair at a time.
+ *
+ * This is not a similarity score: every entry is a pair someone checked, and it
+ * exists because these two clubs were the only sixteen fixtures the CL join could
+ * not name. PitchAPI writes Slavia Prague and Sporting CP; football-data writes
+ * Slavia Praha and Sporting Clube de Portugal. Nothing here widens the rule - a
+ * fixture still needs exactly one candidate on the date, and a pair that is not
+ * listed stays unmatched.
+ */
+const TOKEN_ALIASES = {
+  prague: ['praha'],
+  praha: ['prague'],
+  cp: ['clube', 'portugal'],
+};
+
 const tokenHit = (t, set) => {
   for (const x of set) {
     if (x === t) return true;
     if (t.length >= 4 && x.length >= 4 && (x.startsWith(t) || t.startsWith(x))) return true;
+    for (const alias of TOKEN_ALIASES[t] ?? []) {
+      if (x === alias) return true;
+      if (alias.length >= 4 && x.length >= 4 && (x.startsWith(alias) || alias.startsWith(x))) return true;
+    }
   }
   return false;
 };
