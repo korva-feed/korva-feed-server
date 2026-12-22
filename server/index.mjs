@@ -2390,7 +2390,10 @@ async function playerFromEspnLists(playerId) {
       },
       team: row.teamId ? {
         id: row.teamId,
-        name: team?.name ?? row.teamName ?? L('', ''),
+        // The list's team map can carry the id with an empty label; the row's own
+        // club name is the fallback, and the Arabic table before the Latin one.
+        name: [team?.name, row.teamName].find((n) => n && ((n.ar ?? '') !== '' || (n.en ?? '') !== ''))
+          ?? L(AR_CLUBS[normName(row.teamName?.en ?? '')] ?? (row.teamName?.en ?? ''), row.teamName?.en ?? ''),
         crest: team?.crestUrl ?? null,
         leagueName: null,
       } : null,
