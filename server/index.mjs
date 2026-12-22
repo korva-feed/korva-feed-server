@@ -2637,11 +2637,21 @@ async function pitchSeasonUpcoming({ leagueId, team }) {
     const body = await leagueBody('pitchapi', vendorId, {
       id: leagueId, name: L('', ''), country: L('', ''),
     });
-    const nameKey = normName(team?.name?.en ?? '');
-    if (!nameKey) return [];
+    // The same club is spelled differently by the two sources - "AFC Bournemouth"
+    // here, "Bournemouth" there - so a name matches when every word of the shorter
+    // one is in the longer, with at least one word of four letters or more so a
+    // single short word cannot match half a league.
+    const want = nameTokens(team?.name?.en ?? '');
+    if (!want.length) return [];
+    const sameClub = (other) => {
+      const have = nameTokens(other);
+      if (!have.length) return false;
+      const [short, long] = want.length <= have.length ? [want, have] : [have, want];
+      return short.every((w) => long.includes(w)) && short.some((w) => w.length >= 4);
+    };
     const ids = new Set();
     for (const [tid, t] of Object.entries(body?.teams ?? {})) {
-      if (normName(t?.name?.en ?? '') === nameKey) ids.add(String(tid));
+      if (sameClub(t?.name?.en ?? '')) ids.add(String(tid));
     }
     if (!ids.size) return [];
     const now = Date.now();
