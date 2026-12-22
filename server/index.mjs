@@ -1101,7 +1101,18 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
   out.logoUrl = base?.logoUrl ?? null;
 
   if (!out.table.length) out.notes.table = NO_TABLE;
-  if (out.tableSource === 'computed') out.notes.tableComputed = COMPUTED_TABLE;
+  if (out.tableSource === 'computed') {
+    // How much the computed table is actually built from: a table summed from
+    // forty results is not the same claim as one summed from four hundred, and
+    // the app can say which. Every row counts its own played matches, so the
+    // total is half the sum.
+    const played = out.table.reduce((n, r) => n + (Number(r?.played) || 0), 0);
+    const matches = Math.round(played / 2);
+    out.tableMatches = matches;
+    out.notes.tableComputed = matches
+      ? L(`الجدول محسوب من نتايج ${matches} ماتش`, `Table computed from ${matches} results in the feed`)
+      : COMPUTED_TABLE;
+  }
   if (part !== 'table' && !out.scorers.length && !out.failedScorers) out.notes.scorers = NO_SCORERS;
   // The table is there but its scorer list was refused: say come back rather
   // than telling the app this competition has none, and do not throw the table
