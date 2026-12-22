@@ -273,7 +273,20 @@ async function footballLeagueBody(id, def) {
 export function decorateCup(body) {
   const matches = [...(body?.matches ?? [])]
     .sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff));
-  const rounds = roundsFromMatches(matches);
+  let rounds = roundsFromMatches(matches);
+  // A super cup is one match, and one match carries no round: the app would draw
+  // an empty rounds list for a competition that plainly has a fixture. When the
+  // source gives no round at all, the fixtures are grouped under the
+  // competition's own name, which is true of them and claims no round number.
+  if (!rounds.length && matches.length) {
+    const league = (body?.leagues ?? [])[0] ?? {};
+    const name = league.name ?? L('المباراة', 'Match');
+    rounds = [{
+      name,
+      matches: matches.map((m) => m.id).filter(Boolean),
+      sort: 1,
+    }];
+  }
   const leagues = (body?.leagues ?? []).map((l) => ({ ...l, type: 'cup' }));
   return { ...body, leagues, rounds, cup: true };
 }

@@ -222,6 +222,35 @@ export const CUPS = [
     name: L('كأس مصر', 'Egypt Cup'), country: L('مصر', 'Egypt'),
     short: 'EC', color: '#C8102E', colorAlt: '#FFFFFF',
   },
+  // The super cups. Each is one match or a handful, so the same cup path serves
+  // them: fixtures, a team sheet and a timeline from ESPN. The ids are ESPN's own
+  // catalogue entries, read from their soccer list rather than guessed.
+  {
+    key: 'ita-super-cup', provider: 'espn', vendorId: 'ita.super_cup', id: 'ita-super-cup',
+    name: L('كأس السوبر الإيطالي', 'Italian Super Cup'), country: L('إيطاليا', 'Italy'),
+    short: 'SCI', color: '#0B1E5A', colorAlt: '#FFFFFF',
+  },
+  {
+    key: 'esp-super-cup', provider: 'espn', vendorId: 'esp.super_cup', id: 'esp-super-cup',
+    name: L('كأس السوبر الإسباني', 'Spanish Super Cup'), country: L('إسبانيا', 'Spain'),
+    short: 'SCE', color: '#C8102E', colorAlt: '#FFD100',
+  },
+  {
+    key: 'ger-super-cup', provider: 'espn', vendorId: 'ger.super_cup', id: 'ger-super-cup',
+    name: L('كأس السوبر الألماني', 'German Super Cup'), country: L('ألمانيا', 'Germany'),
+    short: 'SCG', color: '#000000', colorAlt: '#DD0000',
+  },
+  {
+    key: 'fra-super-cup', provider: 'espn', vendorId: 'fra.super_cup', id: 'fra-super-cup',
+    name: L('كأس السوبر الفرنسي', 'Trophée des Champions'), country: L('فرنسا', 'France'),
+    short: 'SCT', color: '#0B1E5A', colorAlt: '#FFFFFF',
+  },
+  {
+    // ESPN files the Community Shield under its old name, the Charity Shield.
+    key: 'eng-community-shield', provider: 'espn', vendorId: 'eng.charity', id: 'eng-community-shield',
+    name: L('درع المجتمع الإنجليزي', 'Community Shield'), country: L('إنجلترا', 'England'),
+    short: 'CS', color: '#3D195B', colorAlt: '#FFFFFF',
+  },
   {
     // ESPN carries this one as ksa.kings.cup, which is the same path the FA Cup
     // and the other domestic cups already take: fixtures, a timeline and line-ups
