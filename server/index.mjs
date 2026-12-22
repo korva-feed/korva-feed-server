@@ -3272,6 +3272,19 @@ const server = http.createServer(async (req, res) => {
             body.standingsSource = { ...(body.standingsSource ?? {}), [leagueId]: { table: st.tableSource ?? 'computed' } };
             if (st.notes && Object.keys(st.notes).length) body.standingsNotes = { ...(body.standingsNotes ?? {}), [leagueId]: st.notes };
             if (typeof st.tableMatches === 'number') body.standingsMatches = { ...(body.standingsMatches ?? {}), [leagueId]: st.tableMatches };
+          // Where the two clubs sit before kick-off. The table is already in the
+          // payload; a reader should not have to find their rows to know that this
+          // is third against eleventh. Absent when the table has no row for a club,
+          // so the app hides the field rather than printing a rank it made up.
+          const posOf = (id) => {
+            const idx = st.table.findIndex((r) => String(r?.teamId) === String(id));
+            return idx >= 0 ? (st.table[idx]?.position ?? idx + 1) : null;
+          };
+          const homePos = posOf(body.fixture?.homeId ?? body.detail?.match?.homeId);
+          const awayPos = posOf(body.fixture?.awayId ?? body.detail?.match?.awayId);
+          if (homePos !== null || awayPos !== null) {
+            body.tablePosition = { [leagueId]: { home: homePos, away: awayPos } };
+          }
           } else {
             body.standingsPending = true;
           }
