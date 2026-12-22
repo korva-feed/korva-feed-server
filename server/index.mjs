@@ -78,7 +78,6 @@ import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { clubInfobox, articleTitleFor } from './wiki-infobox.mjs';
-import { fetch365ScorersPaced, SCORES365_EGYPT } from './scores365.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
 import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById, isPlaceholderName } from './goalapi.mjs';
@@ -1116,59 +1115,6 @@ let egyptLastError = null;
 const egyptLastTry = { at: 0, ok: false };
 const EGYPT_TTL = 6 * 60 * 60_000;
 
-/**
- * Egypt's scorer list, from 365Scores, and from nothing else.
- *
- * The official source publishes the top four and the page that prints the whole
- * season refuses this server. This feed answers with the season's list in Arabic -
- * name, club, position, goals, assists, penalties - so the Egyptian tab is one
- * source's list, published whole, never a blend of two sources' numbers.
- */
-const EGYPT_365_TTL = 6 * 60 * 60_000;
-async function egyptScorers365(teams, { competitionId = SCORES365_EGYPT.league, name = 'league' } = {}) {
-  const season = new Date().getFullYear();
-  const key = `scorers365:v1:${name}:${season}`;
-  const stored = await stageStore?.read(key).catch(() => null);
-  const storedAt = stored?.updatedAt ? Date.parse(stored.updatedAt) : 0;
-  const fresh = stored?.body?.scorers?.length && Date.now() - storedAt < EGYPT_365_TTL;
-  let rows = fresh ? stored.body.scorers : null;
-  if (!rows) {
-    rows = await fetch365ScorersPaced({ competitionId });
-    if (rows?.length) stageStore?.write(key, { scorers: rows }).catch((e) => console.warn('[365] store failed:', String(e?.message ?? e)));
-  }
-  if (!rows?.length) return stored?.body?.scorers ?? [];
-  // The club the app already draws, matched on the Arabic name it holds.
-  const pool = Object.values(teams ?? {});
-  const norm = (v) => normName(String(v ?? ''));
-  return rows.map((r) => {
-    const want = norm(r.teamName?.ar);
-    const hit = want ? pool.filter((t) => norm(t?.name?.ar) === want) : [];
-    return { ...r, teamId: hit.length === 1 ? hit[0].id : null };
-  });
-}
-
-/**
- * The Egyptian cup's scorer list, from the same feed the league's comes from.
- *
- * One source for all Egyptian data: the cup is read from 365Scores' own competition
- * (553) and never from a second source. The Super Cup has no statistics in that feed
- * at all, so it stays honestly empty rather than borrowing the league's list.
- */
-async function attachEgyptCupScorers(body, cupId) {
-  if (cupId !== 'egy-cup') return body;
-  try {
-    const rows = await egyptScorers365(body?.teams ?? {}, { competitionId: SCORES365_EGYPT.cup, name: 'cup' });
-    if (!rows.length) return body;
-    return {
-      ...body,
-      scorers: { ...(body.scorers ?? {}), [cupId]: rows },
-      scorersSource: { ...(body.scorersSource ?? {}), [cupId]: '365scores' },
-    };
-  } catch (e) {
-    return { ...body, egyptScorersError: String(e?.message ?? e) };
-  }
-}
-
 async function filgoalScorersFor(teams) {
   const stored = await stageStore?.read(EGYPT_KEY).catch(() => null);
   const storedAt = stored?.updatedAt ? Date.parse(stored.updatedAt) : 0;
@@ -1460,27 +1406,25 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
     }
   }
 
-  // Egypt: one source, and it is 365Scores. The list is published whole - never the
-  // official four merged with anything - because a list assembled from two sources is
-  // worse than either. If the feed cannot be read the last stored list answers.
-  if (part !== 'table' && /^(pa-|go-)?egy$/.test(String(id ?? '').trim())) {
+  // Egypt last: the official list first, then the page that publishes it. The page
+  // that prints the whole season refuses this server, so the official top four is
+  // what Egypt has, and it says so (the partial flag is set below).
+  if (part !== 'table' && (out.scorers?.length ?? 0) < 10 && /^(pa-|go-)?egy$/.test(String(id ?? '').trim())) {
     try {
-      const rows = await egyptScorers365(teams);
-      if (rows?.length) {
+      const rows = await filgoalScorersFor(teams);
+      out.notes.scorersSource = {
+        source: egyptLastError ? 'filgoal.com' : 'yallakora.com',
+        rows: rows?.length ?? 0,
+        ...(egyptLastError ? { yallakoraError: egyptLastError } : {}),
+      };
+      if (egyptLastError) out.egyptScorersError = egyptLastError;
+      if ((rows?.length ?? 0) > (out.scorers?.length ?? 0)) {
         out.scorers = rows;
-        out.scorersSource = '365scores';
+        out.scorersSource = egyptLastError ? 'filgoal.com' : 'yallakora.com';
         out.failedScorers = false;
-        out.notes.scorersSource = {
-          source: '365scores.com',
-          rows: rows.length,
-          // On record, not hidden: this one figure differs from the official list
-          // (6 there, 5 here), and the owner chose this source's numbers whole.
-          discrepancies: [{ player: 'صلاح محسن', official: 6, here: rows.find((r) => /صلاح محسن/.test(r?.name?.ar ?? ''))?.goals ?? null }],
-        };
       }
     } catch (e) {
-      errors.push(`365scores scorers: ${String(e?.message ?? e)}`);
-      out.egyptScorersError = String(e?.message ?? e);
+      errors.push(`filgoal scorers: ${String(e?.message ?? e)}`);
     }
   }
 
@@ -1845,16 +1789,15 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   const egyptShort = (result?.scorers?.length ?? 0) < 10;
   if (egyptShort && String(targetId ?? id ?? '').replace(/^(pa|go)-/, '').trim() === 'egy') {
     try {
-      const rows = await Promise.race([egyptScorers365(body.teams ?? {}), sleep(4000).then(() => null)]);
+      const rows = await Promise.race([filgoalScorersFor(body.teams ?? {}), sleep(4000).then(() => null)]);
       if (rows?.length > (result?.scorers?.length ?? 0)) {
         result = {
           ...(result ?? { table: [], teams: {}, notes: {} }),
           scorers: rows,
-          scorersSource: '365scores',
+          scorersSource: egyptLastError ? 'filgoal.com' : 'yallakora.com',
           // The list says where it came from and, when it is the short one, why the
           // fuller page could not be read - on the payload, not only in the logs.
           ...(egyptLastError ? { egyptScorersError: egyptLastError } : {}),
-          notes: { scorersSource: { source: '365scores.com', rows: rows.length } },
         };
       }
     } catch (e) {
@@ -1873,13 +1816,11 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   const scorers = { ...(body.scorers ?? {}) };
   if (result.table?.length) for (const k of keys) standings[k] = result.table;
   if (result.scorers?.length) for (const k of keys) scorers[k] = result.scorers;
-  // Egypt's list arrives whole from one source, so it is no longer marked partial.
-  const egyptComplete = String(id ?? '').replace(/^(pa-|go-)/, '') === 'egy'
-    && result.scorersSource === '365scores' && (result.scorers?.length ?? 0) >= 10;
+
   // A list the source publishes as a short one is marked as partial, so the screen
   // can say so instead of drawing four rows as if they were the whole season.
   const partialScorers = {};
-  if (!egyptComplete && String(id ?? '').replace(/^(pa-|go-)/, '') === 'egy' && (result.scorers?.length ?? 0) < 10) {
+  if (String(id ?? '').replace(/^(pa-|go-)/, '') === 'egy' && (result.scorers?.length ?? 0) < 10) {
     for (const k of keys) partialScorers[k] = true;
   }
   const teamsMerged = { ...(body.teams ?? {}), ...(result.teams ?? {}) };
@@ -1908,8 +1849,7 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   if (result.notes && Object.keys(result.notes).length) {
     filled.standingsNotes = { ...(body.standingsNotes ?? {}), [leagueId]: result.notes };
   }
-  // Which source answered, on the payload itself: the app prints it, and the reader
-  // can tell a 365Scores list from anything else without knowing our internals.
+  // Which source answered, on the payload itself: the app prints it beside the list.
   if (result.scorersSource && result.scorersSource !== 'none') {
     filled.scorersSource = { ...(body.scorersSource ?? {}), [leagueId]: result.scorersSource };
   }
@@ -3552,7 +3492,7 @@ const server = http.createServer(async (req, res) => {
     const cup = cupOf({ id: rawId, provider, vendorId });
     if (cup && (cup.provider === 'espn' || cup.provider === 'koorayoum' || cup.provider === 'none')) {
       try {
-        return send(200, applyDisplayLabels(withMonograms(await attachEgyptCupScorers(await cupLeagueBody(cup), cup.id))));
+        return send(200, applyDisplayLabels(withMonograms(await cupLeagueBody(cup))));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         return send(502, { error: message });
@@ -3565,8 +3505,7 @@ const server = http.createServer(async (req, res) => {
       if (!KEY) return send(503, { error: 'server has no FOOTBALL_DATA_KEY configured' });
       try {
         const body = await footballLeagueBody(vendorId, def);
-        const cupDef = cupOf({ id: rawId, provider, vendorId });
-        if (cupDef) return send(200, decorateCup(await attachEgyptCupScorers(body, cupDef.id)));
+        if (cupOf({ id: rawId, provider, vendorId })) return send(200, decorateCup(body));
         return send(200, await withLeagueStandings(body, { id: rawId, provider, vendorId }));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
@@ -3577,24 +3516,6 @@ const server = http.createServer(async (req, res) => {
     const hit = leagueCache.get(`${provider}:${vendorId}`);
     try {
       const body = await leagueBody(provider, vendorId, def, { debug: url.searchParams.get('debug') === '1' });
-      // A preview, not a switch: the Egyptian scorers come from 365Scores only when the
-      // caller asks for them, so the official four rows stay the published answer until
-      // the owner has seen both lists side by side.
-      if (url.searchParams.get('scorers') === '365' && /^(pa-|go-)?egy$/.test(rawId.trim())) {
-        try {
-          const rows = await fetch365ScorersPaced({});
-          if (rows.length) {
-            const keys = Object.keys(body?.scorers ?? {});
-            const scorers = { ...(body.scorers ?? {}) };
-            for (const k of keys.length ? keys : [rawId]) scorers[k] = rows;
-            body.scorers = scorers;
-            body.scorersSource = '365scores';
-            body.scorersPreview = { source: '365scores.com', rows: rows.length };
-          }
-        } catch (e) {
-          body.scorersPreviewError = String(e?.message ?? e);
-        }
-      }
       // The app reads this payload's standings[leagueId] and scorers[leagueId]
       // as its fallback for the table tab, so they are filled here from the same
       // resolver /api/standings answers with - not left as empty arrays.
