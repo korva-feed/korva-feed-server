@@ -170,6 +170,11 @@ export function mapFdScorers(code, payload, teams, country = L('', '')) {
         crestUrl: team.crest ?? team.crestURI ?? undefined, glyph: Object.keys(teams).length,
       });
     }
+    // The provider's own position word ("Offence", "Midfield", "Centre-Forward"),
+    // passed through as it sent it. It is not translated here: the app labels it,
+    // and a word we do not recognise is left as the provider wrote it rather than
+    // mapped onto a guess.
+    const position = player.position ?? s?.position ?? null;
     scorers.push({
       playerId: `${code}-p${player.id ?? normName(name)}`,
       name: L(name, name),
@@ -177,6 +182,8 @@ export function mapFdScorers(code, payload, teams, country = L('', '')) {
       goals: num(s.goals) ?? 0,
       assists: num(s.assists) ?? 0,
       apps: num(s.playedMatches) ?? 0,
+      ...(position ? { position } : {}),
+      ...(player.shirtNumber !== undefined && player.shirtNumber !== null ? { shirtNumber: num(player.shirtNumber) } : {}),
     });
   }
   return scorers;

@@ -1060,7 +1060,7 @@ async function standingsScorers(cand, season, teams, force) {
       if (cand.provider === 'football-data') {
         const code = cand.code ?? CODES[cand.key];
         await fdGate();
-        const body = await get(`/competitions/${code}/scorers?season=${season}&limit=20`);
+        const body = await get(`/competitions/${code}/scorers?season=${season}&limit=50`);
         const scorers = mapFdScorers(cand.key, body, own, cand.country);
         // The provider's own answer travels with ours: if its shape changes, the
         // list can be re-normalised without spending another request on it.
