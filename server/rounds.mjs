@@ -151,6 +151,12 @@ export function roundFromText(text) {
 export function roundFields({ stage = null, matchday = null, round = null } = {}) {
   const fromStage = roundFromStage(stage, matchday);
   if (fromStage) return fromStage;
+  // A league has no stage, only a matchday: the same heading and the same place
+  // in the order, so a league tab can group and sort by the same two fields.
+  const day = Number(matchday);
+  if (!fold(stage) && Number.isFinite(day) && day > 0) {
+    return { roundName: L(`الجولة ${day}`, `Matchday ${day}`), roundSort: 100 + day };
+  }
   const text = typeof round === 'string'
     ? round
     : round?.en ?? round?.ar ?? '';

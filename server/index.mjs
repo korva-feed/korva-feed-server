@@ -1442,9 +1442,9 @@ async function teamIdentity(teamId, leagueId) {
 }
 
 /** W/D/L from finished matches, for a club whose table has no form string. */
-function formFromMatches(matches, teamId) {
+function formFromMatches(matches, ids) {
   return matches.slice(0, 5).reverse().map((m) => {
-    const home = m.homeId === teamId;
+    const home = ids.has(String(m.homeId));
     const us = home ? m.homeScore : m.awayScore;
     const them = home ? m.awayScore : m.homeScore;
     if (us === null || us === undefined || them === null || them === undefined) return null;
@@ -1457,7 +1457,16 @@ async function buildTeamCard({ teamId, leagueId }) {
   const team = teamOf(body?.teams, teamId);
   if (!team) return null;
   const league = body?.leagues?.[0] ?? null;
-  const matches = (body.matches ?? []).filter((m) => m.homeId === teamId || m.awayId === teamId);
+  // One club can hold two ids in the same body: the Egyptian and Saudi feeds
+  // carry a GOAL id for the club and a PitchAPI id for the same club in its
+  // fixtures, so a card asked for by either id has to find the other. The name
+  // is the only thing the two rows agree on.
+  const nameKey = normName(team?.name?.en ?? '');
+  const ids = new Set([String(teamId)]);
+  for (const [tid, t] of Object.entries(body?.teams ?? {})) {
+    if (nameKey && normName(t?.name?.en ?? '') === nameKey) ids.add(String(tid));
+  }
+  const matches = (body.matches ?? []).filter((m) => ids.has(String(m.homeId)) || ids.has(String(m.awayId)));
   const now = Date.now();
   const byKick = (a, b) => Date.parse(a.kickoff ?? 0) - Date.parse(b.kickoff ?? 0);
   const next = matches
@@ -1471,14 +1480,14 @@ async function buildTeamCard({ teamId, leagueId }) {
     return Array.isArray(rows) ? rows : [];
   };
   const rows = tableOf(leagueId);
-  const idx = rows.findIndex((r) => String(r?.teamId) === String(teamId));
+  const idx = rows.findIndex((r) => ids.has(String(r?.teamId)));
   const row = idx >= 0 ? rows[idx] : null;
   const standing = row
     ? {
       rank: row.position ?? idx + 1,
       played: row.played ?? 0,
       points: row.points ?? 0,
-      form: (Array.isArray(row.form) && row.form.length ? row.form : formFromMatches(finished, teamId)).slice(-5),
+      form: (Array.isArray(row.form) && row.form.length ? row.form : formFromMatches(finished, ids)).slice(-5),
     }
     : null;
 
@@ -1488,7 +1497,7 @@ async function buildTeamCard({ teamId, leagueId }) {
     return Array.isArray(list) ? list : [];
   };
   const topScorers = scorersOf(leagueId)
-    .filter((r) => String(r?.teamId) === String(teamId))
+    .filter((r) => ids.has(String(r?.teamId)))
     .sort((a, b) => (b.goals ?? 0) - (a.goals ?? 0))
     .slice(0, 5)
     .map((r) => ({ playerId: r.playerId ?? null, name: r.name ?? L('', ''), goals: r.goals ?? 0 }));
