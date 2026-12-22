@@ -1812,6 +1812,12 @@ async function playerCard({ playerId, leagueId, debug = false }) {
   const key = `${leagueId}|${playerId}|${debug ? 'd' : ''}`;
   const card = await playerCache.get(key, async () => (await buildPlayerCard({ playerId, leagueId, debug })) ?? { missing: true });
   if (!card || card.missing) return null;
+  // A partial answer is a miss, and a miss must not be kept for a month: the
+  // player cache holds one decision per player per month, misses included, so a
+  // card built before the id was understood would still be served long after the
+  // fix. Partial cards are not kept at all; the branch that produces them does
+  // no vendor call, so asking again costs nothing.
+  if (card.partial) playerCache._state?.delete(key);
   return card;
 }
 
