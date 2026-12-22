@@ -308,7 +308,8 @@ async function clStageOf() {
       sleep(4000).then(() => null),
     ]);
     if (!held || !Array.isArray(held.entries)) return null;
-    return { lookup: stageLookup(new Map(held.entries)), size: held.entries.length };
+    const index = new Map(held.entries);
+    return { lookup: stageLookup(index), size: index.size, index };
   } catch {
     return null;
   }
@@ -326,6 +327,7 @@ async function leagueBody(provider, vendorId, def) {
       // Only the competition we have a stage source for.
       stageOf: stage?.lookup ?? null,
       stageIndexSize: stage?.size ?? null,
+      stageIndex: stage?.index ?? null,
     });
     body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: part.standings }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'pitchapi', ...(part.roundStats ? { roundStats: part.roundStats } : {}) };
   } else if (provider === 'goalapi') {

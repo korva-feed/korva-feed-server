@@ -76,3 +76,21 @@ export function stageLookup(index) {
     return hit && (hit.stage || hit.matchday) ? hit : null;
   };
 }
+
+/**
+ * Why one fixture did not match: the keys the index holds for that same date,
+ * and the two club keys we looked for. Diagnostic only - it names nothing.
+ */
+export function diagnoseMiss(index, { kickoff, homeName, awayName } = {}) {
+  const day = dayOf(kickoff);
+  const home = clubKey(homeName);
+  const away = clubKey(awayName);
+  const sameDate = [];
+  if (index && day) {
+    for (const key of index.keys()) {
+      if (key.startsWith(`${day}|`)) sameDate.push(key.slice(day.length + 1));
+      if (sameDate.length >= 5) break;
+    }
+  }
+  return { day, home, away, sameDate };
+}

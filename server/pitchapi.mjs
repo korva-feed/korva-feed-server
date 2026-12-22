@@ -5,6 +5,7 @@ import { unwrapList } from './unwrap.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { roundLabel, matchdayLabel } from './cups.mjs';
 import { roundFields } from './rounds.mjs';
+import { diagnoseMiss } from './stage-join.mjs';
 
 /**
  * PitchAPI adapter (https://api.pitchapi.dev).
@@ -213,11 +214,13 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
       } catch { stageInfo = null; }
       if (stageInfo) joined += 1; else {
         unjoined += 1;
-        if (unjoinedSample.length < 6) {
+        if (unjoinedSample.length < 3) {
+          const ko = new Date(kickoff).toISOString();
+          const home = teams[homeId]?.name?.en ?? m.home_team?.name ?? '';
+          const away = teams[awayId]?.name?.en ?? m.away_team?.name ?? '';
           unjoinedSample.push({
-            ko: new Date(kickoff).toISOString().slice(0, 10),
-            home: teams[homeId]?.name?.en ?? m.home_team?.name ?? '',
-            away: teams[awayId]?.name?.en ?? m.away_team?.name ?? '',
+            ko: ko.slice(0, 10), home, away,
+            ...(options.stageIndex ? { why: diagnoseMiss(options.stageIndex, { kickoff: ko, homeName: home, awayName: away }) } : {}),
           });
         }
       }
