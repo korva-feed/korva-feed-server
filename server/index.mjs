@@ -1777,6 +1777,10 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
     } catch (e) {
       const message = String(e?.message ?? e);
       if (debug) out.fetchError = message;
+      // A player the source does not have is a 404, not a temporary failure: the
+      // app has an honest sentence for "not in the feed", and it is unreachable
+      // while a missing player arrives as "try again shortly".
+      if (/\b404\b/.test(message)) return null;
       if (!/\b429\b|timed out|fetch failed/i.test(message)) throw e;
     }
     if (debug) out.fetchReturned = raw === null ? 'null' : raw === undefined ? 'undefined' : typeof raw;
