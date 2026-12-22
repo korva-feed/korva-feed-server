@@ -272,6 +272,7 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
     fields: [...roundishKeys],
     fixtureKeys: [...fixtureKeys].sort(),
     ...(options.stageOf ? { joined, unjoined, unjoinedSample, stageIndexSize: options.stageIndexSize ?? null } : {}),
+    ...(options.stageDiag ? { stageDiag: options.stageDiag } : {}),
   };
   return { league, teams, matches, details, standings, roundStats };
 }

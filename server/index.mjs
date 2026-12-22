@@ -378,6 +378,8 @@ function stageEntriesNow(code) {
 
 /** A refresh in flight per competition, so a burst of requests starts one call. */
 const stageWarming = new Set();
+/** What the last season fetch did, so a failure is visible in the payload. */
+const stageDiag = new Map();
 
 /**
  * The stage index for a competition, answered from what we hold.
@@ -395,13 +397,23 @@ async function stageIndexOf(pitchId) {
   if (!stageWarming.has(code)) {
     stageWarming.add(code);
     stageIndexCache.get(`${code}|${new Date().getFullYear()}`, async () => {
-      const body = await get(`/competitions/${code}/matches?season=${new Date().getFullYear()}`);
-      const fresh = [...buildStageIndex(body?.matches ?? [])];
-      if (fresh.length) {
-        stageIndexLast.set(code, fresh);
-        writeStageDisk(code, fresh);
+      try {
+        const body = await get(`/competitions/${code}/matches?season=${new Date().getFullYear()}`);
+        const fixtures = Array.isArray(body?.matches) ? body.matches : [];
+        const fresh = [...buildStageIndex(fixtures)];
+        stageDiag.set(code, {
+          at: new Date().toISOString(), ok: true, fixtures: fixtures.length, entries: fresh.length,
+          keys: Object.keys(body ?? {}).slice(0, 8),
+        });
+        if (fresh.length) {
+          stageIndexLast.set(code, fresh);
+          writeStageDisk(code, fresh);
+        }
+        return { entries: fresh };
+      } catch (e) {
+        stageDiag.set(code, { at: new Date().toISOString(), ok: false, error: String(e?.message ?? e) });
+        throw e;
       }
-      return { entries: fresh };
     }).catch(() => {}).finally(() => stageWarming.delete(code));
   }
   return entries?.length ? stageIndexFrom(entries) : null;
@@ -420,6 +432,7 @@ async function leagueBody(provider, vendorId, def) {
       stageOf: stage?.lookup ?? null,
       stageIndexSize: stage?.size ?? null,
       stageIndex: stage?.index ?? null,
+      stageDiag: stageDiag.get(String(vendorId)) ?? null,
     });
     body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: part.standings }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'pitchapi', ...(part.roundStats ? { roundStats: part.roundStats } : {}) };
   } else if (provider === 'goalapi') {
