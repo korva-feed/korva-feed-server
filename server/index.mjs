@@ -3625,6 +3625,22 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (url.pathname === '/api/egypt-agg') {
+    // How far Egypt's summed scorer table has got: matches read, matches expected, and
+    // how many players the totals hold. Read-only, and the only way to watch the crawl
+    // without the server's logs.
+    const state = await readEgyptAgg().catch(() => null);
+    if (!state) return send(200, { started: false });
+    return send(200, {
+      started: true,
+      matchesDone: state.done?.length ?? 0,
+      matchesExpected: state.expected ?? 0,
+      complete: (state.done?.length ?? 0) >= (state.expected ?? 0) && (state.expected ?? 0) > 0,
+      players: Object.keys(state.totals ?? {}).length,
+      updatedAt: state.updatedAt ?? null,
+    });
+  }
+
   if (url.pathname === '/api/day') {
     const date = url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return send(400, { error: 'date must be YYYY-MM-DD' });
