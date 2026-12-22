@@ -3000,6 +3000,38 @@ async function warmFinishedDetails({ days = 2, cap = 20, dayGapMs = 70_000, gapM
   console.log(`[warm] match cache: ${built} finished matches prebuilt of ${ids.size} seen`);
   return built;
 }
+/**
+ * The eight competitions the app opens, filled one at a time after boot.
+ *
+ * Seven seconds between them keeps the shared football-data budget under its
+ * cap while the warm pass runs behind the listener, so a reader arriving in the
+ * middle is served from memory or the database rather than refused.
+ */
+const SCORER_WARM = [
+  { id: 'pl', provider: 'football-data', vendorId: 'pl' },
+  { id: 'pd', provider: 'football-data', vendorId: 'pd' },
+  { id: 'bl1', provider: 'football-data', vendorId: 'bl1' },
+  { id: 'fl1', provider: 'football-data', vendorId: 'fl1' },
+  { id: 'cl', provider: 'football-data', vendorId: 'cl' },
+  { id: 'pa-egy', provider: 'pitchapi', vendorId: 'l_46aZMC' },
+  { id: 'pa-ksa', provider: 'pitchapi', vendorId: 'l_0Lpz1f' },
+  { id: 'pa-l_0bfbkO', provider: 'pitchapi', vendorId: 'l_0bfbkO' },
+];
+
+async function warmScorers() {
+  const season = new Date().getFullYear();
+  let filled = 0;
+  for (const c of SCORER_WARM) {
+    try {
+      const res = await resolveStandings({ ...c, part: 'scorers', season, teams: {} });
+      if (res?.scorers?.length) filled += 1;
+    } catch { /* a competition that refuses is tried again on the next boot */ }
+    await sleep(7000);
+  }
+  console.log(`[warm] scorers: ${filled} of ${SCORER_WARM.length} competitions filled`);
+  return filled;
+}
+
 server.listen(PORT, () => {
   console.log(`vortex feed server on :${PORT} (vendor key ${KEY ? 'set' : 'NOT set'})`);
   // Behind the listen: the server answers immediately, the warm-up follows.
@@ -3009,4 +3041,10 @@ server.listen(PORT, () => {
   // Faces first: the first reader of a scorers list must not be the one paying
   // for twenty Wikipedia lookups.
   warmScorerPhotoCache().catch((e) => console.warn('[warm] portraits failed:', e?.message ?? e));
+  // Then the scorers themselves, one competition at a time. Each fill costs a
+  // football-data request against an account budget of ten a minute, so a cold
+  // start that asked for all eight at once answered with empty lists for most of
+  // them. Paced here, they are all in memory and in the database a minute after
+  // boot, and a reader never sees the cold state.
+  setTimeout(() => { warmScorers().catch((e) => console.warn('[warm] scorers failed:', e?.message ?? e)); }, 5000);
 });
