@@ -217,7 +217,7 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
       } catch { stageInfo = null; }
       if (stageInfo) joined += 1; else {
         unjoined += 1;
-        if (unjoinedSample.length < 3) {
+        if (unjoinedSample.length < (options.unjoinedCap ?? 3)) {
           const ko = new Date(kickoff).toISOString();
           const home = teams[homeId]?.name?.en ?? m.home_team?.name ?? '';
           const away = teams[awayId]?.name?.en ?? m.away_team?.name ?? '';

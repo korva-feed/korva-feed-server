@@ -525,7 +525,7 @@ function warmStageIndexes() {
   });
 }
 
-async function leagueBody(provider, vendorId, def) {
+async function leagueBody(provider, vendorId, def, opts = {}) {
   const key = `${provider}:${vendorId}`;
   const hit = leagueCache.get(key);
   if (hit && Date.now() - hit.at < 5 * 60_000) return hit.body;
@@ -541,6 +541,10 @@ async function leagueBody(provider, vendorId, def) {
       stageIndexSize: stage?.size ?? null,
       stageIndex: stage?.index ?? null,
       stageDiag: stageDiag.get(String(vendorId)) ?? null,
+      // The list of fixtures the join could not name is diagnostic: three is
+      // enough for a payload, and all of them when someone asks with debug=1 to
+      // build the alias table from real names instead of guesses.
+      unjoinedCap: opts.debug ? 40 : 3,
     });
     body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: part.standings }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'pitchapi', ...(part.roundStats ? { roundStats: part.roundStats } : {}) };
   } else if (provider === 'goalapi') {
@@ -2319,7 +2323,7 @@ const server = http.createServer(async (req, res) => {
     }
     const hit = leagueCache.get(`${provider}:${vendorId}`);
     try {
-      const body = await leagueBody(provider, vendorId, def);
+      const body = await leagueBody(provider, vendorId, def, { debug: url.searchParams.get('debug') === '1' });
       // The app reads this payload's standings[leagueId] and scorers[leagueId]
       // as its fallback for the table tab, so they are filled here from the same
       // resolver /api/standings answers with - not left as empty arrays.
