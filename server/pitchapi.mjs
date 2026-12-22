@@ -203,7 +203,6 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
     const round = roundLabel(m.round ?? m.stage ?? m.group ?? m.stage_name)
       ?? matchdayLabel(m.matchday)
       ?? L('', '');
-    if (round.en || round.ar) roundCount += 1;
     // This provider sends no round at all, so a competition whose stages we can
     // read from football-data gets its heading from that join. Unmatched stays
     // null: a wrong heading is worse than none.
@@ -230,6 +229,14 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
       }
     }
     const roundInfo = stageInfo ? roundFields({ stage: stageInfo.stage, matchday: stageInfo.matchday }) : null;
+    // `round` is the heading the screen draws; the join fills roundName. A
+    // fixture the join named has to carry the same words in both, or the payload
+    // reports it as named while the app still shows nothing under it.
+    if (roundInfo?.roundName && !round.ar && !round.en) {
+      round.ar = roundInfo.roundName.ar;
+      round.en = roundInfo.roundName.en;
+    }
+    if (round.en || round.ar) roundCount += 1;
     matches.push({
       id: `pa-${def.key}-${m.id}`, leagueId, homeId, awayId,
       kickoff: new Date(kickoff).toISOString(), status,
