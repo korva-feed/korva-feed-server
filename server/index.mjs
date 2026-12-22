@@ -66,6 +66,7 @@ import { buildPitchDataset, createCache, fetchPitchLeague } from './pitchapi.mjs
 import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goalFixtures, fetchLive as goalLive } from './goalapi.mjs';
 import { pitchSaudiPart } from './ksa-fallback.mjs';
 import { tifoScorersFor } from './tifo.mjs';
+import { fetchEspnScorers } from './espn-leaders.mjs';
 import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
@@ -106,7 +107,7 @@ import { buildEspnTimeline, createEspnCache, fetchScoreboard, fetchSummary, pick
 import { fdFixtureHint, rememberDayFixtures } from './fd-hints.mjs';
 import { fdNoteRateLimit } from './fd-gate.mjs';
 import { createLiveHub, minuteFor } from './live.mjs';
-import { createPitchDetailCache, createPitchSeasonCache } from './pitchdetail.mjs';
+import { createPitchDetailCache, createPitchSeasonCache, nameTokens } from './pitchdetail.mjs';
 import { findScorerPhoto, fetchCredits, creditComplete } from './scorer-photos.mjs';
 import { findArabicName } from './player-names.mjs';
 import { ESPN_TABLE_LEAGUES, fetchEspnStandings, mapEspnTable } from './espn-standings.mjs';
@@ -448,6 +449,37 @@ function persistScorerPhotos() {
     stageStore.write(SCORER_PHOTO_KEY, body).catch(() => {});
   }, 1500);
   photoFlushTimer.unref?.();
+}
+
+const PLAYER_AR_KEY = 'player-ar-names:v1';
+let arFlushTimer = null;
+
+/** The Arabic name decisions, kept where a deploy cannot wipe them. */
+function persistPlayerArabicNames() {
+  if (!stageStore || arFlushTimer) return;
+  arFlushTimer = setTimeout(() => {
+    arFlushTimer = null;
+    const body = {};
+    for (const [k, v] of playerNameCache) body[k] = v;
+    stageStore.write(PLAYER_AR_KEY, body).catch((e) => console.warn('[ar-names] store failed:', String(e?.message ?? e)));
+  }, 1500);
+  arFlushTimer.unref?.();
+}
+
+async function warmPlayerArabicNames() {
+  if (!stageStore) return 0;
+  const row = await Promise.race([stageStore.read(PLAYER_AR_KEY), sleep(2500).then(() => null)]).catch(() => null);
+  const body = row?.body;
+  if (!body || typeof body !== 'object') return 0;
+  let restored = 0;
+  for (const [k, v] of Object.entries(body)) {
+    if (!v || typeof v !== 'object' || !('ar' in v)) continue;
+    if (playerNameCache.has(k)) continue;
+    playerNameCache.set(k, v);
+    restored += 1;
+  }
+  console.log(`[warm] arabic player names: ${restored} restored`);
+  return restored;
 }
 
 async function warmScorerPhotoCache() {
@@ -965,6 +997,7 @@ async function attachScorerPhotos(scorers, teams) {
     }
   });
   const withPhoto = rows.filter((r) => r.photo);
+  persistPlayerArabicNames();
   if (!withPhoto.length) { persistScorerPhotos(); return rows; }
   const credits = await fetchCredits(withPhoto.map((r) => r.photo));
   persistScorerPhotos();
@@ -1017,7 +1050,9 @@ async function standingsScorers(cand, season, teams, force) {
         await fdGate();
         const body = await get(`/competitions/${code}/scorers?season=${season}&limit=20`);
         const scorers = mapFdScorers(cand.key, body, own, cand.country);
-        result = { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official' };
+        // The provider's own answer travels with ours: if its shape changes, the
+        // list can be re-normalised without spending another request on it.
+        result = { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official', raw: body };
       } else {
         const raw = await fetchGoalTopScorers(cand.vendorId, GOAL_KEY);
         const scorers = mapGoalScorers(cand.key, raw, own, cand.country);
@@ -1045,6 +1080,55 @@ async function standingsScorers(cand, season, teams, force) {
  * fills its own standings[leagueId] and scorers[leagueId] from it, so the tab
  * shows one table whichever of the two the app read first.
  * ------------------------------------------------------------------ */
+
+/** The ESPN competition slug for the leagues the app shows, by app key. */
+const ESPN_SCORER_SLUGS = {
+  ksa: 'ksa.1', pl: 'eng.1', pd: 'esp.1', bl1: 'ger.1', fl1: 'fra.1', cl: 'uefa.champions',
+};
+
+/**
+ * ESPN's leaders, pointed at the app's own clubs.
+ *
+ * A row whose club cannot be matched to one of ours keeps the club name ESPN
+ * sent and no teamId, so the name is right even when the link is missing, rather
+ * than a row pointing at a club nobody has heard of.
+ */
+async function espnScorersFor(appKey, teams) {
+  const slug = ESPN_SCORER_SLUGS[String(appKey ?? '')];
+  if (!slug) return null;
+  const season = new Date().getFullYear();
+  const dbKey = `scorers:v1:espn:${slug}:${season}`;
+  const stored = await stageStore?.read(dbKey).catch(() => null);
+  if (stored?.body?.scorers?.length) {
+    return { scorers: stored.body.scorers, teams: stored.body.teams ?? {}, durable: true };
+  }
+  try {
+    const rows = await fetchEspnScorers({ slug, season, limit: 20 });
+    if (!rows?.length) return null;
+    const pool = Object.values(teams ?? {});
+    const mapped = rows.map((r) => {
+      const want = nameTokens(r.teamName);
+      const hit = want.length
+        ? pool.filter((t) => { const have = nameTokens(t?.name?.en); return want.every((w) => have.includes(w)); })
+        : [];
+      return {
+        playerId: `espn-p${r.espnAthleteId}`,
+        name: { ar: '', en: r.name },
+        teamId: hit.length === 1 ? hit[0].id : null,
+        teamName: r.teamName ? { ar: '', en: r.teamName } : null,
+        goals: r.goals,
+        assists: r.assists,
+        apps: null,
+        photoUrl: null,
+      };
+    });
+    const scorers = await attachScorerPhotos(mapped, teams);
+    stageStore?.write(dbKey, { scorers, teams: {} }).catch((e) => console.warn(`[scorers] store ${dbKey} failed:`, String(e?.message ?? e)));
+    return { scorers };
+  } catch (e) {
+    return { scorers: [], error: String(e?.message ?? e) };
+  }
+}
 
 /** football-data's clubs for one competition, from the dataset already built. */
 function datasetTeamsFor(key) {
@@ -1189,6 +1273,18 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
       }
       // The owner of the list answered empty or refused: the second source gets
       // a turn before the tab is called empty.
+      // ESPN answers leaders for the competitions it covers - the Saudi league
+      // among them - and it carries the club and the assists, so it is the second
+      // source before the tab is called empty.
+      const espn = await espnScorersFor(cand.key, teams);
+      if (espn?.scorers?.length) {
+        out.scorers = espn.scorers;
+        out.scorersSource = 'espn';
+        out.failedScorers = false;
+        Object.assign(teams, espn.teams ?? {});
+        break;
+      }
+      if (espn?.error) errors.push(`espn scorers: ${espn.error}`);
       const tifo = await tifoScorersFor(cand.key, teams);
       if (tifo?.scorers?.length) {
         out.scorers = await attachScorerPhotos(tifo.scorers, teams);
@@ -1304,6 +1400,8 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   const storedKeys = [];
   if (storedFdKey) storedKeys.push(`scorers:v1:football-data:${storedFdKey}:${seasonYear}`);
   if (provider && vendorId) storedKeys.push(`scorers:v1:${provider}:${vendorId}:${seasonYear}`);
+  const espnSlug = ESPN_SCORER_SLUGS[String(storedFdKey ?? id ?? '')];
+  if (espnSlug) storedKeys.push(`scorers:v1:espn:${espnSlug}:${seasonYear}`);
   let stored = null;
   for (const k of storedKeys) {
     const row = await stageStore?.read(k).catch(() => null);
@@ -3070,6 +3168,7 @@ server.listen(PORT, () => {
   // Faces first: the first reader of a scorers list must not be the one paying
   // for twenty Wikipedia lookups.
   warmScorerPhotoCache().catch((e) => console.warn('[warm] portraits failed:', e?.message ?? e));
+  warmPlayerArabicNames().catch((e) => console.warn('[warm] arabic names failed:', e?.message ?? e));
   // Then the scorers themselves, one competition at a time. Each fill costs a
   // football-data request against an account budget of ten a minute, so a cold
   // start that asked for all eight at once answered with empty lists for most of
