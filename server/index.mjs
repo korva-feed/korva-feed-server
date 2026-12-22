@@ -1885,6 +1885,12 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   if (result.notes && Object.keys(result.notes).length) {
     filled.standingsNotes = { ...(body.standingsNotes ?? {}), [leagueId]: result.notes };
   }
+  // Which source answered, on the payload itself: the app prints it, and the reader
+  // can tell a 365Scores list from anything else without knowing our internals.
+  if (result.scorersSource && result.scorersSource !== 'none') {
+    filled.scorersSource = { ...(body.scorersSource ?? {}), [leagueId]: result.scorersSource };
+  }
+  if (result.egyptScorersError) filled.egyptScorersError = result.egyptScorersError;
   if (result.tableSource && result.tableSource !== 'none') filled.standingsSource = { [leagueId]: { table: result.tableSource, scorers: result.scorersSource } };
   // How many results the computed table was summed from, as a number beside the
   // sentence, so the app can print it or decide not to trust a thin table.
