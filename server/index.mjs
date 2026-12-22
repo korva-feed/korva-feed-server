@@ -2425,9 +2425,9 @@ const server = http.createServer(async (req, res) => {
       return send(404, { error: 'unknown competition' });
     }
     const cup = cupOf({ id: rawId, provider, vendorId });
-    if (cup && (cup.provider === 'espn' || cup.provider === 'koorayoum')) {
+    if (cup && (cup.provider === 'espn' || cup.provider === 'koorayoum' || cup.provider === 'none')) {
       try {
-        return send(200, await cupLeagueBody(cup));
+        return send(200, applyDisplayLabels(withMonograms(await cupLeagueBody(cup))));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         return send(502, { error: message });
