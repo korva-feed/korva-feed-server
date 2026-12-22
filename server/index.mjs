@@ -1833,6 +1833,10 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
     teams: teamsMerged,
     standings,
     scorers,
+    // Egypt's fuller list is read through a different source than the rest of the
+    // table, and when it cannot be read the payload says so: a four-row list with no
+    // reason on it is a list nobody can act on.
+    ...(egyptLastError ? { egyptScorersError: egyptLastError } : {}),
   };
   if (result.notes && Object.keys(result.notes).length) {
     filled.standingsNotes = { ...(body.standingsNotes ?? {}), [leagueId]: result.notes };
