@@ -1663,9 +1663,12 @@ async function arabicClubNameFor(nameEn) {
   const key = `club:${normName(latin)}`;
   const hit = playerNameCache.get(key);
   // A name stored before the qualifier was dropped is still in Postgres, so the
-  // sanitiser runs on the way out too, not only on a fresh lookup.
-  if (hit) return sanitiseArabicTitle(hit.ar);
-  const raw = await arabicNameFromWikipedia({ name: latin }).catch(() => null);
+  // sanitiser runs on the way out too, not only on a fresh lookup. A stored null is
+  // not an answer: it is a miss, and it kept "Al Ahli" Latin after the article title
+  // was fixed.
+  if (hit?.ar) return sanitiseArabicTitle(hit.ar);
+  const knownTitle = articleTitleFor(latin);
+  const raw = await arabicNameFromWikipedia({ name: knownTitle ?? latin }).catch(() => null);
   // A Wikipedia title is not always a name: "النادي الأهلي (توضيح)" is the page that
   // lists the clubs with that name, and "(football club)" is a qualifier. Neither
   // belongs on a card, so the qualifier is dropped and a disambiguation page is
