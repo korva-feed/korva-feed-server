@@ -2366,6 +2366,50 @@ async function clubFromScorers(leagueKey, playerId) {
   };
 }
 
+/**
+ * A player from an ESPN athlete id, out of the lists we already hold.
+ *
+ * ESPN's athlete numbers share a shape with football-data's person numbers, so
+ * routing "espn-p180639" to football-data answered with a different man entirely -
+ * a Swedish defender on the Saudi league's top scorer. The scorer lists we store
+ * name the athlete, his club and his goals, so the card is built from that and says
+ * plainly that the deeper record is not available for this id.
+ */
+async function playerFromEspnLists(playerId) {
+  const season = new Date().getFullYear();
+  for (const slug of Object.values(ESPN_SCORER_SLUGS)) {
+    const stored = await stageStore?.read(`scorers:v1:espn:${slug}:${season}`).catch(() => null);
+    const row = (stored?.body?.scorers ?? []).find((r) => String(r?.playerId ?? '') === String(playerId));
+    if (!row) continue;
+    const team = row.teamId ? stored?.body?.teams?.[row.teamId] ?? null : null;
+    return {
+      player: {
+        id: playerId,
+        name: row.name ?? L('', ''),
+        ...(row.position ? { position: row.position } : {}),
+      },
+      team: row.teamId ? {
+        id: row.teamId,
+        name: team?.name ?? row.teamName ?? L('', ''),
+        crest: team?.crestUrl ?? null,
+        leagueName: null,
+      } : null,
+      stats: {
+        ...(row.goals !== null && row.goals !== undefined ? { goals: row.goals } : {}),
+        ...(row.assists !== null && row.assists !== undefined ? { assists: row.assists } : {}),
+      },
+      recent: [],
+      partial: true,
+      message: L(
+        'السجل التفصيلي للاعب ده لسه مش متاح، بس أهدافه وموسمه من قايمة الهدافين',
+        'The detailed record is not available for this player yet; his goals and season come from the scorer list',
+      ),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  return null;
+}
+
 async function buildPlayerCard({ playerId, leagueId, debug = false }) {
   const asked = String(playerId);
   // The app prefixes a vendor id the way it prefixes clubs and matches, so the
@@ -2374,6 +2418,12 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
   // the answer carries back, so the app can match it to the row it drew.
   const id = /(^|-)(p_[A-Za-z0-9]+)$/.test(asked) ? asked.slice(asked.lastIndexOf('p_')) : asked;
   const out = { player: { id: asked }, team: null, stats: {}, recent: [], partial: false };
+
+  // ESPN athlete ids are not football-data person ids, even though they look alike.
+  if (/^espn-p\d+$/.test(id)) {
+    const fromList = await playerFromEspnLists(id);
+    if (fromList) return fromList;
+  }
 
   if (id.startsWith('p_')) {
     if (!PITCH_KEY) throw new Error('server has no PITCHAPI_KEY configured');
