@@ -369,6 +369,13 @@ function assistsOf(node) {
     if (found !== null || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { n.forEach(walk); return; }
+    // Three shapes are in play and all three are read: a stat entry keyed
+    // 'assists', an object with an `assists` property of its own (a group or a
+    // row that carries the number directly), and the same under `total`.
+    if (typeof n.assists === 'number' || (typeof n.assists === 'string' && n.assists.trim() !== '' && Number.isFinite(Number(n.assists)))) {
+      found = Number(n.assists);
+      return;
+    }
     if (n.key === 'assists' || n.name === 'assists' || n.stat === 'assists') {
       const v = num(n.value ?? n.raw ?? n.total ?? n.display_value ?? n.displayValue);
       if (v !== null) { found = v; return; }
