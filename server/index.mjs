@@ -2382,6 +2382,13 @@ async function playerFromEspnLists(playerId) {
     const row = (stored?.body?.scorers ?? []).find((r) => String(r?.playerId ?? '') === String(playerId));
     if (!row) continue;
     const team = row.teamId ? stored?.body?.teams?.[row.teamId] ?? null : null;
+    // The club name in the stored list is often Latin only; the Arabic name is the
+    // same one the rest of the app uses, from the club table and the Arabic article.
+    const teamName = [team?.name, row.teamName].find((n) => n && ((n.ar ?? '') !== '' || (n.en ?? '') !== '')) ?? null;
+    if (teamName && !teamName.ar && teamName.en) {
+      const ar = await arabicClubNameFor(teamName.en).catch(() => null);
+      if (ar) teamName.ar = ar;
+    }
     return {
       player: {
         id: playerId,
@@ -2392,8 +2399,7 @@ async function playerFromEspnLists(playerId) {
         id: row.teamId,
         // The list's team map can carry the id with an empty label; the row's own
         // club name is the fallback, and the Arabic table before the Latin one.
-        name: [team?.name, row.teamName].find((n) => n && ((n.ar ?? '') !== '' || (n.en ?? '') !== ''))
-          ?? L(AR_CLUBS[normName(row.teamName?.en ?? '')] ?? (row.teamName?.en ?? ''), row.teamName?.en ?? ''),
+        name: teamName ?? L('', ''),
         crest: team?.crestUrl ?? null,
         leagueName: null,
       } : null,
