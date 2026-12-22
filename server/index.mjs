@@ -1670,8 +1670,13 @@ const localized = (value) => {
 };
 
 async function buildPlayerCard({ playerId, leagueId, debug = false }) {
-  const id = String(playerId);
-  const out = { player: { id }, team: null, stats: {}, recent: [], partial: false };
+  const asked = String(playerId);
+  // The app prefixes a vendor id the way it prefixes clubs and matches, so the
+  // same player arrives as p_05Kbzt, pa-p_05Kbzt or l_0bfbkO-p_05Kbzt. The
+  // vendor's id is the tail after the last dash; the id the caller sent is what
+  // the answer carries back, so the app can match it to the row it drew.
+  const id = /(^|-)(p_[A-Za-z0-9]+)$/.test(asked) ? asked.slice(asked.lastIndexOf('p_')) : asked;
+  const out = { player: { id: asked }, team: null, stats: {}, recent: [], partial: false };
 
   if (id.startsWith('p_')) {
     if (!PITCH_KEY) throw new Error('server has no PITCHAPI_KEY configured');
