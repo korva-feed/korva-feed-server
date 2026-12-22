@@ -1110,25 +1110,38 @@ const EGYPT_KEY = 'scorers:v1:egypt';
 // The last reason the fuller page could not be read, so the payload can say why the
 // list is the short one instead of leaving it to be guessed from a row count.
 let egyptLastError = null;
+// When the fuller page was last tried and whether it answered, so a failing page is
+// retried every ten minutes rather than on every request.
+const egyptLastTry = { at: 0, ok: false };
 const EGYPT_TTL = 6 * 60 * 60_000;
 
 async function filgoalScorersFor(teams) {
   const stored = await stageStore?.read(EGYPT_KEY).catch(() => null);
   const storedAt = stored?.updatedAt ? Date.parse(stored.updatedAt) : 0;
   const storedRows = stored?.body?.scorers?.length ?? 0;
-  // A short list is not the whole list. FilGoal prints the top four and the fuller
-  // page prints the season's scorers, so a four-row list kept for six hours is what
-  // held the tab at four rows; a short one is trusted for half an hour only.
-  const fresh = storedRows > 0 && Date.now() - storedAt < (storedRows >= 10 ? EGYPT_TTL : 30 * 60_000);
+  // A short list is not the whole list: FilGoal prints the top four, the fuller page
+  // prints the season's scorers. A short list is therefore never served as the
+  // answer while a live read is worth trying - it is the fallback when that read
+  // fails, which is what kept the tab at four rows for six hours at a time.
+  const short = storedRows > 0 && storedRows < 10;
+  const fresh = storedRows > 0 && !short && Date.now() - storedAt < EGYPT_TTL;
   if (fresh) return stored.body.scorers;
+  // A failed read is not retried on every request: ten minutes between tries, and
+  // the short stored list answers in the meantime.
+  if (short && egyptLastTry.at && Date.now() - egyptLastTry.at < 10 * 60_000 && !egyptLastTry.ok) {
+    return stored.body.scorers;
+  }
   try {
     // Yalla Kora first: it publishes the whole list, where FilGoal publishes the
     // top four. FilGoal answers only if the fuller page cannot be read, so a
     // four-row list still beats an empty tab.
     let rows = null;
     let yallakoraError = null;
+    egyptLastTry.at = Date.now();
+    egyptLastTry.ok = false;
     try {
       rows = await fetchYallaKoraEgyptScorers({ limit: 20 });
+      egyptLastTry.ok = Array.isArray(rows) && rows.length >= 10;
     } catch (e) {
       yallakoraError = String(e?.message ?? e);
       console.warn('[egypt] yallakora failed:', yallakoraError);
