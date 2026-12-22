@@ -68,6 +68,7 @@ import { pitchSaudiPart } from './ksa-fallback.mjs';
 import { tifoScorersFor } from './tifo.mjs';
 import { fetchEspnScorers } from './espn-leaders.mjs';
 import { arabicNameFromWikipedia } from './ar-langlinks.mjs';
+import { fetchFilgoalEgyptScorers } from './filgoal.mjs';
 import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
@@ -1091,6 +1092,51 @@ async function standingsScorers(cand, season, teams, force) {
  * shows one table whichever of the two the app read first.
  * ------------------------------------------------------------------ */
 
+/**
+ * Egypt's scorers from FilGoal, the only free source that carries them.
+ *
+ * GOAL owns the official list and refuses us for hours at a time; ESPN has no
+ * Egyptian competition. FilGoal publishes it on a page its robots.txt allows, so
+ * it is read once every six hours and kept in Postgres in between - the screen
+ * reads the stored list, and a page that changes shape leaves the last good list
+ * standing rather than an empty one.
+ */
+const FILGOAL_KEY = 'scorers:v1:filgoal:egy';
+const FILGOAL_TTL = 6 * 60 * 60_000;
+
+async function filgoalScorersFor(teams) {
+  const stored = await stageStore?.read(FILGOAL_KEY).catch(() => null);
+  const storedAt = stored?.updatedAt ? Date.parse(stored.updatedAt) : 0;
+  const fresh = stored?.body?.scorers?.length && Date.now() - storedAt < FILGOAL_TTL;
+  if (fresh) return stored.body.scorers;
+  try {
+    const rows = await fetchFilgoalEgyptScorers({ limit: 20 });
+    const pool = Object.values(teams ?? {});
+    const norm = (v) => normName(String(v ?? ''));
+    const scorers = rows.map((r) => {
+      const want = norm(r.club);
+      const hit = want ? pool.filter((t) => norm(t?.name?.ar) === want || (norm(t?.name?.ar) && norm(t.name.ar).includes(want))) : [];
+      return {
+        playerId: `filgoal-p${r.filgoalPersonId ?? encodeURIComponent(r.name)}`,
+        // The name is the Arabic one the page prints; there is no Latin name to
+        // show beside it and none is invented.
+        name: { ar: r.name, en: r.name },
+        teamId: hit.length === 1 ? hit[0].id : null,
+        teamName: r.club ? { ar: r.club, en: r.club } : null,
+        goals: r.goals,
+        assists: null,
+        apps: r.apps,
+        photoUrl: null,
+      };
+    });
+    if (scorers.length) stageStore?.write(FILGOAL_KEY, { scorers, teams: {} }).catch((e) => console.warn('[filgoal] store failed:', String(e?.message ?? e)));
+    return scorers;
+  } catch (e) {
+    console.warn('[filgoal] read failed:', String(e?.message ?? e));
+    return stored?.body?.scorers ?? [];
+  }
+}
+
 /** The ESPN competition slug for the leagues the app shows, by app key. */
 const ESPN_SCORER_SLUGS = {
   ksa: 'ksa.1', pl: 'eng.1', pd: 'esp.1', bl1: 'ger.1', fl1: 'fra.1', cl: 'uefa.champions',
@@ -1320,6 +1366,21 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
       Object.assign(teams, espn.teams ?? {});
     } else if (espn?.error) {
       errors.push(`espn scorers: ${espn.error}`);
+    }
+  }
+
+  // Egypt last: the official list first, then the page that publishes it.
+  if (part !== 'table' && !out.scorers.length && /^(pa-)?egy$/.test(String(id ?? '').trim())) {
+    try {
+      const rows = await filgoalScorersFor(teams);
+      if (rows?.length) {
+        out.scorers = rows;
+        out.scorersSource = 'filgoal';
+        out.failedScorers = false;
+        out.notes.scorersSource = { source: 'filgoal.com', url: 'https://www.filgoal.com/championships/1667/scorers/', cached: true };
+      }
+    } catch (e) {
+      errors.push(`filgoal scorers: ${String(e?.message ?? e)}`);
     }
   }
 
