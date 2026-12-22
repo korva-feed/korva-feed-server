@@ -1862,8 +1862,16 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
           // Which side he was on. The id is compared without its league prefix
           // when both sides have one, and the club name is the fallback, because
           // the two resources do not always carry the id in the same form.
-          const clubId = String(out.team?.id ?? '').replace(/^[a-z0-9]+-/, '');
-          const clubName = normName(out.team?.name?.en ?? '');
+          // The club as the person resource names it. out.team is not set yet at
+          // this point in the branch, and the person's own currentTeam is the
+          // same value the team block will use - except when it is his national
+          // side, which is not a club and matches nothing here.
+          const clubRaw = pick(raw, ['currentTeam']);
+          const clubRawName = String(clubRaw?.name ?? '');
+          const natName = String(pick(raw, ['nationality']) ?? '');
+          const clubIsNational = Boolean(clubRawName && natName && normName(clubRawName).startsWith(normName(natName)));
+          const clubId = clubIsNational ? '' : String(clubRaw?.id ?? '').replace(/^[a-z0-9]+-/, '');
+          const clubName = clubIsNational ? '' : normName(clubRawName);
           const sideOf = (m) => {
             const h = m?.homeTeam ?? {};
             const a = m?.awayTeam ?? {};
@@ -1873,7 +1881,7 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
             if (clubName && normName(a.name ?? '') === clubName) return 'away';
             return null;
           };
-          if (debug) out.statsClub = { id: out.team?.id ?? null, clubId, clubName };
+          if (debug) out.statsClub = { id: clubRaw?.id ?? null, clubId, clubName, national: clubIsNational };
           out.recent = rows
             .slice()
             .sort((a, b) => String(b?.utcDate ?? '').localeCompare(String(a?.utcDate ?? '')))
