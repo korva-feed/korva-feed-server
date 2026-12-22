@@ -1,0 +1,129 @@
+/**
+ * A club's own facts, from the infobox on its English Wikipedia article.
+ *
+ * football-data carries a venue field and it is not to be trusted: Brentford's said
+ * "Griffin Park", the ground they left in 2020, while the club plays at the Brentford
+ * Community Stadium. Founded, ground, capacity and nicknames are read from the
+ * article's infobox instead, and the ground's own Arabic name comes from that
+ * article's Arabic counterpart. Anything the article does not state stays null.
+ */
+const UA = 'korva-feed/1.0 (football feed; contact: info@pitchapi.dev)';
+const MIN_GAP_MS = 120;
+let lastCall = 0;
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const memo = new Map();
+const WEEK = 7 * 24 * 60 * 60_000;
+
+async function paced(fetchImpl, url) {
+  const wait = lastCall + MIN_GAP_MS - Date.now();
+  if (wait > 0) await sleep(wait);
+  lastCall = Date.now();
+  const res = await fetchImpl(url, { headers: { 'user-agent': UA, accept: 'application/json' } });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+/** "17,250<sup>[1]</sup>" -> 17250; anything else -> null. */
+export function parseCapacity(raw) {
+  const digits = String(raw ?? '').replace(/<ref[\s\S]*?<\/ref>/gi, '').replace(/<[^>]*>/g, '').match(/[\d,]{3,}/);
+  if (!digits) return null;
+  const n = Number(digits[0].replace(/,/g, ''));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** "10 October 1889; 137 years ago" -> 1889. */
+export function parseFounded(raw) {
+  const m = String(raw ?? '').match(/\b(1[6-9]\d{2}|20\d{2})\b/);
+  return m ? Number(m[1]) : null;
+}
+
+/** "The Bees<ref>...</ref>" -> ["The Bees"]. */
+export function parseNicknames(raw) {
+  const clean = String(raw ?? '')
+    .replace(/<ref[\s\S]*?<\/ref>/gi, '')
+    .replace(/''+/g, '')
+    // Each nickname sits on its own line in the infobox, separated by <br/>; without
+    // turning those into line breaks the whole list reads as one long nickname.
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    // A nickname is often wrapped in a language template - Zamalek's reads
+    // "{{lang|ar|مدرسة الفن والهندسة}} (School of Art and Engineering)" - so the
+    // template's own text is kept, not thrown away with the template.
+    .replace(/\{\{\s*(?:lang|nowrap|small)\s*\|[^|]*\|([^}]*)\}\}/gi, '$1')
+    .replace(/\{\{[^}]*\}\}/g, '');
+  // "School of Art (Dignity)" is one nickname with its gloss in brackets, not two:
+  // the bracketed part is dropped before splitting so a card never reads "(Dignity)".
+  return clean
+    .replace(/\([^)]*\)/g, ' ')
+    .split(/,\s*|\s+and\s+|\s*\/\s*|\n/)
+    .map((s) => s.trim())
+    .filter((s) => s && s.length < 40 && !/^[([]/.test(s));
+}
+
+/** The value of one infobox parameter, from the article's wikitext. */
+export function infoboxField(wikitext, field) {
+  const text = String(wikitext ?? '');
+  const re = new RegExp(`\\|\\s*${field}\\s*=\\s*([^\\n]*(?:\\n(?!\\s*\\|)[^\\n]*)*)`, 'i');
+  const m = text.match(re);
+  if (!m) return null;
+  const value = m[1].split(/\n\|\s*/)[0].trim();
+  return value || null;
+}
+
+/** Plain text out of an infobox value that may carry a link or a template. */
+export function plainValue(raw) {
+  return String(raw ?? '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/''+/g, '')
+    .replace(/<ref[\s\S]*?<\/ref>/gi, '')
+    .replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2')
+    .replace(/\{\{(?:nowrap|small|lang\|[a-z-]+\|)\s*([^}]*)\}\}/gi, '$1')
+    .replace(/<[^>]*>/g, '')
+    .replace(/'''?/g, '')
+    .trim();
+}
+
+/**
+ * Read a club's infobox. `arabicName` is filled from the Arabic article's own
+ * counterpart when one exists, so the ground reads in Arabic on an Arabic screen.
+ */
+export async function clubInfobox({ name, fetchImpl = fetch } = {}) {
+  const title = String(name ?? '').trim();
+  if (!title) return null;
+  const key = title.toLowerCase();
+  const hit = memo.get(key);
+  if (hit && Date.now() - hit.at < WEEK) return hit.value;
+  const base = 'https://en.wikipedia.org/w/api.php';
+  let value = null;
+  try {
+    const body = await paced(fetchImpl, `${base}?action=parse&page=${encodeURIComponent(title)}&prop=wikitext&section=0&format=json&redirects=1`);
+    const wikitext = body?.parse?.wikitext?.['*'] ?? '';
+    if (wikitext) {
+      const groundRaw = infoboxField(wikitext, 'ground') ?? infoboxField(wikitext, 'stadium');
+      // A club that splits its home games between two grounds lists both; the card
+      // shows the primary one and keeps the alternative beside it.
+      const groundLines = groundRaw ? plainValue(groundRaw).split('\n').map((v) => v.trim()).filter(Boolean) : [];
+      const groundEn = groundLines[0] ?? null;
+      const groundAlt = groundLines.slice(1).join(' / ') || null;
+      const nicknameRaw = infoboxField(wikitext, 'nickname');
+      let groundAr = null;
+      if (groundEn) {
+        const ll = await paced(fetchImpl, `${base}?action=query&titles=${encodeURIComponent(groundEn)}&prop=langlinks&lllang=ar&format=json&redirects=1`).catch(() => null);
+        const page = Object.values(ll?.query?.pages ?? {})[0];
+        const ar = page?.langlinks?.[0]?.['*'] ?? null;
+        if (ar && /[\u0600-\u06FF]/.test(ar)) groundAr = String(ar).trim();
+      }
+      value = {
+        founded: parseFounded(plainValue(infoboxField(wikitext, 'founded'))),
+        ground: groundEn ? { en: groundEn, ar: groundAr ?? groundEn, ...(groundAlt ? { alt: groundAlt } : {}) } : null,
+        capacity: parseCapacity(infoboxField(wikitext, 'capacity')),
+        nicknames: nicknameRaw ? parseNicknames(nicknameRaw) : [],
+        source: `en.wikipedia.org/wiki/${title.replace(/\s+/g, '_')}`,
+      };
+    }
+  } catch {
+    value = null;
+  }
+  memo.set(key, { at: Date.now(), value });
+  return value;
+}

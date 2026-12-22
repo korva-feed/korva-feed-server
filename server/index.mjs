@@ -77,6 +77,7 @@ import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, f
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
+import { clubInfobox } from './wiki-infobox.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
 import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById, isPlaceholderName } from './goalapi.mjs';
@@ -2865,6 +2866,19 @@ const POSITION_AR = {
   Offence: L('مهاجم', 'Offence'),
 };
 
+/**
+ * The club's own facts - founded, ground, capacity, nicknames - for every club,
+ * not only the big five: these come from the club's article, not from a feed, so an
+ * Egyptian or Saudi card gets them too.
+ */
+async function clubFacts({ name }) {
+  const latin = String(name ?? '').trim();
+  if (!latin) return null;
+  const run = teamProfileCache.get(`wiki|${normName(latin)}`, async () => clubInfobox({ name: latin }));
+  const raced = await Promise.race([run, sleep(TEAM_PROFILE_WAIT_MS).then(() => null)]);
+  return raced ?? null;
+}
+
 async function teamProfile({ teamId, leagueId, team = null, teams = null }) {
   if (!CODES[leagueId] || !KEY) return null;
   const prefix = `${leagueId}-`;
@@ -2896,7 +2910,9 @@ async function teamProfile({ teamId, leagueId, team = null, teams = null }) {
       : [];
     return {
       founded: raw?.founded ?? null,
-      venue: raw?.venue ? L(raw.venue, raw.venue) : null,
+      // football-data's venue field is stale - Brentford's said "Griffin Park", the
+      // ground they left in 2020 - so the ground comes from the club's own article
+      // and this field is not published at all.
       address: raw?.address ?? null,
       clubColors: raw?.clubColors ?? null,
       website: raw?.website ?? null,
@@ -2947,7 +2963,10 @@ async function buildTeamCard({ teamId, leagueId }) {
     }
   }
   let finished = matches.filter((m) => m.status === 'finished').sort((a, b) => byKick(b, a));
-  const profile = await teamProfile({ teamId: team.id ?? teamId, leagueId, team, teams: body?.teams });
+  const [profile, facts] = await Promise.all([
+    teamProfile({ teamId: team.id ?? teamId, leagueId, team, teams: body?.teams }),
+    clubFacts({ name: team?.name?.en ?? '' }),
+  ]);
   // The big five's own dataset is a ten-day window, so a club there can have one
   // past match in hand. The club's own history fills it, six hours at a time.
   let partial = false;
@@ -3046,6 +3065,15 @@ async function buildTeamCard({ teamId, leagueId }) {
       }
       : null,
     ...(profile ? { profile } : {}),
+    ...(facts ? {
+      club: {
+        founded: facts.founded ?? null,
+        ground: facts.ground ?? null,
+        capacity: facts.capacity ?? null,
+        nicknames: facts.nicknames ?? [],
+        source: facts.source ?? null,
+      },
+    } : {}),
     nextMatch: withSides(next),
     upcoming: upcoming.slice(0, 5).map(withSides),
     lastMatches: finished.slice(0, 5).map(withSides),
