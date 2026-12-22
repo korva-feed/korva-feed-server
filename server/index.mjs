@@ -2640,6 +2640,12 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
         if (debug) out.statsError = String(e?.message ?? e);
       }
 
+      // The club this player is drawn under, read before the face lookup that uses
+      // it: the declarations used to sit below it, so every lookup threw and the
+      // card drew initials while the scorer list beside it had the photo.
+      const teamRaw = pick(raw, ['currentTeam']);
+      const clubEnForPhoto = String(pick(teamRaw ?? {}, ['name']) ?? '');
+      const vendorTeamForPhoto = pick(teamRaw ?? {}, ['id']);
       // A face, from the same Commons lookup the scorers list already uses.
       // Every football-data card drew initials while the list two screens back
       // had the face, which reads as the card being broken rather than as a
@@ -2670,9 +2676,6 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
           }
         }
       } catch { /* a card without a face is still a card */ }
-      const teamRaw = pick(raw, ['currentTeam']);
-      const clubEnForPhoto = String(pick(teamRaw ?? {}, ['name']) ?? '');
-      const vendorTeamForPhoto = pick(teamRaw ?? {}, ['id']);
       if (teamRaw && typeof teamRaw === 'object') {
         const teamVendorId = pick(teamRaw, ['id']);
         const clubEn = pick(teamRaw, ['name']) ?? '';
