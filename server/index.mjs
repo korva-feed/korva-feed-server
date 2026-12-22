@@ -2686,9 +2686,25 @@ async function pitchSeasonUpcoming({ leagueId, team }) {
   }
 }
 
+/**
+ * A club whose id carries a different prefix than the body's.
+ *
+ * The same club is "pl-1044" in the dataset and "pa-l_4WFCIZ-t_...1044" in a body
+ * built for the vendor id, and a card asked for by either shape has to find it. The
+ * last segment of the id is what the two shapes share, and a single match is
+ * required: two clubs ending the same way is an ambiguity, not a hit.
+ */
+function teamByIdTail(teams, teamId) {
+  const want = String(teamId ?? '');
+  const tail = want.includes('-') ? want.slice(want.lastIndexOf('-') + 1) : want;
+  if (!tail) return null;
+  const hits = Object.entries(teams ?? {}).filter(([k]) => k === want || k.endsWith(`-${tail}`));
+  return hits.length === 1 ? hits[0][1] : null;
+}
+
 async function buildTeamCard({ teamId, leagueId }) {
   const body = await teamLeagueBody(leagueId);
-  const team = teamOf(body?.teams, teamId);
+  const team = teamOf(body?.teams, teamId) ?? teamByIdTail(body?.teams, teamId);
   if (!team) return null;
   const league = body?.leagues?.[0] ?? null;
   // One club can hold two ids in the same body: the Egyptian and Saudi feeds
