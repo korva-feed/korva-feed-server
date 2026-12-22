@@ -1297,6 +1297,22 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
     }
   }
 
+  // The candidates can all decline before a single one of them is tried - Egypt's
+  // table belongs to GOAL and PitchAPI is skipped for scorers - so the second
+  // source also gets a turn after the loop, keyed by the id the caller asked for.
+  if (part !== 'table' && !out.scorers.length) {
+    const espnKey = String(id ?? '').replace(/^(pa|go)-/, '');
+    const espn = await espnScorersFor(espnKey, teams);
+    if (espn?.scorers?.length) {
+      out.scorers = espn.scorers;
+      out.scorersSource = 'espn';
+      out.failedScorers = false;
+      Object.assign(teams, espn.teams ?? {});
+    } else if (espn?.error) {
+      errors.push(`espn scorers: ${espn.error}`);
+    }
+  }
+
   applyClubColours(teams);
   const base = out.served ?? candidates[0] ?? null;
   out.leagueId = base ? leagueIdOf(base) : id;
