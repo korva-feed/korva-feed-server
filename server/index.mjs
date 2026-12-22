@@ -68,7 +68,7 @@ import { tifoScorersFor } from './tifo.mjs';
 import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
-import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches } from './footballdata.mjs';
+import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches, fetchPerson } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
@@ -87,6 +87,7 @@ import { espnCupBody, espnCupMatch } from './espncups.mjs';
 import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 import { buildStageIndex, stageLookup } from './stage-join.mjs';
 import { newsItems } from './news.mjs';
+import { positionLabel, nationalityLabel } from './player-labels.mjs';
 
 /**
  * The gate the background warm-up uses: it waits for a slot instead of failing,
@@ -1477,9 +1478,11 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
     if (debug) out.shape = Object.keys(raw);
     const name = pick(raw, ['name', 'full_name', 'display_name', 'fullName']);
     out.player.name = localized(name) ?? { ar: '', en: '' };
-    const position = pick(raw, ['position', 'position_name', 'positionName', 'role']);
+    const position = pick(raw, ['position', 'position_name', 'positionName', 'role'])
+      ?? positionLabel(pick(raw, ['position_id', 'positionId']));
     if (position) out.player.position = localized(position);
-    const nat = pick(raw, ['nationality', 'country', 'country_name', 'nation']);
+    const nat = pick(raw, ['nationality', 'country', 'country_name', 'nation'])
+      ?? nationalityLabel(pick(raw, ['country_code', 'countryCode', 'nationality_code']));
     if (nat) out.player.nationality = localized(nat);
     const birth = dateOrUndef(pick(raw, ['birth_date', 'date_of_birth', 'birthDate', 'dob']));
     if (birth) {
@@ -1491,7 +1494,9 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
     if (height !== undefined) out.player.height = height;
     const photo = pick(raw, ['image_url', 'photo_url', 'photoUrl', 'photo', 'image']);
     if (typeof photo === 'string' && photo) {
-      out.player.photo = { url: photo, source: 'pitchapi', credit: null };
+      // A vendor portrait: licensed to us through the vendor, so no
+      // Commons-style credit, and the source field says so plainly.
+      out.player.photo = { url: photo, source: 'pitchapi', credit: null, creditRequired: false };
     }
     const teamRaw = pick(raw, ['team', 'club', 'current_team']);
     if (teamRaw && typeof teamRaw === 'object') {
@@ -1528,6 +1533,47 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
         goals: numOrUndef(pick(m, ['goals'])) ?? null,
         minutes: numOrUndef(pick(m, ['minutes'])) ?? null,
       }));
+    }
+  } else if (/^[a-z0-9]+-\d+$/.test(id) && KEY) {
+    // The scorers list and the club card send football-data person ids as
+    // <league>-<person id>, which is the only id space the app builds itself.
+    const leagueKey = id.slice(0, id.lastIndexOf('-'));
+    const personId = id.slice(id.lastIndexOf('-') + 1);
+    let raw = null;
+    try {
+      raw = await fetchPerson(personId, { key: KEY, gate: fdGate, scope: CODES[leagueKey] ? leagueKey : null });
+    } catch (e) {
+      const message = String(e?.message ?? e);
+      if (!/\b429\b|timed out|fetch failed/i.test(message)) throw e;
+    }
+    if (!raw) {
+      out.partial = true;
+      out.message = L('بيانات اللاعب مش جاهزة دلوقتي، جرّب تاني بعد لحظات', 'The player’s details are not ready just now, try again in a moment');
+    } else {
+      if (debug) out.shape = Object.keys(raw);
+      out.player.name = localized(pick(raw, ['name'])) ?? { ar: '', en: '' };
+      const position = pick(raw, ['position', 'role']);
+      if (position) out.player.position = localized(position);
+      const nat = pick(raw, ['nationality']);
+      if (nat) out.player.nationality = localized(nat);
+      const birth = dateOrUndef(pick(raw, ['dateOfBirth', 'birthDate']));
+      if (birth) {
+        out.player.birthDate = birth;
+        const age = ageFrom(birth);
+        if (age !== undefined) out.player.age = age;
+      }
+      const shirt = numOrUndef(pick(raw, ['shirtNumber']));
+      if (shirt !== undefined) out.player.shirtNumber = shirt;
+      const teamRaw = pick(raw, ['currentTeam']);
+      if (teamRaw && typeof teamRaw === 'object') {
+        const teamVendorId = pick(teamRaw, ['id']);
+        out.team = {
+          id: teamVendorId !== undefined ? `${leagueKey}-${teamVendorId}` : null,
+          name: localized(pick(teamRaw, ['name'])) ?? { ar: '', en: '' },
+          crest: pick(teamRaw, ['crest']) ?? null,
+          leagueName: NAMES[leagueKey] ?? null,
+        };
+      }
     }
   } else {
     // An id space this endpoint cannot answer yet: the caller gets the identity

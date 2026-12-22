@@ -116,6 +116,7 @@ export function mapPitchEvents(raw, { homeTeamId, awayTeamId } = {}) {
       // credit fields are null and the source says where it came from.
       item.photoSource = 'pitchapi';
       item.photoCredit = null;
+      item.photoCreditRequired = false;
     }
     if (type === 'sub' && ev?.sub_in_player?.name) {
       // PitchAPI lists the player going off in `player` and the one coming on
@@ -241,6 +242,7 @@ export function mapPitchSide(side, which) {
         photoUrl: p.image_url ?? p.photo_url ?? p.photoUrl,
         photoSource: 'pitchapi',
         photoCredit: null,
+        photoCreditRequired: false,
       }
       : {}),
     ...(p?.is_captain ? { captain: true } : {}),
@@ -305,6 +307,7 @@ export function fillLineupPhotos(lineups) {
         p.photoUrl = known;
         p.photoSource = 'pitchapi';
         p.photoCredit = null;
+        p.photoCreditRequired = false;
       }
     }
   }
@@ -398,7 +401,7 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
     }
     if (photos.size) {
       const withPhotos = (list) => list.map((p) => (photos.has(p.playerId)
-        ? { ...p, photoUrl: photos.get(p.playerId), photoSource: 'pitchapi', photoCredit: null }
+        ? { ...p, photoUrl: photos.get(p.playerId), photoSource: 'pitchapi', photoCredit: null, photoCreditRequired: false }
         : p));
       lineups = lineups.map((side) => ({ ...side, starters: withPhotos(side.starters), bench: withPhotos(side.bench) }));
     }

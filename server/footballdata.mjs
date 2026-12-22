@@ -260,6 +260,11 @@ export function fdMatchRow(m, id, now = Date.now()) {
   };
 }
 
+/** One person (player or coach), straight from football-data. */
+export async function fetchPerson(personId, { key, fetchImpl = fetch, gate = null, scope = null } = {}) {
+  return get(`/persons/${encodeURIComponent(String(personId))}`, key, fetchImpl, gate, scope);
+}
+
 /** One club's finished matches, newest first, straight from football-data. */
 export async function fetchTeamMatches(teamId, { key, fetchImpl = fetch, gate = null, scope = null } = {}) {
   const body = await get(`/teams/${encodeURIComponent(String(teamId))}/matches?status=FINISHED&limit=10`, key, fetchImpl, gate, scope);
