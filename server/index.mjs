@@ -1215,6 +1215,11 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 2_
     filled.standingsNotes = { ...(body.standingsNotes ?? {}), [leagueId]: result.notes };
   }
   if (result.tableSource && result.tableSource !== 'none') filled.standingsSource = { [leagueId]: { table: result.tableSource, scorers: result.scorersSource } };
+  // How many results the computed table was summed from, as a number beside the
+  // sentence, so the app can print it or decide not to trust a thin table.
+  if (typeof result.tableMatches === 'number') {
+    filled.standingsMatches = { ...(body.standingsMatches ?? {}), [leagueId]: result.tableMatches };
+  }
   return filled;
 }
 
