@@ -73,7 +73,7 @@ import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
-import { mapLeague as mapPitchLeague } from './pitchapi.mjs';
+import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
 import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById } from './goalapi.mjs';
 import { LEAGUES as GOAL_LEAGUES } from './goalapi.mjs';
 import { LEAGUES as PITCH_LEAGUES } from './pitchapi.mjs';
@@ -86,6 +86,7 @@ import { CUPS, cupOf, roundsFromMatches, NO_CUP_TABLE } from './cups.mjs';
 import { espnCupBody, espnCupMatch } from './espncups.mjs';
 import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 import { buildStageIndex, stageLookup } from './stage-join.mjs';
+import { newsItems } from './news.mjs';
 
 /**
  * The gate the background warm-up uses: it waits for a slot instead of failing,
@@ -1417,6 +1418,144 @@ const liveHub = createLiveHub({ fetchOne: liveOne });
 liveHub.start();
 
 /* ------------------------------------------------------------------ *
+ * The player card.
+ *
+ * The app passes the feed's own playerId from wherever it found the player, so
+ * the endpoint has to know which id space that is. Today there are three:
+ * `p_...` from PitchAPI line-ups and timeline events, `pl-<n>` from a
+ * football-data scorers row, and `tifo-<n>` from the ratings feed. Each is
+ * answered by the source that owns it, and an id space we cannot answer says so
+ * instead of guessing.
+ * ------------------------------------------------------------------ */
+
+const playerCache = createStandingsCache({ ttlMs: 6 * 60 * 60_000 });
+
+const pick = (obj, keys) => {
+  for (const k of keys) {
+    const v = obj?.[k];
+    if (v !== undefined && v !== null && v !== '') return v;
+  }
+  return undefined;
+};
+
+const numOrUndef = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+};
+
+/** A date the app can print, or undefined. */
+const dateOrUndef = (v) => {
+  const t = Date.parse(v ?? '');
+  return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : undefined;
+};
+
+const ageFrom = (birthDate) => {
+  const t = Date.parse(birthDate ?? '');
+  if (!Number.isFinite(t)) return undefined;
+  const d = new Date(t);
+  const now = new Date();
+  let age = now.getUTCFullYear() - d.getUTCFullYear();
+  const m = now.getUTCMonth() - d.getUTCMonth();
+  if (m < 0 || (m === 0 && now.getUTCDate() < d.getUTCDate())) age -= 1;
+  return age;
+};
+
+const localized = (value) => {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value === 'object') return value;
+  return L(String(value), String(value));
+};
+
+async function buildPlayerCard({ playerId, leagueId, debug = false }) {
+  const id = String(playerId);
+  const out = { player: { id }, team: null, stats: {}, recent: [], partial: false };
+
+  if (id.startsWith('p_')) {
+    if (!PITCH_KEY) throw new Error('server has no PITCHAPI_KEY configured');
+    const raw = await fetchPlayerById(id, PITCH_KEY);
+    if (!raw) return null;
+    if (debug) out.shape = Object.keys(raw);
+    const name = pick(raw, ['name', 'full_name', 'display_name', 'fullName']);
+    out.player.name = localized(name) ?? { ar: '', en: '' };
+    const position = pick(raw, ['position', 'position_name', 'positionName', 'role']);
+    if (position) out.player.position = localized(position);
+    const nat = pick(raw, ['nationality', 'country', 'country_name', 'nation']);
+    if (nat) out.player.nationality = localized(nat);
+    const birth = dateOrUndef(pick(raw, ['birth_date', 'date_of_birth', 'birthDate', 'dob']));
+    if (birth) {
+      out.player.birthDate = birth;
+      const age = ageFrom(birth);
+      if (age !== undefined) out.player.age = age;
+    }
+    const height = numOrUndef(pick(raw, ['height', 'height_cm', 'heightCm']));
+    if (height !== undefined) out.player.height = height;
+    const photo = pick(raw, ['image_url', 'photo_url', 'photoUrl', 'photo', 'image']);
+    if (typeof photo === 'string' && photo) {
+      out.player.photo = { url: photo, source: 'pitchapi', credit: null };
+    }
+    const teamRaw = pick(raw, ['team', 'club', 'current_team']);
+    if (teamRaw && typeof teamRaw === 'object') {
+      out.team = {
+        id: pick(teamRaw, ['id']) ?? null,
+        name: localized(pick(teamRaw, ['name'])) ?? { ar: '', en: '' },
+        crest: pick(teamRaw, ['image_url', 'crest', 'logo']) ?? null,
+        leagueName: null,
+      };
+    }
+    const statsRaw = pick(raw, ['stats', 'statistics', 'season_stats']);
+    if (statsRaw && typeof statsRaw === 'object') {
+      const map = {
+        appearances: ['appearances', 'matches', 'games', 'apps'],
+        goals: ['goals', 'goal'],
+        assists: ['assists', 'assist'],
+        minutes: ['minutes', 'minutes_played'],
+        yellowCards: ['yellow_cards', 'yellowCards', 'yellow'],
+        redCards: ['red_cards', 'redCards', 'red'],
+      };
+      for (const [key, names] of Object.entries(map)) {
+        const v = numOrUndef(pick(statsRaw, names));
+        if (v !== undefined) out.stats[key] = v;
+      }
+    }
+    const recentRaw = pick(raw, ['matches', 'recent', 'recent_matches', 'fixtures']);
+    if (Array.isArray(recentRaw)) {
+      out.recent = recentRaw.slice(0, 10).map((m) => ({
+        matchId: pick(m, ['id', 'match_id']) ?? null,
+        date: dateOrUndef(pick(m, ['date', 'kickoff', 'time_utc'])) ?? null,
+        opponent: m?.opponent ? { name: localized(pick(m.opponent, ['name'])) ?? null, crest: pick(m.opponent, ['image_url', 'crest']) ?? null } : null,
+        homeAway: pick(m, ['home_away', 'homeAway', 'venue']) ?? null,
+        score: pick(m, ['score', 'result']) ?? null,
+        goals: numOrUndef(pick(m, ['goals'])) ?? null,
+        minutes: numOrUndef(pick(m, ['minutes'])) ?? null,
+      }));
+    }
+  } else {
+    // An id space this endpoint cannot answer yet: the caller gets the identity
+    // it sent back with partial set, not a 404 that looks like a missing player.
+    out.partial = true;
+    out.message = L(
+      'بيانات اللاعب ده لسه مش متاحة، جرّب تاني بعدين',
+      'This player’s details are not available yet',
+    );
+    out.idSpace = id.split('-')[0];
+  }
+
+  if (!out.partial && (!out.player.name || !out.player.name.en)) {
+    out.partial = true;
+    out.message = L('بيانات اللاعب مش مكتملة دلوقتي', 'The player’s details are incomplete just now');
+  }
+  out.updatedAt = new Date().toISOString();
+  return out;
+}
+
+async function playerCard({ playerId, leagueId, debug = false }) {
+  const key = `${leagueId}|${playerId}|${debug ? 'd' : ''}`;
+  const card = await playerCache.get(key, async () => (await buildPlayerCard({ playerId, leagueId, debug })) ?? { missing: true });
+  if (!card || card.missing) return null;
+  return card;
+}
+
+/* ------------------------------------------------------------------ *
  * The club card.
  *
  * One request answers everything the app draws for a club: who it is, where it
@@ -2009,6 +2148,27 @@ const server = http.createServer(async (req, res) => {
         note: L('بيانات النادي مش جاهزة دلوقتي، جرّب تاني بعد لحظات', 'The club’s details are not ready just now, try again in a moment'),
         updatedAt: new Date().toISOString(),
       });
+    }
+  }
+
+  if (url.pathname === '/api/news') {
+    // A dead feed is an empty tab, never an error page.
+    const items = await newsItems({ force: url.searchParams.get('force') === '1' }).catch(() => []);
+    return send(200, { count: items.length, items, updatedAt: new Date().toISOString() });
+  }
+
+  if (url.pathname === '/api/player') {
+    const playerId = (url.searchParams.get('id') ?? '').trim();
+    const leagueId = (url.searchParams.get('league') ?? '').trim();
+    if (!playerId) return send(400, { error: 'missing id' });
+    try {
+      const card = await playerCard({ playerId, leagueId, debug: url.searchParams.get('debug') === '1' });
+      if (card) return send(200, card);
+      return send(404, { error: 'unknown player' });
+    } catch (e) {
+      const message = String(e && e.message ? e.message : e);
+      if (/\b429\b/.test(message)) return send(429, { error: 'provider rate limit reached, try again shortly', retryable: true, retryAfterSeconds: 60 });
+      return send(503, { error: 'the player could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 10, detail: message });
     }
   }
 
