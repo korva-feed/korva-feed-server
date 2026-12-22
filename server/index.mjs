@@ -1294,7 +1294,7 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
    * the small table: if a list was ever stored for this competition it is in the
    * answer before the rebuild even starts.
    */
-  const seasonYear = season;
+  const seasonYear = new Date().getFullYear();
   const storedFdKey = Object.entries(PITCH_COMPETITIONS).find(([, v]) => v === vendorId)?.[0]
     ?? (CODES[targetId] ? targetId : null);
   const storedKeys = [];
