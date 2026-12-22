@@ -145,7 +145,7 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
   // Which round-shaped fields the provider actually sends. A cup cannot be
   // grouped without one, so when none of the names we read is present this is
   // how we find out what the payload really carries instead of guessing again.
-  const roundFields = new Set();
+  const roundishKeys = new Set();
 
   const touch = (t) => {
     const id = teamKey(def.key, t.id);
@@ -181,7 +181,7 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
     if (!m || !m.home_team || !m.away_team) continue;
     for (const k of Object.keys(m)) {
       fixtureKeys.add(k);
-      if (/round|stage|group|matchday|week|phase|tour/i.test(k)) roundFields.add(k);
+      if (/round|stage|group|matchday|week|phase|tour/i.test(k)) roundishKeys.add(k);
     }
     const homeId = touch(m.home_team);
     const awayId = touch(m.away_team);
@@ -252,7 +252,7 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
   const roundStats = {
     withRound: roundCount,
     of: matches.length,
-    fields: [...roundFields],
+    fields: [...roundishKeys],
     fixtureKeys: [...fixtureKeys].sort(),
     ...(options.stageOf ? { joined, unjoined } : {}),
   };
