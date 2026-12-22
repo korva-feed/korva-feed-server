@@ -31,6 +31,7 @@ import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { roundLabel } from './cups.mjs';
 import { roundFields } from './rounds.mjs';
+import { mapKeyEvents } from './espn.mjs';
 
 export const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 /** One page of a cup: ESPN's default is 100 and it does not say so. */
@@ -242,10 +243,41 @@ const ORDER = { gk: 0, def: 1, mid: 2, fwd: 3 };
  * lays the formation out itself from the formation string.
  */
 export async function fetchEspnCupLineups(slug, eventId, { fetchImpl = fetch } = {}) {
+  const body = await fetchEspnCupSummaryBody(slug, eventId, { fetchImpl });
+  return lineupsFrom(body);
+}
+
+async function fetchEspnCupSummaryBody(slug, eventId, { fetchImpl = fetch } = {}) {
   const url = `${ESPN_BASE}/${slug}/summary?event=${encodeURIComponent(eventId)}`;
   const res = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: vendorSignal() });
   if (!res.ok) throw new Error(`espn summary ${res.status}`);
-  const body = await res.json();
+  return res.json();
+}
+
+/**
+ * The line-ups and the timeline from one summary read.
+ *
+ * The summary we already fetch for the team sheet carries keyEvents in the same
+ * response, and this path was throwing them away: every ESPN cup answered with an
+ * empty events list and "provider-no-timeline", which was never true of the
+ * source. One call now fills both, so a cup match gets the timeline the league
+ * matches already get.
+ */
+export async function fetchEspnCupSummary(slug, eventId, { fetchImpl = fetch } = {}) {
+  const body = await fetchEspnCupSummaryBody(slug, eventId, { fetchImpl });
+  const lineups = lineupsFrom(body);
+  const competitors = body?.header?.competitions?.[0]?.competitors ?? [];
+  const byTeamId = new Map();
+  for (const c of competitors) {
+    const id = String(c?.id ?? c?.team?.id ?? '');
+    const side = c?.homeAway === 'home' ? 'home' : c?.homeAway === 'away' ? 'away' : null;
+    if (id && side) byTeamId.set(id, side);
+  }
+  const events = mapKeyEvents(body?.keyEvents ?? [], { sideOfTeamId: (id) => byTeamId.get(String(id ?? '')) ?? null });
+  return { lineups, events };
+}
+
+function lineupsFrom(body) {
   const rosters = Array.isArray(body?.rosters) ? body.rosters : [];
   const lineups = [];
   for (const r of rosters) {
@@ -290,9 +322,10 @@ export async function fetchEspnCupLineups(slug, eventId, { fetchImpl = fetch } =
  * sheet carries eleven starters and a bench with no `rating` on any of them: the
  * card draws the shirt number and the face and leaves the badge off. Its sheet
  * also has no pitch coordinates, so `placed` is false and the app lays the
- * formation out itself. There is no goal timeline on this resource for a cup, so
- * the events section says so rather than drawing an empty timeline as if the
- * match had none.
+ * formation out itself. The timeline comes from the same summary response as the
+ * sheet, so a cup match carries goals and cards like a league match; when that
+ * response has none, the events section says so rather than drawing an empty
+ * timeline as if the match had none.
  */
 export async function espnCupMatch(cup, matchId, { fetchImpl = fetch } = {}) {
   const prefix = `es-${cup.id}-`;
@@ -305,10 +338,14 @@ export async function espnCupMatch(cup, matchId, { fetchImpl = fetch } = {}) {
   const match = part.matches[0];
   if (!match) throw new Error('this fixture has no clubs on the source');
   let lineups = [];
+  let timeline = [];
   try {
-    lineups = await fetchEspnCupLineups(cup.vendorId, eventId, { fetchImpl });
-  } catch { lineups = []; }
+    const summary = await fetchEspnCupSummary(cup.vendorId, eventId, { fetchImpl });
+    lineups = summary.lineups;
+    timeline = summary.events;
+  } catch { lineups = []; timeline = []; }
   const hasLineups = lineups.length > 0;
+  const hasTimeline = timeline.length > 0;
   return {
     id: matchId,
     provider: 'espn',
@@ -317,9 +354,9 @@ export async function espnCupMatch(cup, matchId, { fetchImpl = fetch } = {}) {
     season: null,
     fixture: match,
     teams: part.teams,
-    detail: { events: [], stats: null, lineups: hasLineups ? lineups : null, h2h: [], ratings: [] },
+    detail: { events: timeline, stats: null, lineups: hasLineups ? lineups : null, h2h: [], ratings: [] },
     sections: {
-      events: { available: false, reason: 'provider-no-timeline' },
+      events: hasTimeline ? { available: true, source: 'espn' } : { available: false, reason: 'provider-no-timeline' },
       stats: { available: false, reason: 'provider-no-stats' },
       lineups: hasLineups
         ? { available: true, source: 'espn' }
@@ -335,7 +372,7 @@ export async function espnCupMatch(cup, matchId, { fetchImpl = fetch } = {}) {
       matchday: null,
     },
     notes: hasLineups ? ['espn: no player ratings on this source'] : [],
-    timelineSource: 'none',
+    timelineSource: hasTimeline ? 'espn' : 'none',
     cached: false,
     updatedAt: new Date().toISOString(),
   };
