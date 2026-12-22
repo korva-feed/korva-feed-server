@@ -65,7 +65,11 @@ export async function createStageStore(connectionString) {
           [key, JSON.stringify(body)],
         );
         return true;
-      } catch {
+      } catch (e) {
+        // A write that fails silently is a cache that looks present and is not.
+        // The message goes to the log so a missing row can be explained instead
+        // of guessed at.
+        console.warn(`[store] write ${key} failed:`, String(e?.message ?? e));
         return false;
       }
     },

@@ -893,7 +893,7 @@ async function standingsTable(cand, season, force) {
         await fdGate();
         const body = await get(`/competitions/${code}/standings?season=${season}`);
         const mapped = { ...mapFdStandings(cand.key, body, cand.country), tableSource: 'official' };
-        if (mapped.table?.length) stageStore?.write(dbKey, mapped).catch(() => {});
+        if (mapped.table?.length) stageStore?.write(dbKey, mapped).catch((e) => console.warn(`[table] store ${dbKey} failed:`, String(e?.message ?? e)));
         return mapped;
       } catch (e) {
         const row = await stageStore?.read(dbKey).catch(() => null);
@@ -1023,7 +1023,11 @@ async function standingsScorers(cand, season, teams, force) {
         const scorers = mapGoalScorers(cand.key, raw, own, cand.country);
         result = { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official' };
       }
-      if (result.scorers?.length) stageStore?.write(dbKey, result).catch(() => {});
+      if (result.scorers?.length) {
+        stageStore?.write(dbKey, result).then((ok) => {
+          if (!ok) console.warn(`[scorers] could not store ${dbKey}`);
+        }).catch((e) => console.warn(`[scorers] store ${dbKey} failed:`, String(e?.message ?? e)));
+      }
       return result;
     } catch (e) {
       const row = await stageStore?.read(dbKey).catch(() => null);
