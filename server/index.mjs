@@ -1941,6 +1941,14 @@ const server = http.createServer(async (req, res) => {
     try {
       const card = await teamCard({ teamId, leagueId });
       if (card) return send(200, card);
+      // No team found is two different answers: a competition we could not read
+      // at all is "try again", and a competition that answered without this club
+      // is "no such club". Telling a reader the club does not exist because the
+      // vendor refused is the wrong sentence.
+      const body = await teamLeagueBody(leagueId).catch(() => null);
+      if (!Object.keys(body?.teams ?? {}).length) {
+        return send(503, { error: 'the club could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 10 });
+      }
       return send(404, { error: 'unknown team or competition' });
     } catch (e) {
       // A card is not worth failing whole: answer with the identity we can name

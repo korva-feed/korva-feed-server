@@ -170,9 +170,16 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
     return id;
   };
 
-  for (const m of (Array.isArray(rawMatches) ? rawMatches : rawMatches ? [rawMatches] : [])) {
+  // Every key a fixture actually carries, so "the provider sends no round" can
+  // be answered with what it does send instead of another guess.
+  const fixtureKeys = new Set();
+  const list = Array.isArray(rawMatches) ? rawMatches : rawMatches ? [rawMatches] : [];
+  for (const m of list) {
     if (!m || !m.home_team || !m.away_team) continue;
-    for (const k of Object.keys(m)) if (/round|stage|group|matchday|week|phase/i.test(k)) roundFields.add(k);
+    for (const k of Object.keys(m)) {
+      fixtureKeys.add(k);
+      if (/round|stage|group|matchday|week|phase|tour/i.test(k)) roundFields.add(k);
+    }
     const homeId = touch(m.home_team);
     const awayId = touch(m.away_team);
     const status = mapStatus(m.status);
@@ -222,7 +229,12 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
   // How many fixtures carried a round of their own. A cup with none cannot be
   // grouped, and saying so is better than an empty `rounds` list that looks
   // like the competition has no rounds.
-  const roundStats = { withRound: roundCount, of: matches.length, fields: [...roundFields] };
+  const roundStats = {
+    withRound: roundCount,
+    of: matches.length,
+    fields: [...roundFields],
+    fixtureKeys: [...fixtureKeys].sort(),
+  };
   return { league, teams, matches, details, standings, roundStats };
 }
 
