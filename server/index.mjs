@@ -1504,6 +1504,19 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
         out.scorersSource = egyptLastError ? 'filgoal.com' : 'yallakora.com';
         out.failedScorers = false;
       }
+      // Our own table, summed from every finished match of the season, replaces the
+      // short official one only when the crawl has covered the whole season so far.
+      const aggregated = await egyptAggregatedScorers(out.scorers ?? []);
+      if (aggregated) {
+        out.scorers = aggregated.rows;
+        out.scorersSource = 'own-aggregation';
+        out.failedScorers = false;
+        out.notes.scorersSource = {
+          source: 'korva aggregation of PitchAPI match player stats',
+          matches: aggregated.matches,
+          ...(aggregated.differences.length ? { officialDifferences: aggregated.differences } : {}),
+        };
+      }
     } catch (e) {
       errors.push(`filgoal scorers: ${String(e?.message ?? e)}`);
     }
@@ -4098,6 +4111,12 @@ async function warmScorers() {
   return filled;
 }
 
+// Egypt's scorer crawl: a few matches every couple of minutes, off the request path.
+// It resumes from Postgres, so a deploy costs it nothing but the pause.
+if (PITCH_KEY && stageStore) {
+  setTimeout(() => { runEgyptAggregation().catch(() => {}); }, 20_000);
+  setInterval(() => { runEgyptAggregation().catch(() => {}); }, 120_000);
+}
 server.listen(PORT, () => {
   console.log(`vortex feed server on :${PORT} (vendor key ${KEY ? 'set' : 'NOT set'})`);
   // Behind the listen: the server answers immediately, the warm-up follows.
