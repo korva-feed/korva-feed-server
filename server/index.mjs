@@ -1106,6 +1106,9 @@ async function standingsScorers(cand, season, teams, force) {
  * standing rather than an empty one.
  */
 const EGYPT_KEY = 'scorers:v1:egypt';
+// The last reason the fuller page could not be read, so the payload can say why the
+// list is the short one instead of leaving it to be guessed from a row count.
+let egyptLastError = null;
 const EGYPT_TTL = 6 * 60 * 60_000;
 
 async function filgoalScorersFor(teams) {
@@ -1118,12 +1121,15 @@ async function filgoalScorersFor(teams) {
     // top four. FilGoal answers only if the fuller page cannot be read, so a
     // four-row list still beats an empty tab.
     let rows = null;
+    let yallakoraError = null;
     try {
       rows = await fetchYallaKoraEgyptScorers({ limit: 20 });
     } catch (e) {
-      console.warn('[egypt] yallakora failed:', String(e?.message ?? e));
+      yallakoraError = String(e?.message ?? e);
+      console.warn('[egypt] yallakora failed:', yallakoraError);
       rows = await fetchFilgoalEgyptScorers({ limit: 20 });
     }
+    if (yallakoraError) egyptLastError = yallakoraError;
     const pool = Object.values(teams ?? {});
     const norm = (v) => normName(String(v ?? ''));
     const scorers = rows.map((r) => {
@@ -1390,7 +1396,7 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
         out.scorers = rows;
         out.scorersSource = 'filgoal';
         out.failedScorers = false;
-        out.notes.scorersSource = { source: 'yallakora.com', cached: true };
+        out.notes.scorersSource = { source: egyptLastError ? 'filgoal.com' : 'yallakora.com', cached: true, ...(egyptLastError ? { yallakoraError: egyptLastError } : {}) };
       }
     } catch (e) {
       errors.push(`filgoal scorers: ${String(e?.message ?? e)}`);
