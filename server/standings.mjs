@@ -18,7 +18,7 @@
 
 import { normName } from './norm.mjs';
 import { AR_CLUBS } from './club-names.mjs';
-import { AR_NAMES as GOAL_AR_NAMES, CREST_KEYS as GOAL_CREST_KEYS, mapStandings as mapGoalStandings } from './goalapi.mjs';
+import { AR_NAMES as GOAL_AR_NAMES, CREST_KEYS as GOAL_CREST_KEYS, mapStandings as mapGoalStandings, placeholderClubName } from './goalapi.mjs';
 
 // A name is never null in one language while it exists in the other: the app
 // draws the Arabic cell first, and a null there is an empty name on screen.
@@ -200,9 +200,12 @@ export function mapGoalTable(key, rows, def, country = L('', '')) {
     if (vendorId === undefined || vendorId === null || !name) continue;
     const id = goalTeamId(key, vendorId);
     if (teams[id]) continue;
+    const crestUrl = pick(r, ['teamLogo', 'teamBadge', 'teamImage', 'logo', 'badge']) ?? team?.logo ?? team?.badge;
+    // The table builds its own club records, so a club the vendor leaves
+    // unnamed was still arriving here as "Team FC" beside its own badge.
     teams[id] = makeTeam({
-      id, leagueId: `go-${key}`, name, country,
-      crestUrl: pick(r, ['teamLogo', 'teamBadge', 'teamImage', 'logo', 'badge']) ?? team?.logo ?? team?.badge,
+      id, leagueId: `go-${key}`, name: placeholderClubName(crestUrl) ?? name, country,
+      crestUrl,
       glyph: Object.keys(teams).length,
     });
   }

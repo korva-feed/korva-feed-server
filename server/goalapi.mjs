@@ -173,6 +173,15 @@ const badgeSlug = (badge) => {
   return m ? m[1].toLowerCase() : null;
 };
 
+/**
+ * The real name of a club the vendor leaves unnamed, or null.
+ *
+ * Exported because the standings table builds its own team records from the
+ * vendor's rows, and it was the last place the placeholder survived: the same
+ * club arrived there as "Team FC" beside its own badge.
+ */
+export const placeholderClubName = (badge) => PLACEHOLDER_CLUB_FIXES[badgeSlug(badge)] ?? null;
+
 export function mapLeague(leagueKey, fixtures, defOverride = null) {
   const def = defOverride ?? LEAGUES.find((l) => l.key === leagueKey);
   if (!def) throw new Error(`unknown league ${leagueKey}`);
