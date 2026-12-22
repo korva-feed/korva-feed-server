@@ -1463,6 +1463,46 @@ function standingsKeysFor({ id, provider, vendorId, leagueId }) {
  * still has its own request to answer with, so a slow source must not hold the
  * whole league payload open.
  */
+/**
+ * Arabic names for the formation: every player on the sheet, and the coach.
+ *
+ * The lineup comes from the provider in Latin script, and the app is Arabic, so a
+ * sheet of Latin names beside an Arabic header is the wrong shape. The Arabic
+ * Wikipedia's own title is the name, and it is asked for once per player and kept -
+ * in memory and in Postgres - so a sheet costs its lookups once, not on every open.
+ * A short budget keeps a cold sheet from holding the match open: the names that
+ * are ready are used, and the rest are filled on the next open.
+ */
+async function fillFormationArabic(body) {
+  const lineups = body?.detail?.lineups;
+  if (!Array.isArray(lineups) || !lineups.length) return;
+  const needs = [];
+  for (const side of lineups) {
+    const coach = side?.coach;
+    if (coach && (!coach.ar || coach.ar === coach.en) && coach.en) needs.push(coach);
+    for (const p of [...(side?.starters ?? []), ...(side?.bench ?? [])]) {
+      if (p?.name && (!p.name.ar || p.name.ar === p.name.en) && p.name.en) needs.push(p.name);
+    }
+  }
+  if (!needs.length) return;
+  const deadline = Date.now() + 2_500;
+  for (const slot of needs) {
+    if (Date.now() > deadline) break;
+    const latin = String(slot.en ?? '').trim();
+    if (!latin) continue;
+    const key = `langlink:${latin.toLowerCase()}`;
+    const hit = playerNameCache.get(key);
+    if (hit) {
+      if (hit.ar) slot.ar = hit.ar;
+      continue;
+    }
+    const ar = await arabicNameFromWikipedia({ name: latin });
+    playerNameCache.set(key, { at: Date.now(), ar });
+    if (ar) slot.ar = ar;
+  }
+  persistPlayerArabicNames();
+}
+
 /** Stored lists whose faces are being re-resolved, so a burst asks once. */
 const refreshingScorerFaces = new Set();
 
@@ -3142,6 +3182,7 @@ const server = http.createServer(async (req, res) => {
       // resolver is normally warm from the league or day screen the reader came
       // from, and a cold one gets a short budget here rather than making the tab
       // ask and show "being prepared".
+      await fillFormationArabic(body);
       if (leagueId) {
         try {
           const st = await Promise.race([
