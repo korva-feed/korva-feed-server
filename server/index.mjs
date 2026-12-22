@@ -1840,6 +1840,7 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
           out.statsRawKeys = Object.keys(log ?? {});
           out.statsRawFilters = log?.filters ?? null;
           out.statsRawResultSet = log?.resultSet ?? null;
+          out.statsRawAggregations = log?.aggregations ?? null;
           out.statsMatchCount = Array.isArray(log?.matches) ? log.matches.length : null;
           out.statsFirstMatchKeys = Array.isArray(log?.matches) && log.matches[0] ? Object.keys(log.matches[0]) : null;
         }

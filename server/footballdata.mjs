@@ -317,7 +317,7 @@ export async function fetchPerson(personId, { key, fetchImpl = fetch, gate = nul
  * treats as "no stats", never as an error on the card.
  */
 export async function fetchPersonMatches(personId, { key, fetchImpl = fetch, gate = null, scope = null } = {}) {
-  return get(`/persons/${encodeURIComponent(String(personId))}/matches?limit=1`, key, fetchImpl, gate, scope);
+  return get(`/persons/${encodeURIComponent(String(personId))}/matches?limit=100`, key, fetchImpl, gate, scope);
 }
 
 /** One club's finished matches, newest first, straight from football-data. */
