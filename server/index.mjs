@@ -2483,8 +2483,13 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/league') {
-    const provider = url.searchParams.get('provider') ?? '';
     const rawId = url.searchParams.get('id') ?? '';
+    // The id itself names the provider: "pa-" is PitchAPI and "go-" is GOAL. The
+    // app sends the id it holds and no provider parameter, and a catalogue id
+    // without one used to reach the builder as "unknown provider" - the exact
+    // request the app makes for the Premier League was the one that failed.
+    const provider = url.searchParams.get('provider')
+      ?? (/^pa-/.test(rawId.trim()) ? 'pitchapi' : /^go(?:al)?-/.test(rawId.trim()) ? 'goalapi' : '');
     // The app asks for a competition by the id it holds, which is ours ("pa-egy")
     // or the vendor's ("pa-l_46aZMC"). PitchAPI only answers to the vendor id, so
     // "pa-egy" used to reach them as-is and come back 400 - the Egyptian fixtures
