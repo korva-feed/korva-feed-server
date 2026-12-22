@@ -1550,6 +1550,21 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   // for: the resolution carries on in the background and warms the cache, and
   // the next request for this competition carries the table. The app has its own
   // /api/standings request for the first time it opens the tab.
+  // Egypt, on the league path: the resolve can end without a scorer list (its
+  // official source refuses, and its table build is slow enough to lose the race),
+  // so the page that publishes the list is read here directly. It reads Postgres
+  // first, so only the first request every six hours pays for the fetch.
+  if (!result?.scorers?.length && String(targetId ?? id ?? '').replace(/^(pa|go)-/, '').trim() === 'egy') {
+    try {
+      const rows = await Promise.race([filgoalScorersFor(body.teams ?? {}), sleep(4000).then(() => null)]);
+      if (rows?.length) {
+        result = { ...(result ?? { table: [], teams: {}, notes: {} }), scorers: rows, scorersSource: 'filgoal' };
+      }
+    } catch (e) {
+      console.warn('[filgoal] league path failed:', String(e?.message ?? e));
+    }
+  }
+
   // A rebuild that failed or came back empty never replaces a list we already
   // hold: the stored one is the answer, and the screen keeps its rows.
   if ((!result || !result.scorers?.length) && stored?.scorers?.length) {
