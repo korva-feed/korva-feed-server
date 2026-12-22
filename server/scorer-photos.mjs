@@ -187,6 +187,11 @@ export async function findScorerPhoto({ name, club, vendorTeamId = null, goalKey
   if (hit && Date.now() - hit.at < 7 * 24 * 60 * 60_000) return hit.photo;
 
   let photo = null;
+  // Did we actually get to ask? A 429 is the source refusing to answer, not the
+  // source saying this player has no portrait. The two must not be stored the
+  // same way: a cached "no photo" lasts a week, so a burst of lookups at boot
+  // used to poison a whole scorers list into initials until the next deploy.
+  let couldNotAsk = false;
   // GOAL's own player photos are deliberately not used. Section 7 of their terms
   // says images are for identification, that they own nothing, and that
   // "displaying them in your application, website, or product may require
@@ -237,7 +242,7 @@ export async function findScorerPhoto({ name, club, vendorTeamId = null, goalKey
         };
       }
     }
-  } catch { /* a rate limit here falls through to the resolver below */ }
+  } catch { /* a rate limit here falls through to the resolver below */ couldNotAsk = true; }
 
   if (!photo) try {
     const entity = await resolveWikiEntity({ name, club, fetchImpl });
@@ -255,8 +260,12 @@ export async function findScorerPhoto({ name, club, vendorTeamId = null, goalKey
   } catch {
     // A lookup that fails is a row without a face, never a broken scorers card.
     photo = null;
+    couldNotAsk = true;
   }
-  cache?.set(key, { at: Date.now(), photo });
+  // Only a real answer is kept. A failure is asked again next time, which costs
+  // one request and is the difference between a list of faces and a week of
+  // initials after a rate limit.
+  if (!couldNotAsk) cache?.set(key, { at: Date.now(), photo });
   return photo;
 }
 
@@ -274,12 +283,26 @@ export async function fetchCredits(photos, { fetchImpl = fetch } = {}) {
   const files = [...new Set(photos.map((p) => p?.file).filter(Boolean))];
   const out = new Map();
   if (!files.length) return out;
-  try {
-    const titles = files.map((f) => `File:${f}`).join('|');
-    const body = await jget(
-      `https://commons.wikimedia.org/w/api.php?action=query&titles=${encodeURIComponent(titles)}&prop=imageinfo&iiprop=extmetadata%7Curl&format=json`,
-      fetchImpl,
-    );
+  // Batches of eight, each with one retry. One long request for twenty files is
+  // what a card of faces hung on: when that single call failed, every row lost
+  // its credit and the whole list fell back to initials. A failed batch now
+  // costs its own eight rows, not the card.
+  const batches = [];
+  for (let i = 0; i < files.length; i += 8) batches.push(files.slice(i, i + 8));
+  for (const batch of batches) {
+    let body = null;
+    for (let attempt = 0; attempt < 2 && !body; attempt += 1) {
+      try {
+        const titles = batch.map((f) => `File:${f}`).join('|');
+        body = await jget(
+          `https://commons.wikimedia.org/w/api.php?action=query&titles=${encodeURIComponent(titles)}&prop=imageinfo&iiprop=extmetadata%7Curl&format=json`,
+          fetchImpl,
+        );
+      } catch (e) {
+        if (attempt === 1) console.warn(`[scorer-photos] credit batch of ${batch.length} failed:`, String(e?.message ?? e));
+        else await new Promise((r) => { setTimeout(r, 500); });
+      }
+    }
     for (const page of Object.values(body?.query?.pages ?? {})) {
       const info = page?.imageinfo?.[0] ?? null;
       const meta = info?.extmetadata ?? {};
@@ -297,8 +320,6 @@ export async function fetchCredits(photos, { fetchImpl = fetch } = {}) {
       out.set(name, credit);
       out.set(name.replace(/ /g, '_'), credit);
     }
-  } catch {
-    // No credit data is a row without a face, not a face without a credit.
   }
   return out;
 }

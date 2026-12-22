@@ -425,6 +425,46 @@ function stageEntriesNow(code) {
 const stageStore = await createStageStore(process.env.DATABASE_URL).catch(() => null);
 const stageFromDb = new Map();
 
+/**
+ * Portraits, kept where a deploy cannot wipe them.
+ *
+ * Resolving a face is one Wikipedia call per player, and Wikipedia answers 429
+ * after a handful of them. The resolved answers used to live in a Map, so every
+ * deploy started from nothing and a restart during a rate limit left the scorers
+ * list as initials - which is exactly what happened. The decisions now go into
+ * Postgres under one key and are read back at boot, so a restart re-resolves
+ * nothing and the list is the same list it was a minute before the deploy.
+ */
+const SCORER_PHOTO_KEY = 'scorer-photos:v1';
+let photoFlushTimer = null;
+
+function persistScorerPhotos() {
+  if (!stageStore || photoFlushTimer) return;
+  photoFlushTimer = setTimeout(() => {
+    photoFlushTimer = null;
+    const body = {};
+    for (const [k, v] of scorerPhotoCache) body[k] = v;
+    stageStore.write(SCORER_PHOTO_KEY, body).catch(() => {});
+  }, 1500);
+  photoFlushTimer.unref?.();
+}
+
+async function warmScorerPhotoCache() {
+  if (!stageStore) return 0;
+  const row = await Promise.race([stageStore.read(SCORER_PHOTO_KEY), sleep(2500).then(() => null)]);
+  const body = row?.body;
+  if (!body || typeof body !== 'object') return 0;
+  let restored = 0;
+  for (const [k, v] of Object.entries(body)) {
+    if (!v || typeof v !== 'object' || !('photo' in v)) continue;
+    if (scorerPhotoCache.has(k)) continue;
+    scorerPhotoCache.set(k, v);
+    restored += 1;
+  }
+  console.log(`[warm] scorer portraits: ${restored} restored from the database`);
+  return restored;
+}
+
 async function stageEntriesDurable(code) {
   const now = stageEntriesNow(code);
   if (now?.entries?.length) return now;
@@ -879,7 +919,9 @@ const SCORER_PHOTO_MIN_SHARE = 0.6;
 
 async function attachScorerPhotos(scorers, teams) {
   if (!Array.isArray(scorers) || !scorers.length) return scorers;
-  const rows = await mapLimit(scorers, 4, async (row) => {
+  // Two at a time, not four: Wikipedia rate limits by client, and a burst is
+  // what turned a card of faces into a card of initials.
+  const rows = await mapLimit(scorers, 2, async (row) => {
     const club = teams?.[row.teamId]?.name?.en ?? '';
     // A GOAL-sourced row carries go-<key>-<vendorTeamId>; the vendor id is what
     // their player search matches on.
@@ -911,8 +953,9 @@ async function attachScorerPhotos(scorers, teams) {
     }
   });
   const withPhoto = rows.filter((r) => r.photo);
-  if (!withPhoto.length) return rows;
+  if (!withPhoto.length) { persistScorerPhotos(); return rows; }
   const credits = await fetchCredits(withPhoto.map((r) => r.photo));
+  persistScorerPhotos();
   return rows.map((r) => {
     if (!r.photo) return r;
     const credit = credits.get(r.photo.file) ?? null;
@@ -2910,4 +2953,7 @@ server.listen(PORT, () => {
   setTimeout(() => { warmFinishedDetails().catch((e) => console.warn('[warm] failed:', e?.message ?? e)); }, 1500);
   // The round index goes into the database on the first boot after a cold one.
   warmStageIndexes();
+  // Faces first: the first reader of a scorers list must not be the one paying
+  // for twenty Wikipedia lookups.
+  warmScorerPhotoCache().catch((e) => console.warn('[warm] portraits failed:', e?.message ?? e));
 });
