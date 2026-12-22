@@ -1516,6 +1516,49 @@ async function fillFormationArabic(body) {
   persistPlayerArabicNames();
 }
 
+/**
+ * Arabic names for the clubs, wherever a club appears.
+ *
+ * The app is Arabic and a club is "Inter Milan" in every payload. The names come
+ * from the table the app already carries (server/club-names.mjs) first, then from
+ * the Arabic Wikipedia's own title for the club - a name someone actually uses,
+ * not a transliteration. A club with neither keeps its Latin name; nothing here
+ * invents one.
+ *
+ * A name is asked for once: the answer is kept in memory and in Postgres, so a
+ * deploy does not throw the work away.
+ */
+async function arabicClubNameFor(nameEn) {
+  const latin = String(nameEn ?? '').trim();
+  if (!latin) return null;
+  const known = AR_CLUBS[normName(latin)];
+  if (known) return known;
+  const key = `club:${normName(latin)}`;
+  const hit = playerNameCache.get(key);
+  if (hit) return hit.ar;
+  const ar = await arabicNameFromWikipedia({ name: latin }).catch(() => null);
+  playerNameCache.set(key, { at: Date.now(), ar });
+  return ar;
+}
+
+/** Fill every club's Arabic name in a payload's team map, within a small budget. */
+async function fillClubArabicNames(payload) {
+  const teams = payload?.teams;
+  if (!teams || typeof teams !== 'object') return payload;
+  const deadline = Date.now() + 2_000;
+  let changed = false;
+  for (const team of Object.values(teams)) {
+    const name = team?.name;
+    if (!name?.en) continue;
+    if (name.ar && name.ar !== name.en) continue;
+    if (Date.now() > deadline) break;
+    const ar = await arabicClubNameFor(name.en);
+    if (ar) { name.ar = ar; changed = true; }
+  }
+  if (changed) persistPlayerArabicNames();
+  return payload;
+}
+
 /** Stored lists whose faces are being re-resolved, so a burst asks once. */
 const refreshingScorerFaces = new Set();
 
@@ -2979,7 +3022,7 @@ const server = http.createServer(async (req, res) => {
       // A club with no crest still has to draw something: the same monogram the
       // cup path gives it, so a small club is a coloured badge with its initials
       // rather than an empty square.
-      return send(200, applyDisplayLabels(withMonograms(cup ? decorateCup(body) : await withLeagueStandings(body, { id: rawId, provider, vendorId }))));
+      return send(200, applyDisplayLabels(withMonograms(await fillClubArabicNames(cup ? decorateCup(body) : await withLeagueStandings(body, { id: rawId, provider, vendorId })))));
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       if (hit) return send(200, { ...hit.body, stale: true });
@@ -3170,7 +3213,12 @@ const server = http.createServer(async (req, res) => {
     if (!leagueId) return send(400, { error: 'missing league' });
     try {
       const card = await teamCard({ teamId, leagueId });
-      if (card) return send(200, applyDisplayLabels(card));
+      if (card) {
+        const ar = await arabicClubNameFor(card?.team?.name?.en ?? '');
+        if (ar && card?.team?.name) card.team.name.ar = ar;
+        persistPlayerArabicNames();
+        return send(200, applyDisplayLabels(card));
+      }
       // No team found is two different answers: a competition we could not read
       // at all is "try again", and a competition that answered without this club
       // is "no such club". Telling a reader the club does not exist because the
