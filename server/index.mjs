@@ -2596,7 +2596,7 @@ const server = http.createServer(async (req, res) => {
     const koCup = /^ko-/.test(id) ? CUPS.find((c) => c.provider === 'koorayoum' && id.startsWith(`ko-${c.id}-`)) : null;
     if (koCup) {
       try {
-        return send(200, await koorayoumCupMatch(koCup, id));
+        return send(200, withMonograms(await koorayoumCupMatch(koCup, id)));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         return send(503, { error: 'this cup match could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 20, id, detail: message });
@@ -2605,7 +2605,7 @@ const server = http.createServer(async (req, res) => {
     const espnCup = /^es-/.test(id) ? CUPS.find((c) => c.provider === 'espn' && id.startsWith(`es-${c.id}-`)) : null;
     if (espnCup) {
       try {
-        return send(200, await espnCupMatch(espnCup, id));
+        return send(200, withMonograms(await espnCupMatch(espnCup, id)));
       } catch (e) {
         const message = String(e && e.message ? e.message : e);
         // A cup that cannot be read shows nothing rather than an empty shell.
@@ -2631,7 +2631,7 @@ const server = http.createServer(async (req, res) => {
     const noTimeline = hit?.body?.timelineSource === 'none';
     const finished = hit?.body?.meta?.status === 'finished';
     const ttl = finished && !noTimeline ? 7 * 24 * 60 * 60_000 : noTimeline ? 2 * 60_000 : 60_000;
-    if (hit && !force && Date.now() - hit.at < ttl) return send(200, { ...hit.body, cached: true });
+    if (hit && !force && Date.now() - hit.at < ttl) return send(200, withMonograms({ ...hit.body, cached: true }));
     try {
       const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: fdGate, seasonCache, pitchCache, pitchSeasonCache });
       // A body built around a vendor refusal is not data. Serving it as one would
@@ -2639,7 +2639,7 @@ const server = http.createServer(async (req, res) => {
       // would make that permanent. The last good body wins; with none, the answer
       // is a retryable error so the app tries again.
       if (body.transient) {
-        if (hit) return send(200, { ...hit.body, stale: true, cached: true });
+        if (hit) return send(200, withMonograms({ ...hit.body, stale: true, cached: true }));
         return send(429, {
           error: 'the source is busy just now, try again shortly',
           retryable: true,
@@ -2647,7 +2647,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
       matchDetailCache.set(id, { at: Date.now(), body });
-      return send(200, body);
+      return send(200, withMonograms(body));
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       // The provider's own rate limit is not a broken server: it is "come back
@@ -2656,7 +2656,7 @@ const server = http.createServer(async (req, res) => {
       // already hold a good body for this match, the reader gets that instead of
       // an error.
       if (/\b429\b/.test(message)) {
-        if (hit) return send(200, { ...hit.body, stale: true, cached: true });
+        if (hit) return send(200, withMonograms({ ...hit.body, stale: true, cached: true }));
         return send(429, {
           error: 'provider rate limit reached, try again shortly',
           retryable: true,
@@ -2665,7 +2665,7 @@ const server = http.createServer(async (req, res) => {
       }
       // A failure after a good read is worth saying out loud, with the last
       // good body attached, rather than an empty match screen.
-      if (hit) return send(200, { ...hit.body, stale: true });
+      if (hit) return send(200, withMonograms({ ...hit.body, stale: true }));
       return send(502, { error: message });
     }
   }
@@ -2677,7 +2677,7 @@ const server = http.createServer(async (req, res) => {
     // A build that could not reach some competitions still answers 200 - the
     // competitions that worked are worth showing - but it says so in `errors`
     // instead of returning an empty feed with errors: null.
-    return send(200, body);
+    return send(200, withMonograms(body));
   } catch (e) {
     return send(502, { error: String(e && e.message ? e.message : e) });
   }
