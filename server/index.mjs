@@ -1503,8 +1503,11 @@ async function arabicNameForLatin(latin) {
   const known = arabicPlayerName(text);
   if (known) return known;
   const key = `langlink:${text.toLowerCase()}`;
+  // Only a name counts as cached. A stored "no article" is kept so a repeat costs
+  // nothing, but it must not stop a better resolver from trying again later: the
+  // nulls stored before the hyphenated spelling was tried kept a Saudi squad Latin.
   const hit = playerNameCache.get(key);
-  if (hit) return hit.ar;
+  if (hit?.ar) return hit.ar;
   const ar = await arabicNameFromWikipedia({ name: text }).catch(() => null);
   playerNameCache.set(key, { at: Date.now(), ar });
   return ar;
@@ -1526,7 +1529,7 @@ async function arabicNamesFor(latinNames) {
     const known = arabicPlayerName(text);
     if (known) { out.set(key, known); continue; }
     const hit = playerNameCache.get(`langlink:${key}`);
-    if (hit) { out.set(key, hit.ar); continue; }
+    if (hit?.ar) { out.set(key, hit.ar); continue; }
     ask.push(text);
   }
   if (ask.length) {
