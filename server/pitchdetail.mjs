@@ -351,6 +351,57 @@ export function createPitchDetailCache({ now = () => Date.now(), liveTtlMs = 60_
 }
 
 /**
+ * Assists per player, from /v1/matches/{id}/players.
+ *
+ * That resource answers with one line per player who featured, and each line is
+ * a list of stat groups: `top_stats` for everyone (minutes, goals, assists, xG,
+ * xA), plus attack, defense and duels for outfielders. We do not need the other
+ * groups and we do not want to depend on the exact nesting, so this reads the
+ * payload for any object that carries a player id and, somewhere inside it, a
+ * stat keyed `assists`. A player with no line did not feature, which is a zero,
+ * not a missing number; a payload with no assists key at all returns null so the
+ * caller can say the number is unknown rather than print a zero it invented.
+ */
+function assistsOf(node) {
+  let found = null;
+  const seen = new Set();
+  const walk = (n) => {
+    if (found !== null || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { n.forEach(walk); return; }
+    if (n.key === 'assists' || n.name === 'assists' || n.stat === 'assists') {
+      const v = num(n.value ?? n.raw ?? n.total ?? n.display_value ?? n.displayValue);
+      if (v !== null) { found = v; return; }
+    }
+    for (const v of Object.values(n)) walk(v);
+  };
+  walk(node);
+  return found;
+}
+
+export function mapPitchPlayerAssists(raw) {
+  if (!raw) return null;
+  const map = new Map();
+  const seen = new Set();
+  let rows = 0;
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { n.forEach(walk); return; }
+    const id = n.player_id ?? n.playerId ?? n.player?.id ?? null;
+    if (typeof id === 'string' && id.startsWith('p_')) {
+      rows += 1;
+      const a = assistsOf(n);
+      if (a !== null && !map.has(id)) map.set(id, a);
+    }
+    for (const v of Object.values(n)) walk(v);
+  };
+  walk(raw);
+  if (!rows) return null;
+  return map;
+}
+
+/**
  * One match's events, statistics and lineups from PitchAPI.
  *
  * The three calls run together; one failing does not lose the other two, so a
@@ -370,9 +421,9 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
 
   // The match resource rides along: it is where the score, the status and the
   // venue come from, and the score is what the reconciliation guard needs.
-  const [eventsRaw, statsRaw, lineupsRaw, matchRaw] = cache
-    ? await cache.get(matchId, () => Promise.all([load('events'), load('stats'), load('lineups'), load('')]), { finished })
-    : await Promise.all([load('events'), load('stats'), load('lineups'), load('')]);
+  const [eventsRaw, statsRaw, lineupsRaw, matchRaw, playersRaw] = cache
+    ? await cache.get(matchId, () => Promise.all([load('events'), load('stats'), load('lineups'), load(''), load('players')]), { finished })
+    : await Promise.all([load('events'), load('stats'), load('lineups'), load(''), load('players')]);
 
   // The lineups payload is also where the two club ids come from, so the
   // timeline can be split by side. Without it, events with no side are dropped
@@ -412,6 +463,40 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
   // The rest of the eleven, from the scorer-photo lookup, matched on name and club.
   if (lineups) {
     lineups = fillLineupPhotos(lineups);
+  }
+
+  /**
+   * Goals and assists per player, for the boot badge on the formation.
+   *
+   * Goals are counted from the timeline the screen already draws, so the badge
+   * and the timeline can never disagree. Assists come from the provider's own
+   * per-player line, keyed by the same player_id the lineups carry; a player
+   * with no line did not feature, so their assists are 0 rather than unknown.
+   * When the call failed, assists stay null and the app can leave the badge off
+   * instead of printing a zero it made up.
+   */
+  const assistMap = mapPitchPlayerAssists(playersRaw);
+  if (lineups) {
+    const goalsBy = new Map();
+    for (const e of events) {
+      if ((e.type === 'goal' || e.type === 'penalty') && e.playerId) {
+        goalsBy.set(e.playerId, (goalsBy.get(e.playerId) ?? 0) + 1);
+      }
+    }
+    const withContributions = (list) => list.map((p) => ({
+      ...p,
+      contributions: {
+        goals: goalsBy.get(p.playerId) ?? 0,
+        assists: assistMap ? (assistMap.get(p.playerId) ?? 0) : null,
+      },
+    }));
+    lineups = lineups.map((side) => ({
+      ...side,
+      starters: withContributions(side.starters),
+      bench: withContributions(side.bench),
+    }));
+    if (playersRaw && !assistMap) notes.push('pitchapi players payload carried no player rows');
+    if (playersRaw && assistMap && !assistMap.size) notes.push('pitchapi players payload carried no assists key');
   }
 
   /**
@@ -507,6 +592,11 @@ export async function fetchPitchDetail({ matchId, key, cache, fetchImpl = fetch,
         : lineupsRaw
           ? { available: false, reason: 'lineups-unconfirmed' }
           : { available: false, reason: 'provider-error' },
+      contributions: lineups
+        ? (assistMap
+          ? { available: true, source: 'pitchapi' }
+          : { available: false, reason: playersRaw ? 'provider-no-assists' : 'provider-error' })
+        : { available: false, reason: 'no-lineups' },
     },
   };
 }
