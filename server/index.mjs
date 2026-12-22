@@ -1827,38 +1827,59 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
       const shirt = numOrUndef(pick(raw, ['shirtNumber']));
       if (shirt !== undefined) out.player.shirtNumber = shirt;
 
-      // Season numbers, from the person's own match log: one call returns the
-      // vendor's aggregations for the season - matches on the pitch, starts,
-      // minutes, goals, assists and cards - which is the whole of what a card
-      // shows. A plan tier that does not cover this subresource answers 403, and
-      // that is "no stats", never an error on the card: the identity above is
-      // already worth showing.
+      // The player's own match log: one call, free on our plan, and the only
+      // route the vendor gives us to anything per player. The season totals
+      // (aggregations) come back as a sentence - "As this a CPU intensive
+      // operation, this is only available for paid subscriptions" - so they are
+      // not available to us and are not faked. The log itself is: sixteen
+      // matches this season for this player, and each row carries the date, the
+      // competition and both clubs, which is enough to draw his recent matches
+      // truthfully. What it does NOT carry is his goals, assists or minutes, so
+      // those stay absent rather than invented.
       try {
         const log = await fetchPersonMatches(personId, { key: KEY, gate: fdGate, scope: CODES[leagueKey] ? leagueKey : null });
-        const agg = log?.aggregations ?? log?.resultSet?.aggregations ?? null;
+        const rows = Array.isArray(log?.matches) ? log.matches : [];
         if (debug) {
           out.statsRawKeys = Object.keys(log ?? {});
-          out.statsRawFilters = log?.filters ?? null;
-          out.statsRawResultSet = log?.resultSet ?? null;
           out.statsRawAggregations = log?.aggregations ?? null;
-          out.statsMatchCount = Array.isArray(log?.matches) ? log.matches.length : null;
-          out.statsFirstMatchKeys = Array.isArray(log?.matches) && log.matches[0] ? Object.keys(log.matches[0]) : null;
+          out.statsMatchCount = rows.length;
+          out.statsFirstMatchKeys = rows[0] ? Object.keys(rows[0]) : null;
         }
-        const n = (v) => (typeof v === 'number' ? v : Number.isFinite(Number(v)) ? Number(v) : undefined);
-        const stat = (from, to) => {
-          const v = n(agg?.[from]);
-          if (v !== undefined) out.stats[to] = v;
-        };
+        const agg = log?.aggregations && typeof log.aggregations === 'object' ? log.aggregations : null;
+        const num = (v) => (typeof v === 'number' ? v : Number.isFinite(Number(v)) ? Number(v) : undefined);
         if (agg) {
-          stat('matchesOnPitch', 'appearances');
-          stat('startingXI', 'starts');
-          stat('minutesPlayed', 'minutes');
-          stat('goals', 'goals');
-          stat('assists', 'assists');
-          stat('yellowCards', 'yellowCards');
-          stat('redCards', 'redCards');
-          out.stats.season = log?.filters?.season ?? null;
-          out.stats.competitions = String(log?.filters?.competitions ?? '') || null;
+          const map = { matchesOnPitch: 'appearances', startingXI: 'starts', minutesPlayed: 'minutes', goals: 'goals', assists: 'assists', yellowCards: 'yellowCards', redCards: 'redCards' };
+          for (const [from, to] of Object.entries(map)) {
+            const v = num(agg[from]);
+            if (v !== undefined) out.stats[to] = v;
+          }
+        }
+        if (rows.length) {
+          // The count is what the log holds: matches this player appears in,
+          // across the competitions he played. Named as such, not as minutes.
+          out.stats.matchesInLog = rows.length;
+          out.stats.competitions = [...new Set(rows.map((m) => m?.competition?.name).filter(Boolean))].slice(0, 4).join(', ') || null;
+          const teamId = pick(raw, ['currentTeam', 'id']) && out.team?.id ? out.team.id : null;
+          out.recent = rows
+            .slice()
+            .sort((a, b) => String(b?.utcDate ?? '').localeCompare(String(a?.utcDate ?? '')))
+            .slice(0, 10)
+            .map((m) => {
+              const homeId = m?.homeTeam?.id;
+              const isHome = teamId ? String(homeId) === String(String(teamId).replace(/^[a-z0-9]+-/, '')) : null;
+              const opponent = isHome === null ? null : (isHome ? m?.awayTeam : m?.homeTeam);
+              return {
+                matchId: `${leagueKey}-${m?.id}`,
+                date: m?.utcDate ?? null,
+                competition: m?.competition?.name ?? null,
+                matchday: m?.matchday ?? null,
+                opponent: opponent ? { name: L(AR_CLUBS[normName(opponent?.name)] ?? opponent?.name, opponent?.name), crest: null } : null,
+                homeAway: isHome === null ? null : (isHome ? 'home' : 'away'),
+                score: m?.score?.fullTime ? { home: m.score.fullTime.home ?? null, away: m.score.fullTime.away ?? null } : null,
+                goals: null,
+                minutes: null,
+              };
+            });
         }
       } catch (e) {
         // 403 is the plan, 429 is the minute: neither empties the card.
