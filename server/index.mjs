@@ -2809,6 +2809,30 @@ async function buildTeamCard({ teamId, leagueId }) {
     }
     : null;
 
+  // A fixture in the body carries only the two ids, so the card's next match read
+  // as "5:00 PM - Brentford -" with no opponent and no ground. The names and crests
+  // are in the same body under the ids; the ground is the home club's own stadium,
+  // which is where a league fixture is played. A cup tie at a neutral ground keeps
+  // the empty venue rather than claiming the wrong one.
+  const matchTeam = (tid) => {
+    const t = teamOf(body?.teams, tid) ?? teamByIdTail(body?.teams, tid);
+    return t
+      ? { id: t.id ?? String(tid ?? ''), name: t.name ?? L('', ''), crest: t.crestUrl ?? null }
+      : { id: String(tid ?? ''), name: L('', ''), crest: null };
+  };
+  const filled = (label) => (label && ((label.ar ?? '') !== '' || (label.en ?? '') !== '') ? label : null);
+  const withSides = (m) => {
+    if (!m) return m;
+    const homeTeam = teamOf(body?.teams, m.homeId) ?? teamByIdTail(body?.teams, m.homeId);
+    return {
+      ...m,
+      home: matchTeam(m.homeId),
+      away: matchTeam(m.awayId),
+      venue: filled(m.venue) ?? filled(homeTeam?.stadium) ?? m.venue,
+      competition: { id: leagueId, name: league?.name ?? L('', '') },
+    };
+  };
+
   const scorersOf = (key) => {
     const all = body?.scorers ?? {};
     const list = all[key] ?? all[league?.id] ?? [];
@@ -2830,9 +2854,9 @@ async function buildTeamCard({ teamId, leagueId }) {
       country: league?.country ?? L('', ''),
     },
     standing,
-    nextMatch: next,
-    upcoming: upcoming.slice(0, 5),
-    lastMatches: finished.slice(0, 5),
+    nextMatch: withSides(next),
+    upcoming: upcoming.slice(0, 5).map(withSides),
+    lastMatches: finished.slice(0, 5).map(withSides),
     topScorers,
     // A card whose history could not be read in time says so rather than
     // pretending the club has played once this season.
