@@ -2354,10 +2354,14 @@ async function clubFromScorers(leagueKey, playerId) {
   if (!rows.length) return null;
   const hit = rows.find((r) => String(r?.playerId ?? '') === String(playerId));
   if (!hit?.teamId) return null;
+  // The row's own club label can be empty; the list's team map carries the club the
+  // app already draws, so the name and the crest come from there when it does.
+  const fromTeams = stored?.body?.teams?.[hit.teamId] ?? null;
+  const name = (hit.teamName?.en || hit.teamName?.ar) ? hit.teamName : (fromTeams?.name ?? L('', ''));
   return {
     id: hit.teamId,
-    name: hit.teamName ?? L('', ''),
-    crest: hit.teamCrest ?? null,
+    name,
+    crest: hit.teamCrest ?? fromTeams?.crestUrl ?? null,
     leagueName: NAMES[leagueKey] ?? null,
   };
 }
