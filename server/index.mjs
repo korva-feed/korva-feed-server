@@ -1375,6 +1375,151 @@ async function liveOne(id) {
 const liveHub = createLiveHub({ fetchOne: liveOne });
 liveHub.start();
 
+/* ------------------------------------------------------------------ *
+ * The club card.
+ *
+ * One request answers everything the app draws for a club: who it is, where it
+ * sits, what it plays next, its last five and its scorers. Everything is taken
+ * from the competition body the other routes already build, so the card and the
+ * league tab cannot disagree, and nothing new is fetched from a vendor beyond
+ * what that body needs.
+ * ------------------------------------------------------------------ */
+
+const teamCache = createStandingsCache({ ttlMs: 60_000 });
+
+/** The competition body a club card is built from, whichever source serves it. */
+async function teamLeagueBody(leagueId) {
+  const id = String(leagueId ?? '').trim();
+  if (!id) return null;
+  const cup = cupOf({ id, provider: '', vendorId: id });
+  if (cup && (cup.provider === 'espn' || cup.provider === 'koorayoum')) return await cupLeagueBody(cup);
+  if (CODES[id]) {
+    const def = {
+      key: id, id, season: '2026/2027',
+      name: NAMES[id] ?? L('', id), country: COUNTRIES[id] ?? L('', ''),
+      short: (NAMES[id]?.en ?? id).replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
+      color: '#121722', colorAlt: '#B7FF3C',
+    };
+    return await withLeagueStandings(await footballLeagueBody(id, def), { id, provider: 'football-data', vendorId: id });
+  }
+  const target = FEED_TARGETS[id]
+    ?? Object.values(FEED_TARGETS).find((t) => t.vendorId === id || `pa-${t.vendorId}` === id);
+  if (target) {
+    const def = {
+      key: target.key, id: target.vendorId, season: '2026/2027',
+      name: target.name, country: target.country,
+      short: (target.name?.en ?? target.key).replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
+      color: '#121722', colorAlt: '#B7FF3C',
+    };
+    const body = await leagueBody(target.provider, target.vendorId, def);
+    return await withLeagueStandings(body, { id, provider: target.provider, vendorId: target.vendorId });
+  }
+  return null;
+}
+
+const teamOf = (teams, teamId) => teams?.[teamId]
+  ?? Object.values(teams ?? {}).find((t) => String(t?.id) === String(teamId))
+  ?? null;
+
+/** Just the identity of a club, for the answer a failed card falls back to. */
+async function teamIdentity(teamId, leagueId) {
+  try {
+    const body = await teamLeagueBody(leagueId);
+    const team = teamOf(body?.teams, teamId);
+    if (!team) return null;
+    const league = body?.leagues?.[0] ?? null;
+    return {
+      id: team.id,
+      name: team.name,
+      crest: team.crestUrl ?? null,
+      leagueId,
+      leagueName: league?.name ?? L('', ''),
+      country: league?.country ?? L('', ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** W/D/L from finished matches, for a club whose table has no form string. */
+function formFromMatches(matches, teamId) {
+  return matches.slice(0, 5).reverse().map((m) => {
+    const home = m.homeId === teamId;
+    const us = home ? m.homeScore : m.awayScore;
+    const them = home ? m.awayScore : m.homeScore;
+    if (us === null || us === undefined || them === null || them === undefined) return null;
+    return us > them ? 'W' : us < them ? 'L' : 'D';
+  }).filter(Boolean);
+}
+
+async function buildTeamCard({ teamId, leagueId }) {
+  const body = await teamLeagueBody(leagueId);
+  const team = teamOf(body?.teams, teamId);
+  if (!team) return null;
+  const league = body?.leagues?.[0] ?? null;
+  const matches = (body.matches ?? []).filter((m) => m.homeId === teamId || m.awayId === teamId);
+  const now = Date.now();
+  const byKick = (a, b) => Date.parse(a.kickoff ?? 0) - Date.parse(b.kickoff ?? 0);
+  const next = matches
+    .filter((m) => m.status !== 'finished' && Date.parse(m.kickoff ?? 0) >= now - 3 * 3600_000)
+    .sort(byKick)[0] ?? null;
+  const finished = matches.filter((m) => m.status === 'finished').sort((a, b) => byKick(b, a));
+
+  const tableOf = (key) => {
+    const all = body?.standings ?? {};
+    const rows = all[key] ?? all[league?.id] ?? [];
+    return Array.isArray(rows) ? rows : [];
+  };
+  const rows = tableOf(leagueId);
+  const idx = rows.findIndex((r) => String(r?.teamId) === String(teamId));
+  const row = idx >= 0 ? rows[idx] : null;
+  const standing = row
+    ? {
+      rank: row.position ?? idx + 1,
+      played: row.played ?? 0,
+      points: row.points ?? 0,
+      form: (Array.isArray(row.form) && row.form.length ? row.form : formFromMatches(finished, teamId)).slice(-5),
+    }
+    : null;
+
+  const scorersOf = (key) => {
+    const all = body?.scorers ?? {};
+    const list = all[key] ?? all[league?.id] ?? [];
+    return Array.isArray(list) ? list : [];
+  };
+  const topScorers = scorersOf(leagueId)
+    .filter((r) => String(r?.teamId) === String(teamId))
+    .sort((a, b) => (b.goals ?? 0) - (a.goals ?? 0))
+    .slice(0, 5)
+    .map((r) => ({ playerId: r.playerId ?? null, name: r.name ?? L('', ''), goals: r.goals ?? 0 }));
+
+  return {
+    team: {
+      id: team.id,
+      name: team.name,
+      crest: team.crestUrl ?? null,
+      leagueId,
+      leagueName: league?.name ?? L('', ''),
+      country: league?.country ?? L('', ''),
+    },
+    standing,
+    nextMatch: next,
+    lastMatches: finished.slice(0, 5),
+    topScorers,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/** One shared build per club, kept for a minute. */
+async function teamCard({ teamId, leagueId }) {
+  const key = `${leagueId}|${teamId}`;
+  // A club we cannot find is not cached: the answer is a 404, and an empty
+  // object spread out of a null loader result would read as a club with no name.
+  const card = await teamCache.get(key, async () => (await buildTeamCard({ teamId, leagueId })) ?? { missing: true });
+  if (!card || card.missing) return null;
+  return card;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   // The web build is served from a different origin, so every answer carries the
@@ -1717,6 +1862,36 @@ const server = http.createServer(async (req, res) => {
       ...(result.scorersRetry ? { scorersRetry: true } : {}),
       updatedAt: new Date().toISOString(),
     });
+  }
+
+  if (url.pathname === '/api/team') {
+    const teamId = (url.searchParams.get('id') ?? '').trim();
+    const leagueId = (url.searchParams.get('league') ?? '').trim();
+    if (!teamId) return send(400, { error: 'missing id' });
+    if (!leagueId) return send(400, { error: 'missing league' });
+    try {
+      const card = await teamCard({ teamId, leagueId });
+      if (card) return send(200, card);
+      return send(404, { error: 'unknown team or competition' });
+    } catch (e) {
+      // A card is not worth failing whole: answer with the identity we can name
+      // and empty sections, so the app can draw the club and say the rest is
+      // coming rather than showing nothing.
+      const known = await teamIdentity(teamId, leagueId);
+      if (!known) {
+        return send(503, { error: 'the club could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 10 });
+      }
+      return send(200, {
+        team: known,
+        standing: null,
+        nextMatch: null,
+        lastMatches: [],
+        topScorers: [],
+        partial: true,
+        note: L('بيانات النادي مش جاهزة دلوقتي، جرّب تاني بعد لحظات', 'The club’s details are not ready just now, try again in a moment'),
+        updatedAt: new Date().toISOString(),
+      });
+    }
   }
 
   if (url.pathname === '/api/live') {

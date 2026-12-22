@@ -30,6 +30,7 @@ import { vendorSignal } from './timeout.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { roundLabel } from './cups.mjs';
+import { roundFields } from './rounds.mjs';
 
 export const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 /** One page of a cup: ESPN's default is 100 and it does not say so. */
@@ -184,6 +185,10 @@ export function mapCupEvents(cup, events) {
       homeScore: status === 'upcoming' ? null : score(home),
       awayScore: status === 'upcoming' ? null : score(away),
       round: round ?? L('', ''),
+      ...(() => {
+        const r = roundFields({ round: round ?? event?.season?.slug ?? null });
+        return { roundName: r.roundName, roundSort: r.roundSort };
+      })(),
       venue: L(comp?.venue?.fullName ?? '', comp?.venue?.fullName ?? ''),
     });
     details[id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };

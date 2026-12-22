@@ -143,13 +143,29 @@ export function roundsFromMatches(matches = []) {
     if (!key || !m?.id) continue;
     let row = byKey.get(key);
     if (!row) {
-      row = { name: L(ar || arabicRound(en), en || ar), matches: [] };
+      row = {
+        name: L(ar || arabicRound(en), en || ar),
+        matches: [],
+        // The round's place in the order of play, from the first match that
+        // carries one. The app groups with this instead of guessing from names.
+        sort: null,
+      };
       byKey.set(key, row);
       order.push(row);
     }
+    if (row.sort === null && typeof m?.roundSort === 'number') row.sort = m.roundSort;
     row.matches.push(m.id);
   }
-  return order;
+  // Rounds in the order they are played; anything without a sort keeps the
+  // order the source listed it in, after the ones we can place.
+  return order
+    .map((row, i) => ({ row, i }))
+    .sort((a, b) => {
+      const sa = a.row.sort ?? Number.POSITIVE_INFINITY;
+      const sb = b.row.sort ?? Number.POSITIVE_INFINITY;
+      return sa === sb ? a.i - b.i : sa - sb;
+    })
+    .map((x) => x.row);
 }
 
 /**

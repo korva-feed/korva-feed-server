@@ -21,6 +21,7 @@ import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { fdGate, fdNoteRateLimit } from './fd-gate.mjs';
 import { rememberFdFixture } from './fd-hints.mjs';
+import { roundFields } from './rounds.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { minuteFor } from './live.mjs';
 
@@ -144,6 +145,13 @@ export async function buildDataset({
           homeScore: st === 'upcoming' ? null : m.score.fullTime.home,
           awayScore: st === 'upcoming' ? null : m.score.fullTime.away,
           round: L(`الجولة ${m.matchday ?? ''}`, `Matchday ${m.matchday ?? ''}`),
+          // The CL sends a stage and no round name at all, which is why its
+          // fixtures could not be grouped. roundName is that heading in both
+          // languages and roundSort orders the rounds of one competition.
+          ...(() => {
+            const r = roundFields({ stage: m.stage, matchday: m.matchday, round: null });
+            return { roundName: r.roundName, roundSort: r.roundSort };
+          })(),
           venue: L(m.venue ?? '', m.venue ?? ''),
         };
         out.matches.push(match);

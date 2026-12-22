@@ -33,6 +33,7 @@ import { fdGate, fdNoteRateLimit } from './fd-gate.mjs';
 import { fdFixtureHint, rememberFdFixture } from './fd-hints.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
+import { roundFields } from './rounds.mjs';
 import {
   fetchPitchDetail, parsePitchMatchId, createPitchDetailCache, createPitchSeasonCache,
   resolvePitchTwin, PITCH_COMPETITIONS, fetchPitchFixtures, pitchForm, seasonOf, fetchPitchH2H, nameScore,
@@ -1561,6 +1562,11 @@ export async function buildMatchDetail({
     homeScore: upcoming ? null : num(ft.home),
     awayScore: upcoming ? null : num(ft.away),
     round: L(raw?.matchday ? `الجولة ${raw.matchday}` : '', raw?.matchday ? `Matchday ${raw.matchday}` : ''),
+    // The stage the source reports, so a CL fixture knows its round here too.
+    ...(() => {
+      const r = roundFields({ stage: raw?.stage, matchday: raw?.matchday });
+      return { roundName: r.roundName, roundSort: r.roundSort };
+    })(),
     venue: venueLabel(raw?.venue),
   };
   // A live header should carry the score the timeline under it is drawing.

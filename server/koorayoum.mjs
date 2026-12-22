@@ -133,6 +133,10 @@ export function mapCup(cup, fixtures, now = Date.now()) {
       homeScore: played ? f.homeScore : null,
       awayScore: played ? f.awayScore : null,
       round: L('', ''),
+      // This source names no round for a tie, so the fields are null rather
+      // than a guess from the date.
+      roundName: null,
+      roundSort: null,
       venue: L('', ''),
     });
     details[id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
