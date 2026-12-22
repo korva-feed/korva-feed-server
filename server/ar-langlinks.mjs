@@ -71,6 +71,19 @@ function hyphenatedVariants(title) {
   return out;
 }
 
+/**
+ * A Wikipedia title can carry a qualifier - "أحمد الشمراني (لاعب كرة قدم مواليد 1994)"
+ * - and that is the article's disambiguation, not part of the player's name. The
+ * qualifier is dropped; a page that is a disambiguation list is refused.
+ */
+export function cleanArabicName(raw) {
+  const said = String(raw ?? '').trim();
+  if (!said) return null;
+  if (/توضيح|disambiguation/i.test(said)) return null;
+  const stripped = said.replace(/\s*[(（][^()（）]*[)）]\s*$/u, '').trim();
+  return stripped || null;
+}
+
 export async function arabicNamesFromWikipedia({ names = [], fetchImpl = fetch } = {}) {
   const out = new Map();
   const want = [];
@@ -109,8 +122,8 @@ export async function arabicNamesFromWikipedia({ names = [], fetchImpl = fetch }
         for (const n of body?.query?.normalized ?? []) if (!back.has(String(n.to).toLowerCase())) back.set(String(n.to).toLowerCase(), String(n.from));
         for (const page of Object.values(body?.query?.pages ?? {})) {
           const ar = page?.langlinks?.[0]?.['*'] ?? null;
-          const said = ar ? String(ar).trim() : '';
-          if (!/^[\u0600-\u06FF]/.test(said)) continue;
+          const said = ar ? cleanArabicName(String(ar).trim()) : null;
+          if (!said || !/^[\u0600-\u06FF]/.test(said)) continue;
           const title = String(page?.title ?? '');
           found.set((back.get(title.toLowerCase()) ?? title).toLowerCase(), said);
           found.set(title.toLowerCase(), said);
@@ -162,9 +175,9 @@ async function langlinkFor(title, fetchImpl) {
     const page = Object.values(body?.query?.pages ?? {})[0];
     const ar = page?.langlinks?.[0]?.['*'] ?? null;
     if (!ar) return null;
-    const said = String(ar).trim();
+    const said = cleanArabicName(String(ar).trim());
     // A title in Latin script is not an Arabic name; leave the Latin one in place.
-    return /[\u0600-\u06FF]/.test(said) ? said : null;
+    return said && /[\u0600-\u06FF]/.test(said) ? said : null;
   } catch {
     return null;
   }

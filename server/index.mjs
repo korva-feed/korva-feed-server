@@ -67,7 +67,7 @@ import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goal
 import { pitchSaudiPart } from './ksa-fallback.mjs';
 import { tifoScorersFor } from './tifo.mjs';
 import { fetchEspnScorers } from './espn-leaders.mjs';
-import { arabicNameFromWikipedia, arabicNamesFromWikipedia } from './ar-langlinks.mjs';
+import { arabicNameFromWikipedia, arabicNamesFromWikipedia, cleanArabicName } from './ar-langlinks.mjs';
 import { fetchFilgoalEgyptScorers } from './filgoal.mjs';
 import { fetchYallaKoraEgyptScorers } from './yallakora.mjs';
 import { applyClubColours } from './club-colours.mjs';
@@ -1508,7 +1508,9 @@ async function arabicNameForLatin(latin) {
   // nothing, but it must not stop a better resolver from trying again later: the
   // nulls stored before the hyphenated spelling was tried kept a Saudi squad Latin.
   const hit = playerNameCache.get(key);
-  if (hit?.ar) return hit.ar;
+  // A name stored before the qualifier was dropped is still in Postgres, so it is
+  // cleaned on the way out as well as on a fresh lookup.
+  if (hit?.ar) return cleanArabicName(hit.ar) ?? hit.ar;
   const ar = await arabicNameFromWikipedia({ name: text }).catch(() => null);
   playerNameCache.set(key, { at: Date.now(), ar });
   return ar;
@@ -1530,7 +1532,7 @@ async function arabicNamesFor(latinNames) {
     const known = arabicPlayerName(text);
     if (known) { out.set(key, known); continue; }
     const hit = playerNameCache.get(`langlink:${key}`);
-    if (hit?.ar) { out.set(key, hit.ar); continue; }
+    if (hit?.ar) { out.set(key, cleanArabicName(hit.ar) ?? hit.ar); continue; }
     ask.push(text);
   }
   if (ask.length) {
