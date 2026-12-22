@@ -1859,22 +1859,35 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
           // across the competitions he played. Named as such, not as minutes.
           out.stats.matchesInLog = rows.length;
           out.stats.competitions = [...new Set(rows.map((m) => m?.competition?.name).filter(Boolean))].slice(0, 4).join(', ') || null;
-          const teamId = pick(raw, ['currentTeam', 'id']) && out.team?.id ? out.team.id : null;
+          // Which side he was on. The id is compared without its league prefix
+          // when both sides have one, and the club name is the fallback, because
+          // the two resources do not always carry the id in the same form.
+          const clubId = String(out.team?.id ?? '').replace(/^[a-z0-9]+-/, '');
+          const clubName = normName(out.team?.name?.en ?? '');
+          const sideOf = (m) => {
+            const h = m?.homeTeam ?? {};
+            const a = m?.awayTeam ?? {};
+            if (clubId && String(h.id ?? '') === clubId) return 'home';
+            if (clubId && String(a.id ?? '') === clubId) return 'away';
+            if (clubName && normName(h.name ?? '') === clubName) return 'home';
+            if (clubName && normName(a.name ?? '') === clubName) return 'away';
+            return null;
+          };
+          if (debug) out.statsClub = { id: out.team?.id ?? null, clubId, clubName };
           out.recent = rows
             .slice()
             .sort((a, b) => String(b?.utcDate ?? '').localeCompare(String(a?.utcDate ?? '')))
             .slice(0, 10)
             .map((m) => {
-              const homeId = m?.homeTeam?.id;
-              const isHome = teamId ? String(homeId) === String(String(teamId).replace(/^[a-z0-9]+-/, '')) : null;
-              const opponent = isHome === null ? null : (isHome ? m?.awayTeam : m?.homeTeam);
+              const isHome = sideOf(m);
+              const opponent = isHome === null ? null : (isHome === 'home' ? m?.awayTeam : m?.homeTeam);
               return {
                 matchId: `${leagueKey}-${m?.id}`,
                 date: m?.utcDate ?? null,
                 competition: m?.competition?.name ?? null,
                 matchday: m?.matchday ?? null,
                 opponent: opponent ? { name: L(AR_CLUBS[normName(opponent?.name)] ?? opponent?.name, opponent?.name), crest: null } : null,
-                homeAway: isHome === null ? null : (isHome ? 'home' : 'away'),
+                homeAway: isHome,
                 score: m?.score?.fullTime ? { home: m.score.fullTime.home ?? null, away: m.score.fullTime.away ?? null } : null,
                 goals: null,
                 minutes: null,
