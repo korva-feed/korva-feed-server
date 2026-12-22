@@ -287,7 +287,11 @@ export async function koorayoumCupMatch(cup, matchId, { fetchImpl = fetch } = {}
   if (!match) throw new Error('this fixture has no clubs on the source');
   let lineups = [];
   try {
-    const html = await fetchPage(`/match/${hex}`, { fetchImpl });
+    // The match page's real path carries the Arabic slug after the id; without
+    // it the site answers a Next.js error page, so line-ups were never read even
+    // when the page had them.
+    const path = `/match/${hex}${fixture.slug ? `-${encodeURIComponent(fixture.slug)}` : ''}`;
+    const html = await fetchPage(path, { fetchImpl });
     lineups = parseMatchLineups(html);
   } catch { lineups = []; }
   const hasLineups = lineups.length > 0;
