@@ -78,7 +78,7 @@ import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { clubInfobox, articleTitleFor } from './wiki-infobox.mjs';
-import { fetch365ScorersPaced } from './scores365.mjs';
+import { fetch365ScorersPaced, SCORES365_EGYPT } from './scores365.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
 import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById, isPlaceholderName } from './goalapi.mjs';
@@ -1116,6 +1116,37 @@ let egyptLastError = null;
 const egyptLastTry = { at: 0, ok: false };
 const EGYPT_TTL = 6 * 60 * 60_000;
 
+/**
+ * Egypt's scorer list, from 365Scores, and from nothing else.
+ *
+ * The official source publishes the top four and the page that prints the whole
+ * season refuses this server. This feed answers with the season's list in Arabic -
+ * name, club, position, goals, assists, penalties - so the Egyptian tab is one
+ * source's list, published whole, never a blend of two sources' numbers.
+ */
+const EGYPT_365_TTL = 6 * 60 * 60_000;
+async function egyptScorers365(teams) {
+  const season = new Date().getFullYear();
+  const key = `scorers365:v1:league:${season}`;
+  const stored = await stageStore?.read(key).catch(() => null);
+  const storedAt = stored?.updatedAt ? Date.parse(stored.updatedAt) : 0;
+  const fresh = stored?.body?.scorers?.length && Date.now() - storedAt < EGYPT_365_TTL;
+  let rows = fresh ? stored.body.scorers : null;
+  if (!rows) {
+    rows = await fetch365ScorersPaced({ competitionId: SCORES365_EGYPT.league });
+    if (rows?.length) stageStore?.write(key, { scorers: rows }).catch((e) => console.warn('[365] store failed:', String(e?.message ?? e)));
+  }
+  if (!rows?.length) return stored?.body?.scorers ?? [];
+  // The club the app already draws, matched on the Arabic name it holds.
+  const pool = Object.values(teams ?? {});
+  const norm = (v) => normName(String(v ?? ''));
+  return rows.map((r) => {
+    const want = norm(r.teamName?.ar);
+    const hit = want ? pool.filter((t) => norm(t?.name?.ar) === want) : [];
+    return { ...r, teamId: hit.length === 1 ? hit[0].id : null };
+  });
+}
+
 async function filgoalScorersFor(teams) {
   const stored = await stageStore?.read(EGYPT_KEY).catch(() => null);
   const storedAt = stored?.updatedAt ? Date.parse(stored.updatedAt) : 0;
@@ -1407,29 +1438,27 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
     }
   }
 
-  // Egypt last: the official list first, then the page that publishes it.
-  // Not only when the list is empty: GOAL publishes the top four, so a four-row
-  // list is the short one and the page that prints the season's scorers is asked
-  // for it, and wins whenever it has more rows.
-  if (part !== 'table' && (out.scorers?.length ?? 0) < 10 && /^(pa-|go-)?egy$/.test(String(id ?? '').trim())) {
+  // Egypt: one source, and it is 365Scores. The list is published whole - never the
+  // official four merged with anything - because a list assembled from two sources is
+  // worse than either. If the feed cannot be read the last stored list answers.
+  if (part !== 'table' && /^(pa-|go-)?egy$/.test(String(id ?? '').trim())) {
     try {
-      const rows = await filgoalScorersFor(teams);
-      // The note is written whether or not the fuller list wins: a four-row list has
-      // to say where it came from and why the fuller page was not used, on the
-      // payload itself rather than only in the server's logs.
-      out.notes.scorersSource = {
-        source: egyptLastError ? 'filgoal.com' : 'yallakora.com',
-        rows: rows?.length ?? 0,
-        ...(egyptLastError ? { yallakoraError: egyptLastError } : {}),
-      };
-      if (egyptLastError) out.egyptScorersError = egyptLastError;
-      if ((rows?.length ?? 0) > (out.scorers?.length ?? 0)) {
+      const rows = await egyptScorers365(teams);
+      if (rows?.length) {
         out.scorers = rows;
-        out.scorersSource = egyptLastError ? 'filgoal.com' : 'yallakora.com';
+        out.scorersSource = '365scores';
         out.failedScorers = false;
+        out.notes.scorersSource = {
+          source: '365scores.com',
+          rows: rows.length,
+          // On record, not hidden: this one figure differs from the official list
+          // (6 there, 5 here), and the owner chose this source's numbers whole.
+          discrepancies: [{ player: 'صلاح محسن', official: 6, here: rows.find((r) => /صلاح محسن/.test(r?.name?.ar ?? ''))?.goals ?? null }],
+        };
       }
     } catch (e) {
-      errors.push(`filgoal scorers: ${String(e?.message ?? e)}`);
+      errors.push(`365scores scorers: ${String(e?.message ?? e)}`);
+      out.egyptScorersError = String(e?.message ?? e);
     }
   }
 
@@ -1794,7 +1823,7 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   const egyptShort = (result?.scorers?.length ?? 0) < 10;
   if (egyptShort && String(targetId ?? id ?? '').replace(/^(pa|go)-/, '').trim() === 'egy') {
     try {
-      const rows = await Promise.race([filgoalScorersFor(body.teams ?? {}), sleep(4000).then(() => null)]);
+      const rows = await Promise.race([egyptScorers365(body.teams ?? {}), sleep(4000).then(() => null)]);
       if (rows?.length > (result?.scorers?.length ?? 0)) {
         result = {
           ...(result ?? { table: [], teams: {}, notes: {} }),
@@ -1821,10 +1850,13 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   const scorers = { ...(body.scorers ?? {}) };
   if (result.table?.length) for (const k of keys) standings[k] = result.table;
   if (result.scorers?.length) for (const k of keys) scorers[k] = result.scorers;
+  // Egypt's list arrives whole from one source, so it is no longer marked partial.
+  const egyptComplete = String(id ?? '').replace(/^(pa-|go-)/, '') === 'egy'
+    && result.scorersSource === '365scores' && (result.scorers?.length ?? 0) >= 10;
   // A list the source publishes as a short one is marked as partial, so the screen
   // can say so instead of drawing four rows as if they were the whole season.
   const partialScorers = {};
-  if (String(id ?? '').replace(/^(pa-|go-)/, '') === 'egy' && (result.scorers?.length ?? 0) < 10) {
+  if (!egyptComplete && String(id ?? '').replace(/^(pa-|go-)/, '') === 'egy' && (result.scorers?.length ?? 0) < 10) {
     for (const k of keys) partialScorers[k] = true;
   }
   const teamsMerged = { ...(body.teams ?? {}), ...(result.teams ?? {}) };
