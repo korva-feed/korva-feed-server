@@ -2327,7 +2327,10 @@ const server = http.createServer(async (req, res) => {
       // The app reads this payload's standings[leagueId] and scorers[leagueId]
       // as its fallback for the table tab, so they are filled here from the same
       // resolver /api/standings answers with - not left as empty arrays.
-      return send(200, cup ? decorateCup(body) : await withLeagueStandings(body, { id: rawId, provider, vendorId }));
+      // A club with no crest still has to draw something: the same monogram the
+      // cup path gives it, so a small club is a coloured badge with its initials
+      // rather than an empty square.
+      return send(200, withMonograms(cup ? decorateCup(body) : await withLeagueStandings(body, { id: rawId, provider, vendorId })));
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       if (hit) return send(200, { ...hit.body, stale: true });
@@ -2364,7 +2367,7 @@ const server = http.createServer(async (req, res) => {
           cap: DAY_LEAGUE_CAP,
         };
       }, { force: url.searchParams.get('force') === '1' });
-      return send(200, await overlayLive(body));
+      return send(200, withMonograms(await overlayLive(body)));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
     }
