@@ -1475,7 +1475,10 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
     if (!PITCH_KEY) throw new Error('server has no PITCHAPI_KEY configured');
     const raw = await fetchPlayerById(id, PITCH_KEY);
     if (!raw) return null;
-    if (debug) out.shape = Object.keys(raw);
+    if (debug) {
+      out.shape = Object.keys(raw);
+      out.rawCountryCode = raw?.country_code ?? null;
+    }
     const name = pick(raw, ['name', 'full_name', 'display_name', 'fullName']);
     out.player.name = localized(name) ?? { ar: '', en: '' };
     const position = pick(raw, ['position', 'position_name', 'positionName', 'role'])
@@ -1534,11 +1537,11 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
         minutes: numOrUndef(pick(m, ['minutes'])) ?? null,
       }));
     }
-  } else if (/^[a-z0-9]+-\d+$/.test(id) && KEY) {
+  } else if (/^[a-z0-9]+-p?\d+$/.test(id) && KEY) {
     // The scorers list and the club card send football-data person ids as
-    // <league>-<person id>, which is the only id space the app builds itself.
+    // <league>-p<person id>; the "p" is the app's own marker, not part of the id.
     const leagueKey = id.slice(0, id.lastIndexOf('-'));
-    const personId = id.slice(id.lastIndexOf('-') + 1);
+    const personId = id.slice(id.lastIndexOf('-') + 1).replace(/^p/, '');
     let raw = null;
     try {
       raw = await fetchPerson(personId, { key: KEY, gate: fdGate, scope: CODES[leagueKey] ? leagueKey : null });

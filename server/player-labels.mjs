@@ -54,10 +54,24 @@ const COUNTRIES = {
   VE: ['فنزويلا', 'Venezuela'], WALES: ['ويلز', 'Wales'], SCOTLAND: ['اسكتلندا', 'Scotland'],
 };
 
+/** Alpha-3 and common short spellings the sources also send. */
+const ALIASES = {
+  ARG: 'AR', AUT: 'AT', AUS: 'AU', BEL: 'BE', BIH: 'BA', BRA: 'BR', BUL: 'BG', CMR: 'CM',
+  CAN: 'CA', CHI: 'CL', CHN: 'CN', COL: 'CO', CRO: 'HR', CYP: 'CY', CZE: 'CZ', DEN: 'DK',
+  ECU: 'EC', EGY: 'EG', ENG: 'ENGLAND', FIN: 'FI', FRA: 'FR', GER: 'DE', GHA: 'GH',
+  GRE: 'GR', HUN: 'HU', ISL: 'IS', IRN: 'IR', IRQ: 'IQ', IRL: 'IE', ISR: 'IL', ITA: 'IT',
+  CIV: 'CI', JAM: 'JM', JPN: 'JP', JOR: 'JO', KOR: 'KR', KUW: 'KW', LBN: 'LB', LBA: 'LY',
+  MAR: 'MA', MEX: 'MX', MLI: 'ML', NED: 'NL', NZL: 'NZ', NGA: 'NG', NOR: 'NO', OMA: 'OM',
+  PAR: 'PY', PER: 'PE', POL: 'PL', POR: 'PT', QAT: 'QA', ROU: 'RO', RUS: 'RU', KSA: 'SA',
+  SEN: 'SN', SRB: 'RS', SVK: 'SK', SVN: 'SI', RSA: 'ZA', ESP: 'ES', SUD: 'SD', SWE: 'SE',
+  SUI: 'CH', SYR: 'SY', TUN: 'TN', TUR: 'TR', UKR: 'UA', UAE: 'AE', USA: 'US', URU: 'UY',
+  UZB: 'UZ', VEN: 'VE', WAL: 'WALES', SCO: 'SCOTLAND',
+};
+
 /** A nationality label from the vendor's country code, or null. */
 export function nationalityLabel(code) {
   const key = String(code ?? '').trim().toUpperCase();
   if (!key) return null;
-  const hit = COUNTRIES[key];
+  const hit = COUNTRIES[key] ?? COUNTRIES[ALIASES[key]];
   return hit ? L(hit[0], hit[1]) : null;
 }
