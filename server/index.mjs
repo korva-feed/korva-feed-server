@@ -1802,7 +1802,40 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
       }
       const shirt = numOrUndef(pick(raw, ['shirtNumber']));
       if (shirt !== undefined) out.player.shirtNumber = shirt;
+
+      // A face, from the same Commons lookup the scorers list already uses.
+      // Every football-data card drew initials while the list two screens back
+      // had the face, which reads as the card being broken rather than as a
+      // player we could not find. A file we cannot credit is not shown.
+      try {
+        const photo = await findScorerPhoto({
+          name: out.player.name?.en ?? '',
+          club: clubEnForPhoto,
+          vendorTeamId: vendorTeamForPhoto !== undefined ? String(vendorTeamForPhoto) : null,
+          goalKey: GOAL_KEY,
+          cache: scorerPhotoCache,
+        });
+        if (photo) {
+          const credits = await fetchCredits([photo]);
+          const credit = credits.get(photo.file) ?? null;
+          if (creditComplete(credit)) {
+            out.player.photo = {
+              ...photo,
+              photoSource: 'commons',
+              credit: {
+                ...credit,
+                resized: /\/thumb\//.test(String(photo.url ?? '')),
+                cropped: false,
+              },
+            };
+          } else {
+            out.player.photoMissing = 'credit';
+          }
+        }
+      } catch { /* a card without a face is still a card */ }
       const teamRaw = pick(raw, ['currentTeam']);
+      const clubEnForPhoto = String(pick(teamRaw ?? {}, ['name']) ?? '');
+      const vendorTeamForPhoto = pick(teamRaw ?? {}, ['id']);
       if (teamRaw && typeof teamRaw === 'object') {
         const teamVendorId = pick(teamRaw, ['id']);
         const clubEn = pick(teamRaw, ['name']) ?? '';
