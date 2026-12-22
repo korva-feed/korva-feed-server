@@ -2620,8 +2620,18 @@ function formFromMatches(matches, ids) {
  * call per club. Clubs are matched on their name, the same way the two ids of one
  * club are already matched inside a league body.
  */
+const PITCH_SEASON_IDS = { ...PITCH_COMPETITIONS, cl: 'l_0bfbkO' };
+
+/** The PitchAPI competition for a league id, whether it is ours or a vendor id. */
+function pitchVendorFor(leagueId) {
+  const id = String(leagueId ?? '');
+  if (PITCH_SEASON_IDS[id]) return PITCH_SEASON_IDS[id];
+  const bare = /^pa-(l_[A-Za-z0-9]+)$/.exec(id);
+  return bare ? bare[1] : null;
+}
+
 async function pitchSeasonUpcoming({ leagueId, team }) {
-  const vendorId = PITCH_COMPETITIONS[String(leagueId ?? '')];
+  const vendorId = pitchVendorFor(leagueId);
   if (!vendorId || !PITCH_KEY) return [];
   try {
     const body = await leagueBody('pitchapi', vendorId, {
