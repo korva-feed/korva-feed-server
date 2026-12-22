@@ -326,6 +326,18 @@ export async function fetchPersonMatches(personId, { key, fetchImpl = fetch, gat
   return get(`/persons/${encodeURIComponent(String(personId))}/matches?limit=100`, key, fetchImpl, gate, scope);
 }
 
+/**
+ * One club's own record: founded year, ground, colours, the competitions it is
+ * entered in this season, its coach and its squad with positions and shirt numbers.
+ *
+ * This is the only free source we have for a squad list at all: PitchAPI's team
+ * record is a name and an image, and its player endpoint is a lookup by id with no
+ * way to list a club's players. Free tier covers the big five only.
+ */
+export async function fetchTeamProfile(teamId, { key, fetchImpl = fetch, gate = null, scope = null } = {}) {
+  return get(`/teams/${encodeURIComponent(String(teamId))}`, key, fetchImpl, gate, scope);
+}
+
 /** One club's finished matches, newest first, straight from football-data. */
 export async function fetchTeamMatches(teamId, { key, fetchImpl = fetch, gate = null, scope = null } = {}) {
   const body = await get(`/teams/${encodeURIComponent(String(teamId))}/matches?status=FINISHED&limit=10`, key, fetchImpl, gate, scope);

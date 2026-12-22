@@ -73,7 +73,7 @@ import { fetchYallaKoraEgyptScorers } from './yallakora.mjs';
 import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
-import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches, fetchPerson, fetchPersonMatches } from './footballdata.mjs';
+import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches, fetchTeamProfile, fetchPerson, fetchPersonMatches } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
@@ -2847,6 +2847,59 @@ function teamByIdTail(teams, teamId) {
   return hits.length === 1 ? hits[0][1] : null;
 }
 
+/**
+ * A club's own record from football-data: founded, ground, colours, the
+ * competitions it is entered in this season, the coach and the squad.
+ *
+ * Cached for six hours per club - a founded year does not change - and raced
+ * against a short wait so a cold card never holds the reader.
+ */
+const teamProfileCache = createStandingsCache({ ttlMs: 6 * 60 * 60_000 });
+const TEAM_PROFILE_WAIT_MS = 2_500;
+
+/** football-data positions -> the app's Arabic labels. */
+const POSITION_AR = {
+  Goalkeeper: L('حارس مرمى', 'Goalkeeper'),
+  Defence: L('مدافع', 'Defence'),
+  Midfield: L('وسط', 'Midfield'),
+  Offence: L('مهاجم', 'Offence'),
+};
+
+async function teamProfile({ teamId, leagueId }) {
+  if (!CODES[leagueId] || !KEY) return null;
+  const prefix = `${leagueId}-`;
+  const id = String(teamId);
+  const vendorId = id.startsWith(prefix) ? id.slice(prefix.length) : '';
+  if (!/^\d+$/.test(vendorId)) return null;
+  const run = teamProfileCache.get(`${leagueId}|${vendorId}`, async () => {
+    const raw = await fetchTeamProfile(vendorId, { key: KEY, gate: fdGate, scope: leagueId });
+    const squad = Array.isArray(raw?.squad)
+      ? raw.squad.map((p) => ({
+        id: p?.id ?? null,
+        name: L(p?.name ?? '', p?.name ?? ''),
+        position: POSITION_AR[p?.position] ?? (p?.position ? L(p.position, p.position) : null),
+        shirtNumber: p?.shirtNumber ?? null,
+        nationality: p?.nationality ?? null,
+        dateOfBirth: p?.dateOfBirth ?? null,
+      }))
+      : [];
+    return {
+      founded: raw?.founded ?? null,
+      venue: raw?.venue ? L(raw.venue, raw.venue) : null,
+      address: raw?.address ?? null,
+      clubColors: raw?.clubColors ?? null,
+      website: raw?.website ?? null,
+      coach: raw?.coach?.name ? L(raw.coach.name, raw.coach.name) : null,
+      competitions: (raw?.runningCompetitions ?? []).map((c) => ({
+        id: c?.id ?? null, code: c?.code ?? null, name: L(c?.name ?? '', c?.name ?? ''), type: c?.type ?? null,
+      })),
+      squad,
+    };
+  });
+  const raced = await Promise.race([run, sleep(TEAM_PROFILE_WAIT_MS).then(() => null)]);
+  return raced ?? null;
+}
+
 async function buildTeamCard({ teamId, leagueId }) {
   const body = await teamLeagueBody(leagueId);
   const team = teamOf(body?.teams, teamId) ?? teamByIdTail(body?.teams, teamId);
@@ -2879,6 +2932,7 @@ async function buildTeamCard({ teamId, leagueId }) {
     }
   }
   let finished = matches.filter((m) => m.status === 'finished').sort((a, b) => byKick(b, a));
+  const profile = await teamProfile({ teamId: team.id ?? teamId, leagueId });
   // The big five's own dataset is a ten-day window, so a club there can have one
   // past match in hand. The club's own history fills it, six hours at a time.
   let partial = false;
@@ -2962,6 +3016,21 @@ async function buildTeamCard({ teamId, leagueId }) {
       country: league?.country ?? L('', ''),
     },
     standing,
+    // The season record the table already carries. A clean-sheet count is not in
+    // any table we read, so it is absent rather than guessed from five matches.
+    seasonStats: row
+      ? {
+        played: row.played ?? null,
+        won: row.won ?? null,
+        drawn: row.drawn ?? null,
+        lost: row.lost ?? null,
+        goalsFor: row.gf ?? row.goalsFor ?? null,
+        goalsAgainst: row.ga ?? row.goalsAgainst ?? null,
+        points: row.points ?? null,
+        cleanSheets: null,
+      }
+      : null,
+    ...(profile ? { profile } : {}),
     nextMatch: withSides(next),
     upcoming: upcoming.slice(0, 5).map(withSides),
     lastMatches: finished.slice(0, 5).map(withSides),
