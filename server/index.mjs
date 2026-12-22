@@ -67,7 +67,7 @@ import { buildGoalDataset, createCache as createGoalCache, fetchFixtures as goal
 import { pitchSaudiPart } from './ksa-fallback.mjs';
 import { tifoScorersFor } from './tifo.mjs';
 import { fetchEspnScorers } from './espn-leaders.mjs';
-import { arabicNameFromWikipedia } from './ar-langlinks.mjs';
+import { arabicNameFromWikipedia, arabicNamesFromWikipedia } from './ar-langlinks.mjs';
 import { fetchFilgoalEgyptScorers } from './filgoal.mjs';
 import { fetchYallaKoraEgyptScorers } from './yallakora.mjs';
 import { applyClubColours } from './club-colours.mjs';
@@ -1511,6 +1511,37 @@ async function arabicNameForLatin(latin) {
 }
 
 /**
+ * Many names at once, from the table and the cache first, then one Wikipedia query
+ * for whatever is left. A timeline or a formation is twenty names, and asking one
+ * at a time spent the whole budget on the first three.
+ */
+async function arabicNamesFor(latinNames) {
+  const out = new Map();
+  const ask = [];
+  for (const raw of latinNames) {
+    const text = String(raw ?? '').trim();
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (out.has(key) || ask.some((a) => a.toLowerCase() === key)) continue;
+    const known = arabicPlayerName(text);
+    if (known) { out.set(key, known); continue; }
+    const hit = playerNameCache.get(`langlink:${key}`);
+    if (hit) { out.set(key, hit.ar); continue; }
+    ask.push(text);
+  }
+  if (ask.length) {
+    const found = await arabicNamesFromWikipedia({ names: ask }).catch(() => new Map());
+    for (const text of ask) {
+      const key = text.toLowerCase();
+      const ar = found.get(key) ?? null;
+      out.set(key, ar);
+      playerNameCache.set(`langlink:${key}`, { at: Date.now(), ar });
+    }
+  }
+  return out;
+}
+
+/**
  * Arabic names for the events timeline, through the same path as the formation.
  *
  * The timeline is drawn beside the formation, so the same player has to read the
@@ -1532,15 +1563,13 @@ async function fillEventsArabic(body) {
     if (e.type === 'sub' && off) subs.push({ event: e, latin: off[1].trim() });
   }
   if (!slots.length && !subs.length) return;
-  const deadline = Date.now() + 2_500;
+  const names = await arabicNamesFor([...slots.map((s) => s.en), ...subs.map((s) => s.latin)]);
   for (const slot of slots) {
-    if (Date.now() > deadline) break;
-    const ar = await arabicNameForLatin(slot.en);
+    const ar = names.get(String(slot.en ?? '').trim().toLowerCase());
     if (ar) slot.ar = ar;
   }
   for (const s of subs) {
-    if (Date.now() > deadline) break;
-    const ar = await arabicNameForLatin(s.latin);
+    const ar = names.get(s.latin.toLowerCase());
     if (ar) s.event.detail = { ar: `خرج: ${ar}`, en: s.event.detail.en };
   }
   persistPlayerArabicNames();
@@ -1558,11 +1587,9 @@ async function fillFormationArabic(body) {
     }
   }
   if (!needs.length) return;
-  const deadline = Date.now() + 2_500;
+  const names = await arabicNamesFor(needs.map((slot) => slot.en));
   for (const slot of needs) {
-    if (Date.now() > deadline) break;
-    if (!String(slot.en ?? '').trim()) continue;
-    const ar = await arabicNameForLatin(slot.en);
+    const ar = names.get(String(slot.en ?? '').trim().toLowerCase());
     if (ar) slot.ar = ar;
   }
   persistPlayerArabicNames();
