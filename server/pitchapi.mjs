@@ -5,6 +5,7 @@ import { unwrapList } from './unwrap.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { roundLabel, matchdayLabel } from './cups.mjs';
 import { roundFields } from './rounds.mjs';
+import { isPlaceholderName } from './goalapi.mjs';
 import { diagnoseMiss } from './stage-join.mjs';
 
 /**
@@ -181,6 +182,9 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
   const list = Array.isArray(rawMatches) ? rawMatches : rawMatches ? [rawMatches] : [];
   for (const m of list) {
     if (!m || !m.home_team || !m.away_team) continue;
+    // The same placeholder guard as the GOAL adapter: a club the source cannot
+    // name is not drawn.
+    if (isPlaceholderName(m.home_team?.name) || isPlaceholderName(m.away_team?.name)) continue;
     for (const k of Object.keys(m)) {
       fixtureKeys.add(k);
       if (/round|stage|group|matchday|week|phase|tour/i.test(k)) roundishKeys.add(k);

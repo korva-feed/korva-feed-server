@@ -143,6 +143,16 @@ export const liveMinute = (f) => {
 const teamKey = (leagueKey, id) => `go-${leagueKey}-${id}`;
 
 /** One league's fixtures -> the app's Dataset pieces. Pure, so it can be tested. */
+/**
+ * A name that is not a name. The source sends "Team" for a club it cannot name,
+ * and drawing that next to a real club reads as our bug.
+ */
+const PLACEHOLDER_NAMES = new Set(['team', 'tbd', 'tba', 'unknown', 'n/a', 'na', '-', '?']);
+export const isPlaceholderName = (name) => {
+  const key = String(name ?? '').trim().toLowerCase();
+  return !key || PLACEHOLDER_NAMES.has(key);
+};
+
 export function mapLeague(leagueKey, fixtures, defOverride = null) {
   const def = defOverride ?? LEAGUES.find((l) => l.key === leagueKey);
   if (!def) throw new Error(`unknown league ${leagueKey}`);
@@ -152,6 +162,7 @@ export function mapLeague(leagueKey, fixtures, defOverride = null) {
   const details = {};
   const table = new Map();
   let logoUrl = null;
+  let dropped = 0;
 
   const touch = (id, name, badge) => {
     const key = teamKey(def.key, id ?? norm(name));
@@ -177,8 +188,18 @@ export function mapLeague(leagueKey, fixtures, defOverride = null) {
 
   for (const f of (Array.isArray(fixtures) ? fixtures : fixtures ? [fixtures] : [])) {
     if (!f || !f.homeTeamId || !f.awayTeamId) continue;
-    const homeId = touch(f.homeTeamId, f.homeTeam?.name ?? f.homeTeamName, f.teamHomeBadge ?? f.homeTeam?.badge);
-    const awayId = touch(f.awayTeamId, f.awayTeam?.name ?? f.awayTeamName, f.teamAwayBadge ?? f.awayTeam?.badge);
+    const homeName = f.homeTeam?.name ?? f.homeTeamName;
+    const awayName = f.awayTeam?.name ?? f.awayTeamName;
+    // The source fills in a placeholder for a club it cannot name - "Team" is
+    // the one we have seen, on the Egyptian second division. A row reading
+    // الإسماعيلي against "Team" is worse than a missing fixture, so the fixture
+    // is dropped rather than drawn.
+    if (isPlaceholderName(homeName) || isPlaceholderName(awayName)) {
+      dropped += 1;
+      continue;
+    }
+    const homeId = touch(f.homeTeamId, homeName, f.teamHomeBadge ?? f.homeTeam?.badge);
+    const awayId = touch(f.awayTeamId, awayName, f.teamAwayBadge ?? f.awayTeam?.badge);
     const status = mapStatus(f.matchStatus);
     const scored = status === 'finished' || status === 'live';
     const hs = scored ? num(f.homeTeamScore ?? f.homeTeamFtScore) : null;
