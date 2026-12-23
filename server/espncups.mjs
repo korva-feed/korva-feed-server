@@ -31,6 +31,7 @@ import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { roundLabel } from './cups.mjs';
 import { roundFields } from './rounds.mjs';
+import { venueLabel } from './venues.mjs';
 import { mapKeyEvents } from './espn.mjs';
 
 export const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
@@ -190,7 +191,10 @@ export function mapCupEvents(cup, events) {
         const r = roundFields({ round: round ?? event?.season?.slug ?? null });
         return { roundName: r.roundName, roundSort: r.roundSort };
       })(),
-      venue: L(comp?.venue?.fullName ?? '', comp?.venue?.fullName ?? ''),
+      // The ground is the vendor's English label; the Arabic name comes from the
+      // venue table, and a ground we do not know is left without one rather than
+      // printing "Tanta Stadium" inside an Arabic card.
+      venue: venueLabel(comp?.venue?.fullName ?? ''),
     });
     details[id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
   }

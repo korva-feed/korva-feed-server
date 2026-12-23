@@ -35,6 +35,9 @@ export const VENUE_AR = {
   'mokawloon stadium': 'ملعب المقاولون العرب',
   'smouha stadium': 'ملعب سموحة',
   'hassan el shazly stadium': 'استاد حسن الشاذلي',
+  'harras el hodood stadium': 'ملعب حرس الحدود',
+  'al assiouty sport stadium': 'ملعب الأسيوطي سبورت',
+  'tanta stadium': 'ملعب طنطا',
 
   // Saudi Arabia
   'kingdom arena': 'المملكة أرينا',
