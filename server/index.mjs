@@ -3034,6 +3034,37 @@ async function playerFromEspnLists(playerId) {
   return null;
 }
 
+/**
+ * A player page for an Egyptian scorer.
+ *
+ * The scorers tab links each row to /api/player?id=egp-..., and those ids exist only
+ * on the scorers list. Without this the tap lands on "unknown player". What the list
+ * knows is served, marked as coming from the list, and the fields it does not carry
+ * stay null rather than being filled in.
+ */
+async function playerFromEgyptScorers(playerId, asked) {
+  const stored = await stageStore?.read(EGYPT_KEY).catch(() => null);
+  const rows = stored?.body?.scorers ?? [];
+  const row = rows.find((r) => String(r?.playerId ?? '') === String(playerId));
+  if (!row) return null;
+  return {
+    player: {
+      id: asked,
+      name: row.name ?? { ar: '', en: '' },
+      ...(row.photoUrl ? { photoUrl: row.photoUrl, photoSource: 'scorers-list' } : {}),
+    },
+    team: row.teamName ? { id: row.teamId ?? null, name: row.teamName } : null,
+    stats: { goals: row.goals ?? null, assists: row.assists ?? null, apps: row.apps ?? null },
+    recent: [],
+    partial: false,
+    source: 'egypt-scorers',
+    message: L('الصفحة دي متجمّعة من قايمة هدافي الدوري، مش من سجل اللاعب الكامل', 'This page is built from the league scorers list, not the full player record'),
+    updatedAt: new Date().toISOString(),
+    cached: false,
+    stale: false,
+  };
+}
+
 async function buildPlayerCard({ playerId, leagueId, debug = false }) {
   const asked = String(playerId);
   // The app prefixes a vendor id the way it prefixes clubs and matches, so the
@@ -3042,6 +3073,15 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
   // the answer carries back, so the app can match it to the row it drew.
   const id = /(^|-)(p_[A-Za-z0-9]+)$/.test(asked) ? asked.slice(asked.lastIndexOf('p_')) : asked;
   const out = { player: { id: asked }, team: null, stats: {}, recent: [], partial: false };
+
+  // The Egyptian scorers list carries its own player ids (egp-...), and the app links
+  // a scorer row to its player page. The vendors have no player record under those
+  // ids, so the card is built from the row that named the player - the Arabic name,
+  // the club and the goals, and nothing that was not in that row.
+  if (/^egp-/.test(id)) {
+    const fromScorers = await playerFromEgyptScorers(id, asked);
+    if (fromScorers) return fromScorers;
+  }
 
   // ESPN athlete ids are not football-data person ids, even though they look alike.
   if (/^espn-p\d+$/.test(id)) {
