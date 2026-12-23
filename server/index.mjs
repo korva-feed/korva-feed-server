@@ -90,6 +90,7 @@ import {
 } from './standings.mjs';
 import { fdGate } from './fd-gate.mjs';
 import { CUPS, cupOf, roundsFromMatches, NO_CUP_TABLE } from './cups.mjs';
+import { roundFields } from './rounds.mjs';
 import { espnCupBody, espnCupMatch } from './espncups.mjs';
 import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 import { buildStageIndex, stageLookup } from './stage-join.mjs';
@@ -960,6 +961,69 @@ async function describeMissing(parts) {
  * snapshot is older than the poll floor - a day read must not become a live poll of
  * every match on it.
  */
+/* ------------------------------------------------------------------ *
+ * The matchday a match's own resource reports.
+ *
+ * PitchAPI's fixtures list for a league carries no round at all - its keys are the
+ * two clubs, the date, the two scores and the status - so a list row has nothing to
+ * head it with, while the match resource for the same fixture does say its round.
+ * Opening a match, or polling one in play, teaches us that matchday; the list then
+ * heads its rows with what it has learned and says nothing where it has learned
+ * nothing. A guessed matchday would be worse than a blank one.
+ * ------------------------------------------------------------------ */
+
+const MATCHDAYS_KEY = 'matchdays:v1';
+const matchdays = new Map();
+let matchdaysLoaded = false;
+
+async function loadMatchdays() {
+  if (matchdaysLoaded) return;
+  matchdaysLoaded = true;
+  const stored = await stageStore?.read(MATCHDAYS_KEY).catch(() => null);
+  for (const [k, v] of Object.entries(stored?.body ?? {})) {
+    const n = Number(v);
+    if (k && Number.isFinite(n) && n > 0) matchdays.set(k, n);
+  }
+}
+
+/** "12", 12, "Matchday 12" or {ar,en} -> 12, or null when it says no number. */
+function parseMatchday(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'object') return parseMatchday(value.en ?? value.ar ?? null);
+  const n = Number(String(value).match(/\d{1,3}/)?.[0] ?? NaN);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function rememberMatchday(matchId, value) {
+  const id = String(matchId ?? '').trim();
+  const day = parseMatchday(value);
+  if (!id || !day) return;
+  if (matchdays.get(id) === day) return;
+  matchdays.set(id, day);
+  clearTimeout(rememberMatchday.timer);
+  rememberMatchday.timer = setTimeout(() => {
+    stageStore?.write(MATCHDAYS_KEY, Object.fromEntries(matchdays)).catch(() => {});
+  }, 5_000);
+  rememberMatchday.timer?.unref?.();
+}
+
+/** Head every list row that has no round with the matchday its own match reported. */
+function fillKnownRounds(matches) {
+  if (!Array.isArray(matches) || !matchdays.size) return matches;
+  for (const m of matches) {
+    if (!m || !/^pa-/.test(String(m.id ?? ''))) continue;
+    if (m.roundName?.ar || m.round?.ar || m.round?.en) continue;
+    const day = matchdays.get(String(m.id));
+    if (!day) continue;
+    const r = roundFields({ matchday: day });
+    if (!r?.roundName) continue;
+    m.round = r.roundName;
+    m.roundName = r.roundName;
+    m.roundSort = r.roundSort;
+  }
+  return matches;
+}
+
 async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3 } = {}) {
   if (!Array.isArray(matches) || !matches.length || !PITCH_KEY) return matches;
   const live = matches.filter((m) => m && m.status === 'live' && /^pa-/.test(String(m.id ?? '')));
@@ -991,7 +1055,25 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3 } = {
     m.liveAgeSeconds = snap.age_seconds ?? null;
     return null;
   });
-  return matches;
+  // A row in play with no round: the match's own resource says its matchday, so ask
+  // it while the budget lasts, then remember it for every later list.
+  const unknown = live.filter((m) => !m.roundName?.ar && !m.round?.ar && !m.round?.en && !matchdays.has(String(m.id)));
+  if (unknown.length && PITCH_KEY) {
+    await mapLimit(unknown.slice(0, 4), 2, async (m) => {
+      const vendorId = parsePitchMatchId(String(m.id));
+      const left = deadline - Date.now();
+      if (!vendorId || left < 400) return null;
+      try {
+        const pd = await Promise.race([
+          fetchPitchDetail({ matchId: vendorId, key: PITCH_KEY, cache: pitchCache, finished: m.status === 'finished' }),
+          sleep(left).then(() => null),
+        ]);
+        if (pd?.match) rememberMatchday(String(m.id), pd.match.round ?? null);
+      } catch { /* a refusal here costs the heading, not the row */ }
+      return null;
+    });
+  }
+  return fillKnownRounds(matches);
 }
 
 async function buildDayBody({ date, tz }) {
@@ -1007,6 +1089,7 @@ async function buildDayBody({ date, tz }) {
   const day = buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) });
   // A list that shows a live badge must show the score beside it.
   await fillLiveScores(day.matches).catch(() => day.matches);
+  fillKnownRounds(day.matches);
   // Every fixture the day list shows can be looked up on another provider when
   // football-data refuses, carried ones included.
   rememberDayFixtures(day);
@@ -1683,6 +1766,45 @@ async function filgoalScorersFor(teams) {
     console.warn('[filgoal] read failed:', String(e?.message ?? e));
     return stored?.body?.scorers ?? [];
   }
+}
+
+/** The Egyptian scorers keys a league body carries, whichever id it was asked by. */
+const EGYPT_SCORER_KEYS = ['pa-egy', 'l_46aZMC', 'pa-l_46aZMC', 'go-l_46aZMC', 'go-egy'];
+
+/**
+ * The freshest Egyptian scorers we hold, over whatever a cached body carries.
+ *
+ * A competition body is cached for hours, so a short list baked into it stayed
+ * short for hours after the fuller source answered again. The body keeps its shape;
+ * only the rows are swapped for the longer list we hold.
+ */
+async function overlayEgyptScorers(body) {
+  if (!body?.scorers) return body;
+  const present = EGYPT_SCORER_KEYS.filter((k) => Array.isArray(body.scorers[k]));
+  if (!present.length) return body;
+  const stored = await stageStore?.read(EGYPT_KEY).catch(() => null);
+  const rows = stored?.body?.scorers ?? [];
+  const longest = Math.max(...present.map((k) => body.scorers[k].length));
+  if (rows.length <= longest) return body;
+  for (const k of present) body.scorers[k] = rows;
+  return body;
+}
+
+/**
+ * Ask again for the fuller scorers list while what we hold is short.
+ *
+ * Yalla Kora publishes the whole list and FilGoal prints its top four, so a night
+ * when Yalla Kora refuses leaves four rows in place. This retries on its own clock,
+ * so the fuller list is picked up the moment it answers again, with no deploy and
+ * nobody opening the tab.
+ */
+async function retryEgyptScorersWhenShort() {
+  const stored = await stageStore?.read(EGYPT_KEY).catch(() => null);
+  const rows = stored?.body?.scorers?.length ?? 0;
+  if (rows >= 10) return;
+  try {
+    await filgoalScorersFor({});
+  } catch { /* the tab keeps what it has */ }
 }
 
 /** The ESPN competition slug for the leagues the app shows, by app key. */
@@ -4255,14 +4377,19 @@ const server = http.createServer(async (req, res) => {
       const body = await leagueBody(provider, vendorId, def, { debug: url.searchParams.get('debug') === '1' });
       // A competition page carries the same list: an in-play match there shows its score
       // and minute too, from the snapshot the service already holds.
-      if (provider === 'pitchapi') await fillLiveScores(body.matches).catch(() => body.matches);
+      if (provider === 'pitchapi') {
+        await fillLiveScores(body.matches).catch(() => body.matches);
+        fillKnownRounds(body.matches);
+      }
       // The app reads this payload's standings[leagueId] and scorers[leagueId]
       // as its fallback for the table tab, so they are filled here from the same
       // resolver /api/standings answers with - not left as empty arrays.
       // A club with no crest still has to draw something: the same monogram the
       // cup path gives it, so a small club is a coloured badge with its initials
       // rather than an empty square.
-      return send(200, applyDisplayLabels(withMonograms(await fillClubArabicNames(cup ? decorateCup(body) : await withLeagueStandings(body, { id: rawId, provider, vendorId })))));
+      const finishedBody = cup ? decorateCup(body) : await withLeagueStandings(body, { id: rawId, provider, vendorId });
+      await overlayEgyptScorers(finishedBody).catch(() => finishedBody);
+      return send(200, applyDisplayLabels(withMonograms(await fillClubArabicNames(finishedBody))));
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       if (hit) return send(200, { ...hit.body, stale: true });
@@ -4621,6 +4748,8 @@ const server = http.createServer(async (req, res) => {
         });
       }
       matchDetailCache.set(id, { at: Date.now(), body });
+      // What this match says about its own matchday heads its row in every list.
+      rememberMatchday(id, body?.meta?.matchday ?? body?.fixture?.round ?? null);
       // The table tab costs the app no request at all: the match payload carries
       // the competition's table from the same resolver /api/standings uses. The
       // resolver is normally warm from the league or day screen the reader came
@@ -4751,6 +4880,8 @@ async function warmFinishedDetails({ days = 2, cap = 20, dayGapMs = 70_000, gapM
       await fillFormationArabic(body);
       await fillEventsArabic(body);
       matchDetailCache.set(id, { at: Date.now(), body });
+      // What this match says about its own matchday heads its row in every list.
+      rememberMatchday(id, body?.meta?.matchday ?? body?.fixture?.round ?? null);
       built += 1;
     } catch (e) {
       // Warm-up must never eat the shared football-data budget a reader is
@@ -4865,6 +4996,11 @@ server.listen(PORT, () => {
   setTimeout(() => { warmFinishedDetails().catch((e) => console.warn('[warm] failed:', e?.message ?? e)); }, 1500);
   // The round index goes into the database on the first boot after a cold one.
   warmStageIndexes();
+  // Matchdays learned before this restart, so a list keeps its headings.
+  loadMatchdays().catch(() => {});
+  // A short scorers list is retried on its own clock, not on a reader's request.
+  setTimeout(() => { retryEgyptScorersWhenShort().catch(() => {}); }, 60_000);
+  setInterval(() => { retryEgyptScorersWhenShort().catch(() => {}); }, 10 * 60_000).unref?.();
   // Faces first: the first reader of a scorers list must not be the one paying
   // for twenty Wikipedia lookups.
   warmScorerPhotoCache().catch((e) => console.warn('[warm] portraits failed:', e?.message ?? e));
