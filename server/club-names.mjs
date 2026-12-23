@@ -28,6 +28,12 @@
  */
 export const VENDOR_AR_FIX = {
   'grasshopper': 'غراسهوبر زيوريخ',
+  // Akademisk Boldklub is "AB", and a translator reading the letters as a blood
+  // group gave the Danish club the name "فصيلة الدم AB".
+  'ab': 'أكاديميسك بولدكلوب',
+  'sonderjyske': 'سوندرييسكه',
+  'rudes': 'روديش',
+  'wieczysta krakow': 'فيتشيستا كراكوف',
 };
 
 export const AR_CLUBS = {
