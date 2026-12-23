@@ -963,7 +963,9 @@ export function mapLiveEvents(events, match = {}) {
     const minute = Number.isFinite(Number(e?.minute)) ? Number(e.minute) : null;
     const added = Number.isFinite(Number(e?.added)) ? Number(e.added) : null;
     const person = (ref) => (ref?.name ? L(String(ref.name), String(ref.name)) : L('', ''));
-    const who = person(e?.player) ?? L('', '');
+    // A substitution names its two players, not `player`, so the row takes the one
+    // coming on; the detail keeps both. Without this the row drew an empty name.
+    const who = type === 'sub' ? (person(e?.player_in) ?? L('', '')) : (person(e?.player) ?? L('', ''));
     const detail = type === 'sub'
       ? L(`دخل: ${e?.player_in?.name ?? ''} — خرج: ${e?.player_out?.name ?? ''}`, `In: ${e?.player_in?.name ?? ''} — out: ${e?.player_out?.name ?? ''}`)
       : (e?.detail ? L(String(e.detail), String(e.detail)) : null);
@@ -1028,7 +1030,37 @@ export const LIVE_STAT_AR = {
   clearances: 'إبعاد',
   aerials_won: 'كرات هوائية مكسوبة',
   duels_won: 'ثنائيات مكسوبة',
+  duel_won: 'ثنائيات مكسوبة',
+  ground_duels_won: 'ثنائيات أرضية مكسوبة',
+  shotsofftarget: 'تسديدات خارج المرمى',
+  shots_inside_box: 'تسديدات داخل المنطقة',
+  shots_outside_box: 'تسديدات خارج المنطقة',
+  own_half_passes: 'تمريرات في الملعب الدفاعي',
+  opposition_half_passes: 'تمريرات في ملعب الخصم',
+  accurate_crosses: 'عرضيات صحيحة',
+  long_balls_accurate: 'كرات طويلة صحيحة',
+  player_throws: 'رميات تماس',
+  touches_opp_box: 'لمسات داخل منطقة الخصم',
+  tackles: 'التحامات',
+  shot_blocks: 'تسديدات مصدودة',
+  keeper_saves: 'تصديات الحارس',
+  saves: 'تصديات',
+  dribbles_succeeded: 'مراوغات ناجحة',
 };
+
+/** The Arabic name of a statistics key, however the vendor spelled it. */
+export function arabicStatLabel(key) {
+  const raw = String(key ?? '');
+  const bare = raw.replace(/^matchstats\.headers\./i, '');
+  const norm = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, '');
+  return LIVE_STAT_AR[raw]
+    ?? LIVE_STAT_AR[bare]
+    ?? LIVE_STAT_AR[raw.toLowerCase()]
+    ?? LIVE_STAT_AR[bare.toLowerCase()]
+    ?? LIVE_STAT_AR[norm(raw)]
+    ?? LIVE_STAT_AR[norm(bare)]
+    ?? null;
+}
 
 /**
  * A stored match's statistics, labelled.
@@ -1043,7 +1075,7 @@ export function statsFullFromStored(stats) {
   const out = {};
   for (const [key, pair] of Object.entries(stats)) {
     if (!Array.isArray(pair) || pair.length < 2) continue;
-    const label = LIVE_STAT_AR[key] ?? LIVE_STAT_AR[String(key).toLowerCase()] ?? null;
+    const label = arabicStatLabel(key);
     out[key] = {
       ar: label ?? String(key),
       en: humanStatLabel(key),
@@ -1095,7 +1127,7 @@ export function mapLiveStats(stats) {
     // Only the app's own keys go into `stats`, in its shape. A vendor key we have no
     // equivalent for still appears in statsFull, where the name explains it.
     if (LIVE_KEY_TO_APP[rawKey.toLowerCase()] && h !== null && a !== null) pairs[key] = [h, a];
-    const label = LIVE_STAT_AR[rawKey] ?? LIVE_STAT_AR[rawKey.toLowerCase()] ?? LIVE_STAT_AR[key] ?? null;
+    const label = arabicStatLabel(rawKey) ?? arabicStatLabel(key);
     full[key] = { ar: label ?? (s?.title ?? rawKey), en: s?.title ?? humanStatLabel(key), home, away };
   }
   return {
