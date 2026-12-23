@@ -710,6 +710,25 @@ async function leagueBody(provider, vendorId, def, opts = {}) {
   let body;
   const stageCode = STAGE_SOURCE[String(vendorId)] ?? null;
   const genAtStart = stageCode ? (stageGen.get(stageCode) ?? 0) : 0;
+  try {
+    body = await buildLeagueBody(provider, vendorId, def, opts, stageCode, genAtStart);
+  } catch (e) {
+    // A vendor that refuses - a rate limit most often - must not take a competition
+    // off a screen we already have a copy of. The last good body answers, marked
+    // stale, and the failure still reaches the day's `missing` list through the
+    // caller when there is no copy at all.
+    if (hit?.body) return { ...hit.body, stale: true };
+    throw e;
+  }
+  // If the index was written while this body was being built, the body may have
+  // been assembled against an empty index: hand it back but do not keep it.
+  if (stageCode && (stageGen.get(stageCode) ?? 0) !== genAtStart) return body;
+  leagueCache.set(key, { at: Date.now(), body });
+  return body;
+}
+
+async function buildLeagueBody(provider, vendorId, def, opts, stageCode, genAtStart) {
+  let body;
   if (provider === 'pitchapi') {
     const raw = await fetchLeagueById(vendorId, PITCH_KEY);
     const stage = stageCode ? await stageIndexOf(vendorId) : null;
@@ -738,10 +757,6 @@ async function leagueBody(provider, vendorId, def, opts = {}) {
   } else {
     throw new Error(`unknown provider ${provider}`);
   }
-  // If the index was written while this body was being built, the body may have
-  // been assembled against an empty index: hand it back but do not keep it.
-  if (stageCode && (stageGen.get(stageCode) ?? 0) !== genAtStart) return body;
-  leagueCache.set(key, { at: Date.now(), body });
   return body;
 }
 
