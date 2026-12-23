@@ -781,6 +781,13 @@ async function buildLeagueBody(provider, vendorId, def, opts, stageCode, genAtSt
       unjoinedCap: opts.debug ? 40 : 3,
     });
     body = { leagues: [part.league], teams: part.teams, matches: part.matches, details: part.details, standings: { [part.league.id]: part.standings }, scorers: { [part.league.id]: [] }, players: {}, news: [], updatedAt: new Date().toISOString(), source: 'pitchapi', ...(part.roundStats ? { roundStats: part.roundStats } : {}) };
+    for (const [appId, team] of Object.entries(part.teams ?? {})) {
+      const ar = team?.name?.ar;
+      if (!ar || !/[\u0600-\u06FF]/.test(ar)) continue;
+      // "pa-egy-t_3alVVc" -> "t_3alVVc": the vendor's own id is what a match carries.
+      const vendorTeamId = String(team?.id ?? appId).replace(/^pa-[^-]+-/, '');
+      pitchTeamArabic.set(vendorTeamId, ar);
+    }
   } else if (provider === 'goalapi') {
     const raw = await fetchFixturesById(vendorId, GOAL_KEY);
     const part = mapGoalLeague(vendorId, raw, def);
@@ -806,6 +813,15 @@ async function buildLeagueBody(provider, vendorId, def, opts, stageCode, genAtSt
  * one app request and keeps the football-data.org key inside its 10-calls-a-
  * minute budget: the six-competition build runs at most once per 60s window.
  * ------------------------------------------------------------------ */
+
+/**
+ * The Arabic name of every club a competition body has named, by the vendor's own team
+ * id. A live row knows the vendor team id and nothing else about the club, and the live
+ * loop refreshes every thirty seconds, so it reads this map instead of calling anything.
+ * It is filled by every league body the app builds - the boot warmer builds the day's
+ * competitions, so the map is warm before a reader opens the live tab.
+ */
+const pitchTeamArabic = new Map();
 
 const dayCache = createDayCache({ ttlMs: 60_000, store: stageStore });
 
@@ -2706,8 +2722,8 @@ async function liveOne(id) {
       // table, or from the lookup the club card and the team screen made - instead of
       // a bare Latin name on a live row. The live loop never calls the network for a
       // name: it refreshes every thirty seconds and a row is not worth a lookup.
-      home: { name: { ar: await arabicClubNameFor(m.homeTeam?.name ?? '', { offline: true }).catch(() => null) ?? AR_CLUBS[normName(m.homeTeam?.name)] ?? m.homeTeam?.name ?? '', en: m.homeTeam?.name ?? '' } },
-      away: { name: { ar: await arabicClubNameFor(m.awayTeam?.name ?? '', { offline: true }).catch(() => null) ?? AR_CLUBS[normName(m.awayTeam?.name)] ?? m.awayTeam?.name ?? '', en: m.awayTeam?.name ?? '' } },
+      home: { name: { ar: pitchTeamArabic.get(String(m.homeTeam?.id ?? '')) ?? await arabicClubNameFor(m.homeTeam?.name ?? '', { offline: true }).catch(() => null) ?? AR_CLUBS[normName(m.homeTeam?.name)] ?? m.homeTeam?.name ?? '', en: m.homeTeam?.name ?? '' } },
+      away: { name: { ar: pitchTeamArabic.get(String(m.awayTeam?.id ?? '')) ?? await arabicClubNameFor(m.awayTeam?.name ?? '', { offline: true }).catch(() => null) ?? AR_CLUBS[normName(m.awayTeam?.name)] ?? m.awayTeam?.name ?? '', en: m.awayTeam?.name ?? '' } },
       events: pd?.events ?? [],
       eventsSource: (pd?.events ?? []).length ? 'pitchapi' : 'none',
       liveSource: 'pitchapi',
