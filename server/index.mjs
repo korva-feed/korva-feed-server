@@ -3753,8 +3753,13 @@ const server = http.createServer(async (req, res) => {
     // vendor id is not a title, and answering with one put "l_0bfbkO" in a header.
     const appKeyForName = Object.entries(PITCH_SEASON_IDS).find(([, v]) => v === vendorId)?.[0] ?? null;
     const appName = appKeyForName ? NAMES[appKeyForName] : null;
-    const en = url.searchParams.get('name') ?? appName?.en ?? knownName?.en ?? vendorId;
-    const ar = url.searchParams.get('ar') ?? appName?.ar ?? knownName?.ar ?? en;
+    // A competition the catalogue already names must not answer with its vendor id:
+    // the Egypt League Cup's header read "cmr77dwd000itrx06n9gh462c". The catalogue is
+    // cached for a day, so this costs nothing on a request.
+    const catalogueName = (await catalogueCache.get().catch(() => []))
+      .find((e) => e.id === rawId.trim() || e.vendorId === vendorId || e.feedId === rawId.trim())?.name ?? null;
+    const en = url.searchParams.get('name') ?? appName?.en ?? knownName?.en ?? catalogueName?.en ?? vendorId;
+    const ar = url.searchParams.get('ar') ?? appName?.ar ?? knownName?.ar ?? catalogueName?.ar ?? en;
     const countryEn = url.searchParams.get('country') ?? '';
     if (!vendorId) return send(400, { error: 'missing id' });
     if (provider === 'pitchapi' && !PITCH_KEY) return send(503, { error: 'server has no PITCHAPI_KEY configured' });
