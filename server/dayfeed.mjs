@@ -259,7 +259,7 @@ const IN_PLAY = new Set(['live', 'ht', '1h', '2h', 'et', 'p', 'bt', 'inplay']);
  * it is very fresh - an old score shown as current is the one failure that makes
  * the app untrustworthy rather than slow.
  */
-function snapshotUsable(body, ageMs) {
+export function snapshotUsable(body, ageMs) {
   if (!body || !Array.isArray(body.matches)) return false;
   if (!Number.isFinite(ageMs)) return false;
   if (ageMs < 3 * 60_000) return true;

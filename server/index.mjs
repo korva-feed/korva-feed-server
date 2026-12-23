@@ -72,7 +72,7 @@ import { fetchFilgoalEgyptScorers } from './filgoal.mjs';
 import { fetchYallaKoraEgyptScorers } from './yallakora.mjs';
 import { applyClubColours } from './club-colours.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues, leagueNameAr } from './catalogue.mjs';
-import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
+import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, snapshotUsable, DEFAULT_TZ } from './dayfeed.mjs';
 import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches, fetchTeamProfile, fetchPerson, fetchPersonMatches } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS, VENDOR_AR_FIX } from './club-names.mjs';
@@ -700,6 +700,40 @@ function warmStageIndexes() {
   });
 }
 
+/**
+ * The last good body of a competition, kept in the database.
+ *
+ * A competition's fixtures are the same for a whole season, and the vendors that
+ * serve them rate-limit: the Egypt Cup and the second division were both absent
+ * from the day because GOAL had been answering 429 for longer than the five
+ * minutes this process remembers. The saved copy answers instead, under the same
+ * rule as a saved day - never when it could be showing a moving score as current.
+ */
+const LEAGUE_STORE_PREFIX = 'league:v1';
+/** A body bigger than this is not worth a row: the big leagues rebuild cheaply. */
+const LEAGUE_STORE_MAX_BYTES = 2_000_000;
+
+async function lastGoodLeague(key) {
+  if (!stageStore) return null;
+  const row = await Promise.race([
+    stageStore.read(`${LEAGUE_STORE_PREFIX}:${key}`),
+    sleep(1200).then(() => null),
+  ]).catch(() => null);
+  if (!row?.body) return null;
+  const builtAt = row.updatedAt ? Date.parse(row.updatedAt) : NaN;
+  const age = Date.now() - builtAt;
+  if (!snapshotUsable(row.body, age)) return null;
+  return { ...row.body, stale: true, ageSeconds: Math.round(age / 1000) };
+}
+
+function rememberLeague(key, body) {
+  if (!stageStore || !body) return;
+  let size = 0;
+  try { size = JSON.stringify(body).length; } catch { return; }
+  if (size > LEAGUE_STORE_MAX_BYTES) return;
+  Promise.resolve(stageStore.write(`${LEAGUE_STORE_PREFIX}:${key}`, body)).catch(() => {});
+}
+
 async function leagueBody(provider, vendorId, def, opts = {}) {
   // The league id the caller asked by is part of the key: the same competition built
   // for "pl" and for "pa-l_4WFCIZ" carries different club ids, and one body served to
@@ -718,12 +752,15 @@ async function leagueBody(provider, vendorId, def, opts = {}) {
     // stale, and the failure still reaches the day's `missing` list through the
     // caller when there is no copy at all.
     if (hit?.body) return { ...hit.body, stale: true };
+    const saved = await lastGoodLeague(key).catch(() => null);
+    if (saved) return saved;
     throw e;
   }
   // If the index was written while this body was being built, the body may have
   // been assembled against an empty index: hand it back but do not keep it.
   if (stageCode && (stageGen.get(stageCode) ?? 0) !== genAtStart) return body;
   leagueCache.set(key, { at: Date.now(), body });
+  rememberLeague(key, body);
   return body;
 }
 
