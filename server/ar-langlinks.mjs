@@ -43,8 +43,62 @@ export async function arabicNameFromWikipedia({ name, fetchImpl = fetch } = {}) 
     }
     if (Date.now() < backoffUntil) break;
   }
-  memo.set(key, { at: Date.now(), ar: null });
-  return null;
+  // A player with no English article can still be on Wikidata with an Arabic label,
+  // and an article title that differs from his name ("Mohamed Salah" vs "Mo Salah")
+  // hides him from a title lookup. Wikidata is searched by name instead, and its
+  // Arabic label is taken only when its English label is the same name - a near
+  // match is not worth naming the wrong man.
+  const fromWikidata = await wikidataArabicName(title, fetchImpl);
+  memo.set(key, { at: Date.now(), ar: fromWikidata });
+  return fromWikidata;
+}
+
+// "Trézéguet" and "Trezeguet" are the same man: the accents are dropped before the
+// comparison, so a label that differs only in its diacritics still matches.
+const normLabel = (said) => String(said ?? '')
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase()
+  .replace(/[^\p{L}\p{N}]+/gu, ' ')
+  .trim();
+
+async function wikidataArabicName(title, fetchImpl) {
+  if (Date.now() < backoffUntil) return null;
+  const wait = lastCall + MIN_GAP_MS - Date.now();
+  if (wait > 0) await sleep(wait);
+  lastCall = Date.now();
+  try {
+    const search = await fetchImpl(
+      `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(title)}&language=en&uselang=en&type=item&limit=5&format=json`,
+      { headers: { 'user-agent': UA, accept: 'application/json' } },
+    );
+    if (!search.ok) return null;
+    const found = (await search.json())?.search ?? [];
+    const ids = found.map((f) => f?.id).filter(Boolean).slice(0, 5);
+    if (!ids.length) return null;
+    const wait2 = lastCall + MIN_GAP_MS - Date.now();
+    if (wait2 > 0) await sleep(wait2);
+    lastCall = Date.now();
+    const res = await fetchImpl(
+      `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${ids.join('|')}&props=labels&languages=en|ar&format=json`,
+      { headers: { 'user-agent': UA, accept: 'application/json' } },
+    );
+    if (!res.ok) return null;
+    const entities = (await res.json())?.entities ?? {};
+    const wanted = normLabel(title);
+    for (const id of ids) {
+      const labels = entities?.[id]?.labels ?? {};
+      const en = labels.en?.value ?? null;
+      const ar = labels.ar?.value ?? null;
+      if (!en || !ar) continue;
+      if (normLabel(en) !== wanted) continue;
+      const said = cleanArabicName(ar);
+      if (said && /[\u0600-\u06FF]/.test(said)) return said;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -1192,10 +1192,12 @@ async function runEgyptAggregation() {
       .sort((a, b) => b.goals - a.goals || b.assists - a.assists)
       .slice(0, 40);
     for (const p of named) {
-      if (p.nameAr || p.nameArTried || nameBudget <= 0) continue;
+      // A miss is retried once more after the lookup itself improves (a Wikidata
+      // fallback was added), then left alone rather than asked for on every pass.
+      if (p.nameAr || (p.nameArTried ?? 0) >= 2 || nameBudget <= 0) continue;
       nameBudget -= 1;
       const ar = await arabicNameFromWikipedia({ name: p.name }).catch(() => null);
-      bump(p.playerId, ar ? { nameAr: ar } : { nameArTried: true });
+      bump(p.playerId, ar ? { nameAr: ar } : { nameArTried: (p.nameArTried ?? 0) + 1 });
     }
     await stageStore.write(egyptAggKey(), {
       totals, done: [...done], expected: finished.length, updatedAt: new Date().toISOString(),
