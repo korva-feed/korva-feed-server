@@ -982,6 +982,43 @@ export function mapLiveEvents(events, match = {}) {
   return out.sort((a, b) => a.sortKey - b.sortKey);
 }
 
+/**
+ * The live statistics' names in Arabic.
+ *
+ * The vendor sends English titles ("Ball possession", "Expected goals (xG)"). Passing
+ * those through as the Arabic label put English in an Arabic screen. These are the keys
+ * the live snapshot actually uses; anything not listed keeps the vendor's own title
+ * rather than being invented.
+ */
+export const LIVE_STAT_AR = {
+  ballpossesion: 'الاستحواذ',
+  ball_possession: 'الاستحواذ',
+  possession: 'الاستحواذ',
+  expected_goals: 'الأهداف المتوقعة (xG)',
+  total_shots: 'التسديدات',
+  shotsontarget: 'تسديدات على المرمى',
+  shots_on_target: 'تسديدات على المرمى',
+  shots_off_target: 'تسديدات خارج المرمى',
+  blocked_shots: 'تسديدات مصدودة',
+  corners: 'الركنيات',
+  fouls: 'الأخطاء',
+  offsides: 'التسلل',
+  yellow_cards: 'بطاقات صفراء',
+  red_cards: 'بطاقات حمراء',
+  accurate_passes: 'تمريرات صحيحة',
+  total_passes: 'التمريرات',
+  passes: 'التمريرات',
+  pass_accuracy: 'دقة التمرير',
+  big_chance: 'فرص كبيرة',
+  big_chance_missed_title: 'فرص كبيرة مهدرة',
+  saves: 'تصديات',
+  tackles: 'التحامات',
+  interceptions: 'اعتراضات',
+  clearances: 'إبعاد',
+  aerials_won: 'كرات هوائية مكسوبة',
+  duels_won: 'ثنائيات مكسوبة',
+};
+
 /** The live snapshot's statistics, keyed the way the stored resource keys them. */
 export function mapLiveStats(stats) {
   if (!Array.isArray(stats) || !stats.length) return null;
@@ -989,7 +1026,8 @@ export function mapLiveStats(stats) {
   for (const s of stats) {
     const key = String(s?.key ?? '').toLowerCase();
     if (!key) continue;
-    out[key] = { ar: s?.title ?? key, en: s?.title ?? key, home: s?.home ?? null, away: s?.away ?? null };
+    const title = s?.title ?? key;
+    out[key] = { ar: LIVE_STAT_AR[key] ?? title, en: title, home: s?.home ?? null, away: s?.away ?? null };
   }
   return Object.keys(out).length ? out : null;
 }
