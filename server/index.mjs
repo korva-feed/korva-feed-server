@@ -3847,12 +3847,30 @@ async function buildTeamCard({ teamId, leagueId }) {
   };
 }
 
-/** One shared build per club, kept for a minute. */
+/**
+ * One shared build per club, kept for ten minutes.
+ *
+ * A card is a table position, a next fixture and a club's own history, none of
+ * which changes minute to minute - and building one costs several vendor calls,
+ * which is why the first tap after a restart waited four or five seconds. Ten
+ * minutes is long enough for the boot pass that builds the clubs a reader is
+ * most likely to tap to still be warm when he taps them.
+ *
+ * The exception is a club whose next fixture is in play: that score moves, so the
+ * card is re-read every minute until the match is over. A moving score shown ten
+ * minutes old is the one thing worse than a slow card.
+ */
+const teamCardInPlay = new Map();
+const IN_PLAY_STATUS = new Set(['live', 'ht', '1h', '2h', 'et', 'p', 'bt', 'inplay']);
 async function teamCard({ teamId, leagueId }) {
   const key = `${leagueId}|${teamId}`;
   // A club we cannot find is not cached: the answer is a 404, and an empty
   // object spread out of a null loader result would read as a club with no name.
-  const card = await teamCache.get(key, async () => (await buildTeamCard({ teamId, leagueId })) ?? { missing: true });
+  const card = await teamCache.get(key, async () => {
+    const built = (await buildTeamCard({ teamId, leagueId })) ?? { missing: true };
+    teamCardInPlay.set(key, IN_PLAY_STATUS.has(String(built?.nextMatch?.status ?? '').toLowerCase()));
+    return built;
+  }, { ttlMs: teamCardInPlay.get(key) ? 60_000 : 10 * 60_000 });
   if (!card || card.missing) return null;
   return card;
 }
@@ -4575,7 +4593,31 @@ if (PITCH_KEY && stageStore) {
 
 // Today and the two days after it, built before anyone opens them. The first tap on
 // اليوم in the morning is the one a cache cannot answer yet; this fills it.
-setTimeout(() => { warmDayCache().catch(() => {}); }, 30_000);
+/**
+ * The clubs a reader is most likely to tap, built before he taps them.
+ *
+ * A club card costs several vendor calls the first time, and the free host restarts
+ * often, so the first tap after a restart waited four or five seconds. Only today's
+ * Egyptian league clubs are warmed: that is the competition this app is for, and
+ * warming every club of every competition at boot is the burst that trips a rate
+ * limit. The card cache holds ten minutes, so the work is still worth having when
+ * somebody taps.
+ */
+async function warmTeamCards() {
+  try {
+    const today = dayWarmDates(DEFAULT_TZ, 1)[0];
+    const day = await dayCache.get(today, () => buildDayBody({ date: today, tz: DEFAULT_TZ }));
+    const comp = (day.competitions ?? []).find((c) => c.id === 'pa-egy');
+    if (!comp) return;
+    const ids = [...new Set((comp.matches ?? []).flatMap((m) => [m.homeId, m.awayId]))].filter(Boolean).slice(0, 8);
+    for (const teamId of ids) {
+      await teamCard({ teamId, leagueId: 'pa-egy' }).catch(() => null);
+      await sleep(1200);
+    }
+  } catch { /* a warm pass that fails costs nothing */ }
+}
+
+setTimeout(() => { warmDayCache().then(() => warmTeamCards()).catch(() => {}); }, 30_000);
 setInterval(() => { warmDayCache().catch(() => {}); }, 10 * 60_000);
 server.listen(PORT, () => {
   console.log(`vortex feed server on :${PORT} (vendor key ${KEY ? 'set' : 'NOT set'})`);
