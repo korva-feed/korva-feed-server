@@ -4357,6 +4357,17 @@ const server = http.createServer(async (req, res) => {
       .split(',').map((x) => x.trim()).filter(Boolean).slice(0, 12);
     if (!ids.length) return send(400, { error: 'missing matches' });
     liveHub.track(ids);
+    // A match the hub has never fetched answers "pending" until the next tick, which
+    // can be half a minute of empty row on the screen a reader opens first when a
+    // match is on. Fetch those inside a short budget; a slow vendor still gets the
+    // old answer rather than a request that hangs.
+    const cold = ids.filter((id) => liveHub.snapshot(id).pending);
+    if (cold.length) {
+      await Promise.race([
+        Promise.all(cold.map((id) => liveHub.refreshNow(id).catch(() => null))),
+        sleep(2500),
+      ]);
+    }
     return send(200, {
       updatedAt: new Date().toISOString(),
       // What the client should poll at. The server refreshes at the same

@@ -159,7 +159,25 @@ export function createLiveHub({ fetchOne, now = () => Date.now(), ...options } =
     timer = null;
   }
 
-  return { track, snapshot, start, stop, tick, _entries: entries, _config: cfg };
+  /**
+   * Fetch one match now, once, and answer when it is in memory.
+   *
+   * A reader who opens the live tab on a match the hub has never fetched used to
+   * get "pending" and wait for the next tick - up to half a minute of an empty row.
+   * The route waits for this inside a short budget instead, so the first paint has
+   * a score when the vendor answers quickly.
+   */
+  const inflightNow = new Map();
+  async function refreshNow(id) {
+    const e = entries.get(id);
+    if (!e || e.body) return;
+    if (inflightNow.has(id)) return inflightNow.get(id);
+    const run = refresh(e).catch(() => null).finally(() => inflightNow.delete(id));
+    inflightNow.set(id, run);
+    return run;
+  }
+
+  return { track, snapshot, refreshNow, start, stop, tick, _entries: entries, _config: cfg };
 }
 
 /**
