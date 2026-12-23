@@ -4704,17 +4704,36 @@ async function warmTeamCards() {
   try {
     const today = dayWarmDates(DEFAULT_TZ, 1)[0];
     const day = await dayCache.get(today, () => buildDayBody({ date: today, tz: DEFAULT_TZ }));
-    const comp = (day.competitions ?? []).find((c) => c.id === 'pa-egy');
-    if (!comp) return;
-    const ids = [...new Set((comp.matches ?? []).flatMap((m) => [m.homeId, m.awayId]))].filter(Boolean).slice(0, 8);
-    for (const teamId of ids) {
-      const card = await teamCard({ teamId, leagueId: 'pa-egy' }).catch(() => null);
-      // The club's Arabic name is what a live row prints, and the live loop never calls
-      // the network for one. Resolving it here, once, is what makes a live Egyptian row
-      // read Arabic on the first tap instead of a Latin club name.
-      if (card?.team?.name?.en) await arabicClubNameFor(card.team.name.en).catch(() => null);
-      await sleep(1200);
+    // Every club playing today, in every competition - not only the Egyptian ones.
+    // The launch day is a Premier League day as much as an Egyptian one, and a card
+    // that is cold is the same four seconds whichever league the club is in.
+    const work = [];
+    for (const comp of day.competitions ?? []) {
+      for (const m of comp.matches ?? []) {
+        for (const teamId of [m.homeId, m.awayId]) {
+          // The competition the day drew the club under is the league the club card
+          // route wants: a football-data club id carries no league of its own.
+          if (teamId) work.push({ teamId, leagueId: String(comp.id) });
+        }
+      }
     }
+    const seen = new Set();
+    const targets = work.filter(({ teamId }) => {
+      if (seen.has(teamId)) return false;
+      seen.add(teamId);
+      return true;
+    }).slice(0, 60);
+    // Three at a time: a club card is several vendor calls, and sixty of them in
+    // parallel is the burst that gets an account rate-limited. Spaced this way the
+    // whole day is built in about a minute, behind the day warmer.
+    await mapLimit(targets, 3, async ({ teamId, leagueId }) => {
+      const card = await teamCard({ teamId, leagueId }).catch(() => null);
+      // The club's Arabic name is what a live row prints, and the live loop never
+      // calls the network for one. Resolving it here, once, makes a live row read
+      // Arabic on the first tap instead of a Latin club name.
+      if (card?.team?.name?.en) await arabicClubNameFor(card.team.name.en).catch(() => null);
+      return null;
+    });
     persistPlayerArabicNames();
   } catch { /* a warm pass that fails costs nothing */ }
 }
