@@ -111,7 +111,7 @@ import { buildMatchDetail, createSeasonCache, parseMatchId } from './matchdetail
 import { buildEspnTimeline, createEspnCache, fetchScoreboard, fetchSummary, pickEvent, mapKeyEvents, ESPN_LEAGUES } from './espn.mjs';
 import { fdFixtureHint, rememberDayFixtures } from './fd-hints.mjs';
 import { fdNoteRateLimit } from './fd-gate.mjs';
-import { createLiveHub, minuteFor } from './live.mjs';
+import { createLiveHub, minuteFor, resolveStatus } from './live.mjs';
 import { createPitchDetailCache, createPitchSeasonCache, fetchPitchDetail, parsePitchMatchId, nameTokens } from './pitchdetail.mjs';
 import { findScorerPhoto, fetchCredits, creditComplete } from './scorer-photos.mjs';
 import { findArabicName } from './player-names.mjs';
@@ -2771,9 +2771,11 @@ async function liveOne(id) {
     const vendorMatchId = parsePitchMatchId(id) ?? String(id).replace(/^pa-/, '');
     const pd = await fetchPitchDetail({ matchId: vendorMatchId, key: PITCH_KEY, cache: pitchCache, finished: false });
     const m = pd?.match ?? {};
-    const status = m.status === 'finished' ? 'finished'
-      : m.status === 'live' || m.status === 'in_play' || m.status === 'halftime' ? 'live'
-        : m.status ? 'upcoming' : 'upcoming';
+    // Every spelling the vendor has used, and the clock when it uses one we do not
+    // know: a live row that says "not started" during the match is the one failure a
+    // live screen cannot afford.
+    const resolved = resolveStatus({ vendorStatus: m.status, kickoff: m.kickoff ?? m.time_utc ?? null });
+    const status = resolved.status;
     const { minute, minuteComputed } = minuteFor({ vendorMinute: m.minute, kickoff: m.kickoff ?? m.time_utc, status });
     return {
       id, provider: 'pitchapi', leagueId: m.leagueId ?? '', status, minute, minuteComputed,

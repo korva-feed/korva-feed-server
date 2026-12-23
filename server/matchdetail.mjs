@@ -43,6 +43,7 @@ import { AR_NAMES as PITCH_AR_NAMES, LEAGUES as PITCH_LEAGUES } from './pitchapi
 import { venueLabel } from './venues.mjs';
 import { attachTifoRatings } from './tifo.mjs';
 import { normName } from './norm.mjs';
+import { minuteFor, resolveStatus } from './live.mjs';
 
 // A name is never null in one language while it exists in the other: the app
 // draws the Arabic cell first, and a null there is an empty name on screen.
@@ -964,7 +965,9 @@ export async function buildMatchDetail({
           matchId: vendorMatch, key: pitchKey, cache: pitchCache, fetchImpl, finished: false,
         });
         const m = pitch.match ?? {};
-        const status = m.status === 'finished' ? 'finished' : m.status === 'live' || m.status === 'in_play' ? 'live' : m.status ? 'upcoming' : null;
+        // The vendor's word first, the clock when the word is one we do not know:
+        // see resolveStatus for why a match in play must never read as upcoming.
+        const { status, statusSource } = resolveStatus({ vendorStatus: m.status, kickoff: m.kickoff ?? m.time_utc ?? null });
         // The fixture and its two clubs, in the app's own shape, so a deep link
         // to a match the loaded day feed does not carry still has a match to
         // open. The ids match the dataset's: <leagueId>-<vendorTeamId>.
@@ -1121,6 +1124,14 @@ export async function buildMatchDetail({
           meta: {
             leagueId,
             status,
+            // The minute a live match is in. The vendor sends one while a match is in
+            // play and the elapsed time covers it when it does not, marked the same way
+            // the live row marks it - a screen showing "63" beside a score needs to
+            // know whether that 63 came from the referee's clock or from arithmetic.
+            ...(() => {
+              const { minute, minuteComputed } = minuteFor({ vendorMinute: m.minute, kickoff: m.kickoff ?? null, status });
+              return { minute, minuteComputed };
+            })(),
             kickoff: m.kickoff ?? null,
             venue: m.venue ?? '',
             referee: m.referee ?? '',

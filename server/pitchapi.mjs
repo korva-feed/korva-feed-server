@@ -121,11 +121,32 @@ export function dedupeFixtures(list) {
   return out;
 }
 
-export const mapStatus = (s) => {
-  const v = String(s || '').toLowerCase();
-  if (v === 'finished' || v === 'ft' || v === 'aet' || v === 'pen') return 'finished';
+/**
+ * The provider's status, in the app's three words - and the clock when the word is
+ * one we do not know.
+ *
+ * The vendor's fixtures resource documents `finished | not_started | postponed` and
+ * its live snapshot documents `not_started | started | finished`. We only understood
+ * the spellings that happen to contain "live", so a match the vendor called `started`
+ * was drawn as a pre-match screen while it was being played. A kick-off more than
+ * three minutes in the past is in play whatever the word says; three hours past, it is
+ * over. Postponed and cancelled are answers and are never overruled by the clock.
+ */
+export const mapStatus = (s, kickoff = null, now = Date.now()) => {
+  const v = String(s || '').toLowerCase().trim();
+  if (v === 'finished' || v === 'ft' || v === 'aet' || v === 'pen' || v === 'full_time' || v === 'ended') return 'finished';
   if (v === 'postponed' || v === 'cancelled' || v === 'canceled' || v === 'suspended' || v === 'abandoned') return 'postponed';
-  if (v === 'live' || v === 'in_play' || v === 'inplay' || v === '1h' || v === '2h' || v === 'ht' || v === 'halftime') return 'live';
+  if (v === 'live' || v === 'in_play' || v === 'inplay' || v === 'started' || v === 'playing'
+    || v === '1h' || v === '2h' || v === 'ht' || v === 'halftime' || v === 'half_time'
+    || v === 'et' || v === 'bt' || v === 'p') return 'live';
+  // Nothing useful in the word: believe the clock rather than call a match in play
+  // "not started", which is the one thing a live screen must never say.
+  const t = Date.parse(kickoff ?? '');
+  if (Number.isFinite(t)) {
+    const elapsed = now - t;
+    if (elapsed > 3 * 60 * 60_000) return 'finished';
+    if (elapsed > 3 * 60_000) return 'live';
+  }
   return 'upcoming';
 };
 
@@ -191,8 +212,8 @@ export function mapLeague(leagueKey, rawMatches, now = Date.now(), defOverride =
     }
     const homeId = touch(m.home_team);
     const awayId = touch(m.away_team);
-    const status = mapStatus(m.status);
     const kickoff = m.time_utc || `${m.date}T00:00:00Z`;
+    const status = mapStatus(m.status, kickoff);
     const scored = status === 'finished' || status === 'live';
     const hs = scored && typeof m.score_home === 'number' ? m.score_home : null;
     const as = scored && typeof m.score_away === 'number' ? m.score_away : null;

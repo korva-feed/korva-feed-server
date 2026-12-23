@@ -181,6 +181,42 @@ export function createLiveHub({ fetchOne, now = () => Date.now(), ...options } =
 }
 
 /**
+ * What state a match is in, from the vendor's word and, failing that, the clock.
+ *
+ * The vendor's own live snapshot declares three states - `not_started`, `started`,
+ * `finished` - and the fixtures resource has used `upcoming`, `live` and `in_play`
+ * at different times. Our mapping only understood `live` and `in_play`, so a match
+ * the vendor called `started` was drawn as a pre-match screen while it was being
+ * played. That is the worst thing a live page can do: not "no data", but "not
+ * started" during the match.
+ *
+ * So: understand every spelling, and when the word says nothing useful, believe the
+ * clock. A kick-off more than three minutes in the past is a match in play even if
+ * the vendor has not caught up; more than three hours past, it is over. The answer
+ * says whether it came from the vendor or from the clock, so a screen can be honest
+ * about which.
+ */
+const LIVE_WORDS = new Set(['live', 'in_play', 'inplay', 'started', 'playing', '1h', '2h', 'ht', 'halftime', 'half_time', 'et', 'p', 'bt', 'extra_time', 'penalties']);
+const FINISHED_WORDS = new Set(['finished', 'full_time', 'ft', 'ended', 'after_extra_time', 'after_penalties', 'aet', 'ap', 'awarded']);
+const UPCOMING_WORDS = new Set(['upcoming', 'not_started', 'scheduled', 'timed', 'pre_match', 'postponed', 'cancelled', 'canceled', 'suspended', 'tbd']);
+
+export function resolveStatus({ vendorStatus = null, kickoff = null, now = Date.now() } = {}) {
+  const word = String(vendorStatus ?? '').trim().toLowerCase();
+  if (FINISHED_WORDS.has(word)) return { status: 'finished', statusSource: 'vendor' };
+  if (LIVE_WORDS.has(word)) return { status: 'live', statusSource: 'vendor' };
+  // Postponed and cancelled are answers, not absences: the clock must not overrule them.
+  if (word === 'postponed' || word === 'cancelled' || word === 'canceled' || word === 'suspended') {
+    return { status: 'upcoming', statusSource: 'vendor', cancelled: true };
+  }
+  const t = Date.parse(kickoff ?? '');
+  if (!Number.isFinite(t)) return { status: UPCOMING_WORDS.has(word) || !word ? 'upcoming' : 'upcoming', statusSource: 'vendor' };
+  const elapsed = now - t;
+  if (elapsed > 3 * 60 * 60_000) return { status: 'finished', statusSource: 'clock' };
+  if (elapsed > 3 * 60_000) return { status: 'live', statusSource: 'clock' };
+  return { status: 'upcoming', statusSource: 'vendor' };
+}
+
+/**
  * The minute to show for a match.
  *
  * The vendor's own minute when it sends one. When it does not, the elapsed

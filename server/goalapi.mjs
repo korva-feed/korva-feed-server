@@ -129,7 +129,7 @@ export const mapStatus = (s) => {
   const v = String(s || '').toUpperCase();
   if (['FINISHED', 'FT', 'AET', 'PEN', 'AWARDED'].includes(v)) return 'finished';
   if (['POSTPONED', 'CANC', 'CANCELLED', 'ABANDONED', 'SUSPENDED', 'INT'].includes(v)) return 'postponed';
-  if (['LIVE', '1H', '2H', 'HT', 'ET', 'P', 'BT', 'IN_PLAY', 'INPLAY'].includes(v)) return 'live';
+  if (['LIVE', '1H', '2H', 'HT', 'ET', 'P', 'BT', 'IN_PLAY', 'INPLAY', 'STARTED', 'PLAYING'].includes(v)) return 'live';
   return 'upcoming';
 };
 
