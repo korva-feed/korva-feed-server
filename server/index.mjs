@@ -764,6 +764,49 @@ const dayCache = createDayCache({ ttlMs: 60_000 });
  * a day built by a different loader is a day the cache would replace on the first
  * real request, which is the cold path all over again.
  */
+/**
+ * The competitions a day expected and did not get, in words a screen can print.
+ *
+ * A day that quietly loses the Premier League because a provider's minute ran out is
+ * worse than a slow day: the reader sees a shorter list and no explanation. Each
+ * failure becomes an entry with the competition's own name and an Arabic reason, so
+ * the screen can say "تعذّر تحميل كذا" instead of leaving a gap.
+ */
+async function describeMissing(parts) {
+  const failed = (parts ?? []).filter((p) => p?.error);
+  if (!failed.length) return [];
+  const catalogue = await catalogueCache.get().catch(() => []);
+  const aggregate = {
+    'football-data': L('مباريات المسابقات الكبرى', 'The big competitions'),
+    arab: L('مباريات الدوريات العربية', 'The Arab leagues'),
+    'goal-api': L('مباريات دوري روشن', 'The Saudi league'),
+  };
+  const nameOf = (part) => {
+    const direct = part?.name;
+    if (direct && ((direct.ar ?? '') || (direct.en ?? ''))) return direct;
+    const key = String(part?.id ?? '');
+    if (aggregate[key]) return aggregate[key];
+    const hit = catalogue.find((e) => e.id === key || e.vendorId === key || e.feedId === key);
+    return hit?.name ?? L('', '');
+  };
+  const reasonFor = (message) => {
+    const text = String(message ?? '');
+    if (/429|RATE_LIMIT/i.test(text)) return L('المزوّد مشغول دلوقتي، جرّب بعد لحظات', 'The provider is busy right now, try again in a moment');
+    if (/timed out|timeout/i.test(text)) return L('المسابقة اتأخرت عن ميعاد التحميل', 'The competition took too long to load');
+    return L('تعذّر تحميل المسابقة دلوقتي', 'The competition could not be loaded just now');
+  };
+  const seen = new Set();
+  const out = [];
+  for (const part of failed) {
+    const name = nameOf(part);
+    const key = `${String(name?.ar ?? part?.id ?? '')}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ id: part.id ?? null, name, reason: reasonFor(part.error), retryable: true });
+  }
+  return out;
+}
+
 async function buildDayBody({ date, tz }) {
   const deadline = Date.now() + DAY_BUDGET_MS;
   const partError = (id, provider, e) => ({ id, provider, name: L('', ''), country: L('', ''), matches: [], teams: {}, error: String(e?.message ?? e) });
@@ -783,6 +826,9 @@ async function buildDayBody({ date, tz }) {
   warmStandings();
   return {
     ...day,
+    // What the day expected and could not load, named and explained, beside the raw
+    // errors that stay for diagnosis.
+    missing: await describeMissing(parts).catch(() => []),
     nextMatchday: nextMatchday({ date, tz, parts }),
     cap: DAY_LEAGUE_CAP,
   };
@@ -4352,20 +4398,10 @@ async function warmFinishedDetails({ days = 2, cap = 20, dayGapMs = 70_000, gapM
     if (i > 0) await sleep(dayGapMs);
     const date = new Date(Date.now() - i * 24 * 60 * 60_000).toISOString().slice(0, 10);
     try {
-      const body = await dayCache.get(date, async () => {
-        const deadline = Date.now() + DAY_BUDGET_MS;
-        const parts = [
-          ...(await withinBudget(arabParts({ date, tz }).catch(() => []), deadline, [])),
-          // Fail fast here, not in wait mode: a day build has an eight-second
-          // budget, and a gate that sleeps past it drops every part and caches
-          // an empty day. The stagger above is what keeps this inside the
-          // window, and a competition that refuses is reported in the day's
-          // errors instead of emptying it.
-          ...(await withinBudget(footballDataParts().catch(() => []), deadline, [])),
-          ...(await withinBudget(extraParts().catch(() => []), deadline, [])),
-        ];
-        return { ...buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) }), cap: DAY_LEAGUE_CAP };
-      });
+      // The same builder the route serves, so a warmed day is the day the reader
+      // gets: a second loader here meant the warm copy was missing whatever the
+      // route had added, and the first real request rebuilt it anyway.
+      const body = await dayCache.get(date, () => buildDayBody({ date, tz }), { force: true });
       for (const m of body.matches ?? []) {
         if (m.status === 'finished' && m.id && !matchDetailCache.has(m.id)) ids.set(m.id, m.leagueId ?? '');
         if (ids.size >= cap) break;
