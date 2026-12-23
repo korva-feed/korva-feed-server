@@ -991,6 +991,17 @@ export function mapLiveEvents(events, match = {}) {
  * rather than being invented.
  */
 export const LIVE_STAT_AR = {
+  // The stored resource's own keys, so a finished match's statistics get Arabic labels
+  // from the same table as a live one's.
+  shotsOnTarget: 'تسديدات على المرمى',
+  shotsOffTarget: 'تسديدات خارج المرمى',
+  blockedShots: 'تسديدات مصدودة',
+  yellow: 'بطاقات صفراء',
+  red: 'بطاقات حمراء',
+  xg: 'الأهداف المتوقعة (xG)',
+  passAccuracy: 'دقة التمرير',
+  possession: 'الاستحواذ',
+  shots: 'التسديدات',
   ballpossesion: 'الاستحواذ',
   ball_possession: 'الاستحواذ',
   possession: 'الاستحواذ',
@@ -1019,17 +1030,78 @@ export const LIVE_STAT_AR = {
   duels_won: 'ثنائيات مكسوبة',
 };
 
-/** The live snapshot's statistics, keyed the way the stored resource keys them. */
-export function mapLiveStats(stats) {
-  if (!Array.isArray(stats) || !stats.length) return null;
+/**
+ * A stored match's statistics, labelled.
+ *
+ * The installed app reads `stats` as { key: [home, away] } and knows nothing else. The
+ * better screen needs names, so the same numbers are offered a second time as
+ * `statsFull` - nothing is removed and nothing changes shape for the client that is
+ * already on his phone.
+ */
+export function statsFullFromStored(stats) {
+  if (!stats || typeof stats !== 'object' || Array.isArray(stats)) return null;
   const out = {};
-  for (const s of stats) {
-    const key = String(s?.key ?? '').toLowerCase();
-    if (!key) continue;
-    const title = s?.title ?? key;
-    out[key] = { ar: LIVE_STAT_AR[key] ?? title, en: title, home: s?.home ?? null, away: s?.away ?? null };
+  for (const [key, pair] of Object.entries(stats)) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const label = LIVE_STAT_AR[key] ?? LIVE_STAT_AR[String(key).toLowerCase()] ?? null;
+    out[key] = {
+      ar: label ?? String(key),
+      en: humanStatLabel(key),
+      home: pair[0],
+      away: pair[1],
+    };
   }
   return Object.keys(out).length ? out : null;
+}
+
+/** "shotsOnTarget" -> "Shots on target", for the English side of a label. */
+function humanStatLabel(key) {
+  const spaced = String(key).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').trim();
+  return spaced ? spaced[0].toUpperCase() + spaced.slice(1) : String(key);
+}
+
+/**
+ * The live snapshot's statistics in both shapes: `stats` exactly as the installed app
+ * reads them, and `statsFull` with names. The live keys are the vendor's, so they are
+ * mapped onto the app's own keys where the two mean the same thing.
+ */
+const LIVE_KEY_TO_APP = {
+  ballpossesion: 'possession', ball_possession: 'possession', possession: 'possession',
+  expected_goals: 'xg', xg: 'xg',
+  total_shots: 'shots', shots: 'shots',
+  shotsontarget: 'shotsOnTarget', shots_on_target: 'shotsOnTarget',
+  corners: 'corners', fouls: 'fouls', offsides: 'offsides',
+  yellow_cards: 'yellow', red_cards: 'red',
+  total_passes: 'passes', passes: 'passes', accurate_passes: 'passes',
+  pass_accuracy: 'passAccuracy',
+};
+
+export function mapLiveStats(stats) {
+  if (!Array.isArray(stats) || !stats.length) return null;
+  const pairs = {};
+  const full = {};
+  for (const s of stats) {
+    const rawKey = String(s?.key ?? '').trim();
+    if (!rawKey) continue;
+    const key = LIVE_KEY_TO_APP[rawKey.toLowerCase()] ?? rawKey;
+    const home = s?.home ?? null;
+    const away = s?.away ?? null;
+    const toNum = (v) => {
+      const n = Number(String(v ?? '').replace(/[^0-9.\-]/g, ''));
+      return Number.isFinite(n) && String(v ?? '').trim() !== '' ? n : null;
+    };
+    const h = toNum(home);
+    const a = toNum(away);
+    // Only the app's own keys go into `stats`, in its shape. A vendor key we have no
+    // equivalent for still appears in statsFull, where the name explains it.
+    if (LIVE_KEY_TO_APP[rawKey.toLowerCase()] && h !== null && a !== null) pairs[key] = [h, a];
+    const label = LIVE_STAT_AR[rawKey] ?? LIVE_STAT_AR[rawKey.toLowerCase()] ?? LIVE_STAT_AR[key] ?? null;
+    full[key] = { ar: label ?? (s?.title ?? rawKey), en: s?.title ?? humanStatLabel(key), home, away };
+  }
+  return {
+    stats: Object.keys(pairs).length ? pairs : null,
+    statsFull: Object.keys(full).length ? full : null,
+  };
 }
 
 export async function buildMatchDetail({
@@ -1213,7 +1285,13 @@ export async function buildMatchDetail({
         // What the timeline and the statistics are built from: the stored resource
         // when it has them, the live snapshot when it does not.
         const mergedEvents = (pitch.events ?? []).length ? pitch.events : mapLiveEvents(liveSnap?.events, m);
-        const mergedStats = pitch.stats ?? mapLiveStats(liveSnap?.stats);
+        // Two shapes for the statistics, deliberately. `stats` stays exactly what the
+        // installed app reads - { key: [home, away] } - and `statsFull` carries the same
+        // numbers with names, for the build that will show them. Nothing is removed, so
+        // the phone he is holding keeps working.
+        const liveStats = mapLiveStats(liveSnap?.stats);
+        const mergedStats = pitch.stats ?? liveStats?.stats ?? null;
+        const mergedStatsFull = pitch.stats ? statsFullFromStored(pitch.stats) : (liveStats?.statsFull ?? null);
         const paFixture = m.homeTeam && m.awayTeam
           ? {
             id,
@@ -1243,6 +1321,7 @@ export async function buildMatchDetail({
             ...emptyDetail(),
             events: mergedEvents,
             stats: mergedStats,
+            ...(mergedStatsFull ? { statsFull: mergedStatsFull } : {}),
             lineups: pitch.lineups,
             form: paForm, h2h: paH2H, h2hAggregate: paH2HAggregate,
             ...(ratingReport?.suspicious?.length ? { ratingFlags: ratingReport.suspicious } : {}),
