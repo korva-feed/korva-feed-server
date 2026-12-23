@@ -3863,6 +3863,12 @@ const server = http.createServer(async (req, res) => {
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       if (hit) return send(200, { ...hit.body, stale: true });
+      // A rate limit is not an answer about the competition. Telling a reader that
+      // the competition does not exist because the vendor's minute ran out is the
+      // wrong sentence, and it is the one an Egyptian second-division screen got.
+      if (/\b429\b|RATE_LIMIT/.test(message)) {
+        return send(429, { error: 'the competition could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 60 });
+      }
       if (/^(pitchapi|goal-api) 4\d\d/.test(message)) return send(404, { error: `provider does not know this competition: ${message}` });
       return send(502, { error: message });
     }
