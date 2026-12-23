@@ -153,6 +153,37 @@ const kickoffFromCaches = (matchId) => {
   return kickoff ? Date.parse(kickoff) || null : null;
 };
 
+/**
+ * The club a player is drawn under, from a line-up the app already holds.
+ *
+ * PitchAPI's player record carries no club, and the aggregate only knows the players
+ * it has counted. A player named in a line-up we already have is drawn under that
+ * club on the match page, so his own page can say the same thing: the name comes from
+ * the match body, not from a lookup or a guess.
+ */
+function clubFromCachedLineups(playerId) {
+  try {
+    for (const hit of matchDetailCache.values()) {
+      const body = hit?.body;
+      for (const side of body?.detail?.lineups ?? []) {
+        const squad = [...(side?.starters ?? []), ...(side?.bench ?? [])];
+        if (!squad.some((p) => String(p?.playerId ?? '') === String(playerId))) continue;
+        const teamId = side?.side === 'away' ? body?.fixture?.awayId : body?.fixture?.homeId;
+        const club = teamId ? body?.teams?.[teamId] ?? null : null;
+        if (!club && !teamId) continue;
+        return {
+          id: teamId ?? null,
+          name: club?.name ?? { ar: '', en: '' },
+          crest: club?.crestUrl ?? null,
+          leagueName: null,
+          teamSource: 'lineup',
+        };
+      }
+    }
+  } catch { /* no cached line-up is not an error */ }
+  return null;
+}
+
 const commentsApi = createCommentsApi({ store: commentsStore, adminToken: process.env.ADMIN_TOKEN ?? '', kickoffFor: kickoffFromCaches });
 
 /**
@@ -3407,6 +3438,12 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
           };
         }
       }
+    }
+    // ... and when the aggregate has not counted him either, the line-up the app is
+    // already drawing names his club, in Arabic, with no lookup.
+    if (!out.team) {
+      const club = clubFromCachedLineups(id);
+      if (club) out.team = club;
     }
     const statsRaw = pick(raw, ['stats', 'statistics', 'season_stats']);
     if (statsRaw && typeof statsRaw === 'object') {
