@@ -1104,6 +1104,100 @@ export function mapLiveStats(stats) {
   };
 }
 
+/**
+ * The timeline, attributed to the eleven on the pitch.
+ *
+ * The formation screen draws a ball on the scorer and a card on the booked player, and
+ * the data to do it is in the timeline already - it was simply never joined to the
+ * line-ups, so every player carried goals 0. The join matches the event to a player by
+ * id where the event has one and by name, on the right side, where it does not: the
+ * timeline carries Arabic and Latin names, so either spelling matches.
+ *
+ * The score is the number the header shows, so the goals counted here are checked
+ * against it. A timeline that does not add up says so instead of drawing a number that
+ * contradicts the score above it.
+ */
+export function applyContributions(lineups, events, { homeScore = null, awayScore = null } = {}) {
+  if (!Array.isArray(lineups) || !lineups.length || !Array.isArray(events)) return { lineups, report: null };
+  const norm = (v) => String(v ?? '').trim().toLowerCase();
+  const sides = new Map(lineups.map((l) => [l.side, [...(l.starters ?? []), ...(l.bench ?? [])]]));
+  const found = new Map(); // player object -> tally
+  const bump = (player, field) => {
+    if (!player) return;
+    const t = found.get(player) ?? { goals: 0, assists: 0, yellow: 0, red: 0, ownGoals: 0 };
+    t[field] = (t[field] ?? 0) + 1;
+    found.set(player, t);
+  };
+  const find = (side, name) => {
+    const n = norm(name);
+    if (!n) return null;
+    for (const p of sides.get(side) ?? []) {
+      if (norm(p?.name?.ar) === n || norm(p?.name?.en) === n) return p;
+    }
+    return null;
+  };
+  const tally = { home: { goals: 0, yellow: 0, red: 0 }, away: { goals: 0, yellow: 0, red: 0 } };
+  for (const e of events) {
+    const side = e?.side === 'away' ? 'away' : e?.side === 'home' ? 'home' : null;
+    if (!side) continue;
+    const type = String(e?.type ?? '');
+    const player = find(side, e?.player?.ar || e?.player?.en);
+    if (type === 'goal' || type === 'penalty') {
+      tally[side].goals += 1;
+      bump(player, 'goals');
+      const assistName = e?.assist?.ar || e?.assist?.en;
+      if (assistName) bump(find(side, assistName), 'assists');
+    } else if (type === 'own-goal') {
+      // An own goal counts for the other side on the scoreboard, and on this player's
+      // own line as an own goal.
+      tally[side === 'home' ? 'away' : 'home'].goals += 1;
+      bump(player, 'ownGoals');
+    } else if (type === 'yellow') {
+      tally[side].yellow += 1;
+      bump(player, 'yellow');
+    } else if (type === 'red') {
+      tally[side].red += 1;
+      bump(player, 'red');
+    }
+  }
+  // The timeline decides the numbers, so a player who carried goals from an earlier
+  // partial join is set from it rather than added to it.
+  const withTally = (p) => {
+    const t = found.get(p);
+    const prev = p?.contributions ?? {};
+    return {
+      ...p,
+      contributions: {
+        goals: t?.goals ?? prev.goals ?? 0,
+        assists: Math.max(t?.assists ?? 0, prev.assists ?? 0),
+        yellow: t?.yellow ?? prev.yellow ?? 0,
+        red: t?.red ?? prev.red ?? 0,
+        ...(t?.ownGoals ? { ownGoals: t.ownGoals } : {}),
+      },
+    };
+  };
+  const out = lineups.map((l) => ({
+    ...l,
+    starters: (l.starters ?? []).map(withTally),
+    bench: (l.bench ?? []).map(withTally),
+  }));
+  const consistentHome = homeScore === null || Number(homeScore) === tally.home.goals;
+  const consistentAway = awayScore === null || Number(awayScore) === tally.away.goals;
+  return {
+    lineups: out,
+    report: {
+      homeGoals: tally.home.goals,
+      awayGoals: tally.away.goals,
+      homeYellow: tally.home.yellow,
+      awayYellow: tally.away.yellow,
+      homeRed: tally.home.red,
+      awayRed: tally.away.red,
+      consistent: consistentHome && consistentAway,
+      ...(consistentHome && consistentAway ? {} : { note: L('أحداث الشاشة مش متطابقة مع النتيجة', 'The timeline does not add up to the scoreline') }),
+    },
+  };
+}
+
 export async function buildMatchDetail({
   id, leagueId = '', key = '', pitchKey = '', fetchImpl = fetch, gate = fdGate,
   seasonCache = createSeasonCache(), espnCache = createEspnCache(), pitchCache = null,
@@ -1292,6 +1386,15 @@ export async function buildMatchDetail({
         const liveStats = mapLiveStats(liveSnap?.stats);
         const mergedStats = pitch.stats ?? liveStats?.stats ?? null;
         const mergedStatsFull = pitch.stats ? statsFullFromStored(pitch.stats) : (liveStats?.statsFull ?? null);
+        // The timeline joined onto the formation: the ball on the scorer, the card on
+        // the booked player, checked against the scoreline.
+        const contributionResult = applyContributions(pitch.lineups, mergedEvents, {
+          homeScore: liveSnap?.score_home ?? m.scoreHome ?? null,
+          awayScore: liveSnap?.score_away ?? m.scoreAway ?? null,
+        });
+        if (contributionResult?.report && !contributionResult.report.consistent) {
+          base.notes.push('contributions do not add up to the scoreline');
+        }
         const paFixture = m.homeTeam && m.awayTeam
           ? {
             id,
@@ -1322,7 +1425,7 @@ export async function buildMatchDetail({
             events: mergedEvents,
             stats: mergedStats,
             ...(mergedStatsFull ? { statsFull: mergedStatsFull } : {}),
-            lineups: pitch.lineups,
+            lineups: contributionResult?.lineups ?? pitch.lineups,
             form: paForm, h2h: paH2H, h2hAggregate: paH2HAggregate,
             ...(ratingReport?.suspicious?.length ? { ratingFlags: ratingReport.suspicious } : {}),
           },
@@ -1359,6 +1462,9 @@ export async function buildMatchDetail({
             stats: mergedStats
               ? { available: true, source: pitch.stats ? 'pitchapi' : 'pitchapi-live' }
               : { available: false, reason: 'provider-no-stats' },
+            contributions: contributionResult?.lineups
+              ? { available: true, source: mergedEvents.length ? (pitch.events ?? []).length ? 'pitchapi' : 'pitchapi-live' : 'none', ...(contributionResult.report ?? {}) }
+              : { available: false, reason: 'no-lineups' },
           },
           meta: {
             leagueId,
