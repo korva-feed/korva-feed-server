@@ -112,7 +112,7 @@ import { buildEspnTimeline, createEspnCache, fetchScoreboard, fetchSummary, pick
 import { fdFixtureHint, rememberDayFixtures } from './fd-hints.mjs';
 import { fdNoteRateLimit } from './fd-gate.mjs';
 import { createLiveHub, minuteFor } from './live.mjs';
-import { createPitchDetailCache, createPitchSeasonCache, nameTokens } from './pitchdetail.mjs';
+import { createPitchDetailCache, createPitchSeasonCache, fetchPitchDetail, nameTokens } from './pitchdetail.mjs';
 import { findScorerPhoto, fetchCredits, creditComplete } from './scorer-photos.mjs';
 import { findArabicName } from './player-names.mjs';
 import { ESPN_TABLE_LEAGUES, fetchEspnStandings, mapEspnTable } from './espn-standings.mjs';
