@@ -349,7 +349,12 @@ export function mapStandings(leagueKey, rows, teams, defOverride = null) {
     if (seen.has(row.teamId)) continue; // same club listed twice in one stage
     seen.add(row.teamId);
     const { stage, position, ...rest } = row;
-    out.push({ ...rest, ...(stage ? { stage: { ar: stage, en: stage } } : {}), _position: position });
+    // The vendor's stage name is English ("Current"), and an Arabic screen that prints
+    // it is showing the vendor's word rather than ours. The one label every competition
+    // carries is the live table, so it is named in Arabic; any other stage keeps the
+    // vendor's own wording rather than a guess.
+    const stageAr = typeof stage === 'string' && stage.trim().toLowerCase() === 'current' ? 'الترتيب الحالي' : stage;
+    out.push({ ...rest, ...(stage ? { stage: { ar: stageAr, en: stage } } : {}), _position: position });
   }
 
   // The vendor's own order when every row carries a position, else points.
