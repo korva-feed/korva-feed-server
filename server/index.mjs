@@ -1126,9 +1126,11 @@ function fillKnownRounds(matches) {
 async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3 } = {}) {
   if (!Array.isArray(matches) || !matches.length || !PITCH_KEY) return matches;
   const live = matches.filter((m) => m && m.status === 'live' && /^pa-/.test(String(m.id ?? '')));
-  if (!live.length) return matches;
+  // A day with nothing in play still has rows worth learning a matchday for, so this
+  // does not return early when the list is all scheduled: the seeding below runs
+  // whether or not there is a live row to fill.
   const deadline = Date.now() + budgetMs;
-  await mapLimit(live, concurrency, async (m) => {
+  if (live.length) await mapLimit(live, concurrency, async (m) => {
     const vendorId = parsePitchMatchId(String(m.id));
     if (!vendorId) return null;
     let snap = peekPitchLive(vendorId);
