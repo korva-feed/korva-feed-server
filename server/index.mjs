@@ -4349,7 +4349,15 @@ const server = http.createServer(async (req, res) => {
         return send(503, { error: 'this cup match could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 15, id, detail: message });
       }
     }
-    const leagueId = (url.searchParams.get('league') ?? '').trim();
+    // The match id carries the competition it belongs to (pa-l_4DWyTT-m_...), so a
+    // caller that does not name one - the day screen tapping a fixture - still gets
+    // the competition's own name instead of a blank header. Nothing is guessed: the
+    // prefix is the vendor league id the fixture was served under.
+    const leagueIdParam = (url.searchParams.get('league') ?? '').trim();
+    const leagueId = leagueIdParam || (() => {
+      const at = id.indexOf('-m_');
+      return /^pa-/.test(id) && at > 3 ? id.slice(0, at) : '';
+    })();
     const force = url.searchParams.get('force') === '1';
     const hit = matchDetailCache.get(id);
     // A finished match never changes again; a live one changes every minute.
@@ -4391,6 +4399,17 @@ const server = http.createServer(async (req, res) => {
       // ask and show "being prepared".
       await fillFormationArabic(body);
       await fillEventsArabic(body);
+      // A competition the provider did not name is named from the catalogue, which is
+      // where every other screen takes its Arabic league names from. An unknown id
+      // stays empty rather than becoming a made-up name.
+      if (leagueId && !(body.competition?.ar || body.competition?.en)) {
+        try {
+          const catalogue = await Promise.race([catalogueCache.get(), sleep(800).then(() => [])]).catch(() => []);
+          const bare = String(leagueId).replace(/^pa-/, '');
+          const row = (catalogue ?? []).find((e) => e.id === leagueId || e.vendorId === leagueId || e.vendorId === bare || e.feedId === leagueId);
+          if (row?.name?.ar || row?.name?.en) body.competition = row.name;
+        } catch { /* an unnamed competition stays unnamed */ }
+      }
       if (leagueId) {
         try {
           const st = await Promise.race([
