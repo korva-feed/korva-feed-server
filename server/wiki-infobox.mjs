@@ -172,3 +172,64 @@ export async function clubInfobox({ name, countryAr = '', fetchImpl = fetch } = 
   memo.set(key, { at: Date.now(), value });
   return value;
 }
+
+/**
+ * A club's facts from the Arabic Wikipedia article.
+ *
+ * Six of Egypt's twenty clubs have no English article at all, so their card showed
+ * no founded year, no ground and no capacity while the rest of the league's did. The
+ * Arabic article is the one that exists for those clubs; its infobox uses Arabic
+ * parameter names, which is the only difference. The same rules hold: a field that
+ * does not parse is left empty rather than guessed, and the source is named.
+ */
+export async function clubInfoboxAr({ nameAr, fetchImpl = fetch } = {}) {
+  const asked = String(nameAr ?? '').trim();
+  if (!asked) return null;
+  const key = `ar|${asked.toLowerCase()}`;
+  const hit = memo.get(key);
+  if (hit && Date.now() - hit.at < WEEK) return hit.value;
+  let value = null;
+  try {
+    const base = 'https://ar.wikipedia.org/w/api.php';
+    // The article can be titled with the club's prefix and not without it ("نادي إنبي"
+    // exists, "إنبي" lands on a page with no infobox), so both spellings are tried and
+    // the first one that actually parses a field wins.
+    const titles = /^نادي\s/.test(asked) ? [asked] : [asked, `نادي ${asked}`];
+    for (const title of titles) {
+      const body = await paced(fetchImpl, `${base}?action=parse&page=${encodeURIComponent(title)}&prop=wikitext&section=0&format=json&redirects=1`);
+      const text = body?.parse?.wikitext?.['*'] ?? '';
+      if (!text) continue;
+      // A value that carries a "=" or starts with "|" is the next parameter, not a
+      // value: the field was empty and the match ran past it.
+      const clean = (raw) => {
+        const said = raw ? plainValue(raw).split('\n')[0].trim() : '';
+        if (!said || said.startsWith('|') || said.includes('=')) return null;
+        return said;
+      };
+      const field = (...names) => {
+        for (const name of names) {
+          const said = clean(infoboxField(text, name));
+          if (said) return said;
+        }
+        return null;
+      };
+      // The Arabic club infobox is "صندوق معلومات نادي كرة قدم": التأسيس / الأرض / السعة.
+      const founded = parseFounded(field('التأسيس', 'تأسس', 'تأسيس', 'تاريخ التأسيس', 'سنة التأسيس', 'تاريخ الانشاء'));
+      const groundAr = field('الأرض', 'الملعب', 'الملعب الرئيسي', 'الملعب الحالي');
+      const capacity = parseCapacity(field('السعة', 'سعة الملعب', 'السعة الاستيعابية'));
+      if (!founded && !groundAr && !capacity) continue;
+      value = {
+        founded,
+        ground: groundAr ? { ar: groundAr, en: groundAr } : null,
+        capacity,
+        nicknames: [],
+        source: `ar.wikipedia.org/wiki/${title.replace(/\s+/g, '_')}`,
+      };
+      break;
+    }
+  } catch {
+    value = null;
+  }
+  memo.set(key, { at: Date.now(), value });
+  return value;
+}

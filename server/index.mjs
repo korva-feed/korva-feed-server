@@ -78,7 +78,7 @@ import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './
 import { AR_CLUBS } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { matchContributions, addToTotals, toScorerRows } from './egypt-agg.mjs';
-import { clubInfobox, articleTitleFor } from './wiki-infobox.mjs';
+import { clubInfobox, clubInfoboxAr, articleTitleFor } from './wiki-infobox.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
 import { mapLeague as mapGoalLeague, mapStandings as mapGoalStandings, fetchFixturesById, fetchStandingsById, isPlaceholderName } from './goalapi.mjs';
@@ -3321,10 +3321,29 @@ const POSITION_AR = {
  * not only the big five: these come from the club's article, not from a feed, so an
  * Egyptian or Saudi card gets them too.
  */
-async function clubFacts({ name, countryAr = '' }) {
+async function clubFacts({ name, nameAr = '', countryAr = '' }) {
   const latin = String(name ?? '').trim();
   if (!latin) return null;
-  const run = teamProfileCache.get(`wiki|${normName(latin)}|${countryAr}`, async () => clubInfobox({ name: latin, countryAr }));
+  const run = teamProfileCache.get(`wiki|${normName(latin)}|${countryAr}|${nameAr}`, async () => {
+    const en = await clubInfobox({ name: latin, countryAr }).catch(() => null);
+    // An English article is not always there - six of Egypt's twenty clubs have none -
+    // and the Arabic article is where those clubs' year, ground and capacity live. It
+    // is only asked for when the English one left something out, so the common case
+    // costs nothing.
+    const missing = !en || !en.founded || !en.ground || !en.capacity;
+    if (!missing) return en;
+    const ar = await clubInfoboxAr({ nameAr }).catch(() => null);
+    if (!ar) return en;
+    if (!en) return ar;
+    return {
+      ...en,
+      founded: en.founded ?? ar.founded ?? null,
+      ground: en.ground ?? ar.ground ?? null,
+      capacity: en.capacity ?? ar.capacity ?? null,
+      nicknames: en.nicknames?.length ? en.nicknames : (ar.nicknames ?? []),
+      sourceAr: ar.source,
+    };
+  });
   const raced = await Promise.race([run, sleep(TEAM_PROFILE_WAIT_MS).then(() => null)]);
   return raced ?? null;
 }
@@ -3433,7 +3452,7 @@ async function buildTeamCard({ teamId, leagueId }) {
   let finished = matches.filter((m) => m.status === 'finished').sort((a, b) => byKick(b, a));
   const [profile, facts] = await Promise.all([
     teamProfile({ teamId: team.id ?? teamId, leagueId, team, teams: body?.teams }),
-    clubFacts({ name: team?.name?.en ?? '', countryAr: league?.country?.ar ?? '' }),
+    clubFacts({ name: team?.name?.en ?? '', nameAr: team?.name?.ar ?? '', countryAr: league?.country?.ar ?? '' }),
   ]);
   // The big five's own dataset is a ten-day window, so a club there can have one
   // past match in hand. The club's own history fills it, six hours at a time.
