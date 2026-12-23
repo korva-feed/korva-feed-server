@@ -110,6 +110,15 @@ const NAME_OWNER = {
  * Arabic answer, so the country decides; a country missing from this table keeps the
  * vendor's Latin name rather than borrowing another country's.
  */
+/**
+ * Two rows, one competition. A vendor's own Arabic label for a competition is not
+ * always the name the app uses for it, so the same cup can arrive twice under two
+ * spellings. The row carrying a served feed id wins the collapse.
+ */
+const SAME_COMPETITION_AR = {
+  'كأس سوبر مصر': 'كأس السوبر المصري',
+};
+
 const AR_LEAGUE_BY_COUNTRY = {
   'premiership|scotland': 'الدوري الإسكتلندي الممتاز',
   'super league|switzerland': 'الدوري السويسري الممتاز',
@@ -427,7 +436,8 @@ export function buildCatalogue({ pitch = [], goal = [] } = {}) {
     // The Arabic name is compared as written: `norm` folds to Latin letters and would
     // empty every Arabic name, which collapsed the whole catalogue to one row per
     // country the first time this ran.
-    const key = `${String(entry.name.ar ?? '').trim()}|${norm(entry.country.en)}`;
+    const said = SAME_COMPETITION_AR[String(entry.name.ar ?? '').trim()] ?? String(entry.name.ar ?? '').trim();
+    const key = `${said}|${norm(entry.country.en)}`;
     const seen = byCompetition.get(key);
     if (!seen) { byCompetition.set(key, entry); continue; }
     if (weight(entry) > weight(seen)) byCompetition.set(key, entry);
