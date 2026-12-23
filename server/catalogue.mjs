@@ -424,7 +424,10 @@ export function buildCatalogue({ pitch = [], goal = [] } = {}) {
   const byCompetition = new Map();
   const weight = (e) => (e.feedId ? 4 : 0) + (e.name.ar !== e.name.en ? 2 : 0) + (e.country.en ? 1 : 0);
   for (const entry of byName.values()) {
-    const key = `${norm(entry.name.ar)}|${norm(entry.country.en)}`;
+    // The Arabic name is compared as written: `norm` folds to Latin letters and would
+    // empty every Arabic name, which collapsed the whole catalogue to one row per
+    // country the first time this ran.
+    const key = `${String(entry.name.ar ?? '').trim()}|${norm(entry.country.en)}`;
     const seen = byCompetition.get(key);
     if (!seen) { byCompetition.set(key, entry); continue; }
     if (weight(entry) > weight(seen)) byCompetition.set(key, entry);
