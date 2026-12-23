@@ -3428,9 +3428,16 @@ async function buildTeamCard({ teamId, leagueId }) {
   // fixtures, so a card asked for by either id has to find the other. The name
   // is the only thing the two rows agree on.
   const nameKey = normName(team?.name?.en ?? '');
+  // The two ids do not always agree on the English spelling - الاتحاد السكندري is
+  // "Al Ittihad" in one feed and something else in the other - so the Arabic name,
+  // which both feeds carry for an Egyptian club, is what ties them together. Without
+  // it the club's table row stayed invisible and the card showed no position.
+  const nameArKey = normName(team?.name?.ar ?? '');
   const ids = new Set([String(teamId)]);
   for (const [tid, t] of Object.entries(body?.teams ?? {})) {
-    if (nameKey && normName(t?.name?.en ?? '') === nameKey) ids.add(String(tid));
+    const sameEn = nameKey && normName(t?.name?.en ?? '') === nameKey;
+    const sameAr = nameArKey && normName(t?.name?.ar ?? '') === nameArKey;
+    if (sameEn || sameAr) ids.add(String(tid));
   }
   const matches = (body.matches ?? []).filter((m) => ids.has(String(m.homeId)) || ids.has(String(m.awayId)));
   const now = Date.now();
