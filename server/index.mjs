@@ -4619,9 +4619,14 @@ async function warmTeamCards() {
     if (!comp) return;
     const ids = [...new Set((comp.matches ?? []).flatMap((m) => [m.homeId, m.awayId]))].filter(Boolean).slice(0, 8);
     for (const teamId of ids) {
-      await teamCard({ teamId, leagueId: 'pa-egy' }).catch(() => null);
+      const card = await teamCard({ teamId, leagueId: 'pa-egy' }).catch(() => null);
+      // The club's Arabic name is what a live row prints, and the live loop never calls
+      // the network for one. Resolving it here, once, is what makes a live Egyptian row
+      // read Arabic on the first tap instead of a Latin club name.
+      if (card?.team?.name?.en) await arabicClubNameFor(card.team.name.en).catch(() => null);
       await sleep(1200);
     }
+    persistPlayerArabicNames();
   } catch { /* a warm pass that fails costs nothing */ }
 }
 
