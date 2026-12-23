@@ -1497,6 +1497,14 @@ export async function buildMatchDetail({
             contributions: contributionResult?.lineups
               ? { available: true, source: mergedEvents.length ? (pitch.events ?? []).length ? 'pitchapi' : 'pitchapi-live' : 'none', ...(contributionResult.report ?? {}) }
               : { available: false, reason: 'no-lineups' },
+            // The head-to-head is the vendor's own resource, not this season's fixture
+            // list, so its section follows what it actually answered: the empty default
+            // said "no-season-fixtures" while the detail carried a meeting from last
+            // November, which is a section the app would have hidden with the data
+            // already in the payload.
+            h2h: paH2H.length
+              ? { available: true, source: 'pitchapi-h2h', meetings: paH2H.length }
+              : { available: false, reason: 'no-previous-meetings' },
           },
           meta: {
             leagueId,
