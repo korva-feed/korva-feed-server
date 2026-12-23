@@ -3697,12 +3697,25 @@ const server = http.createServer(async (req, res) => {
     // without the server's logs.
     const state = await readEgyptAgg().catch(() => null);
     if (!state) return send(200, { started: false });
+    // How far the naming has got: the table is only served when every row of the
+    // thirty it would serve reads Arabic and names its club, so the count that matters
+    // is the top forty, not all five hundred.
+    const top = Object.values(state.totals ?? {})
+      .filter((p) => (p?.goals ?? 0) > 0)
+      .sort((a, b) => b.goals - a.goals || b.assists - a.assists)
+      .slice(0, 40);
+    const arabic = (v) => /[\u0600-\u06FF]/.test(String(v ?? ''));
     return send(200, {
       started: true,
       matchesDone: state.done?.length ?? 0,
       matchesExpected: state.expected ?? 0,
       complete: (state.done?.length ?? 0) >= (state.expected ?? 0) && (state.expected ?? 0) > 0,
       players: Object.keys(state.totals ?? {}).length,
+      naming: {
+        top: top.length,
+        arabicNames: top.filter((p) => arabic(p.nameAr)).length,
+        clubs: top.filter((p) => arabic(p.teamNameAr)).length,
+      },
       updatedAt: state.updatedAt ?? null,
       ...(state.lastError ? { lastError: state.lastError } : {}),
     });
