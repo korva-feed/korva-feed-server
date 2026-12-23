@@ -336,11 +336,33 @@ async function fillCupCrests(body, cup) {
   for (const team of missing) {
     const key = crestNameKey(team.name);
     if (key.length < 4) continue;
+    // The two feeds spell the same club differently ("السويس بتروجيت" against
+    // "بتروجت"), so after an exact and a contained name comes a near one - one or
+    // two letters apart on a name long enough that a coincidence is unlikely.
     const hit = known.find((k) => k.key === key)
-      ?? known.find((k) => k.key.length >= 5 && (k.key.includes(key) || key.includes(k.key)));
+      ?? known.find((k) => k.key.length >= 4 && (k.key.includes(key) || key.includes(k.key)))
+      ?? known.find((k) => k.key.length >= 5 && key.length >= 5 && editDistanceAtMost(k.key, key, 2));
     if (hit) team.crestUrl = hit.crest;
   }
   return body;
+}
+
+/** Is the edit distance at most `max`? Stops as soon as it is clear it is not. */
+function editDistanceAtMost(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return false;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const row = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + cost);
+      if (row[j] < best) best = row[j];
+    }
+    if (best > max) return false;
+    prev = row;
+  }
+  return prev[b.length] <= max;
 }
 
 /** The definition a cup is built from, in the shape the adapters take. */
