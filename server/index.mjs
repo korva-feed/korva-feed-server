@@ -4575,29 +4575,7 @@ if (PITCH_KEY && stageStore) {
 
 // Today and the two days after it, built before anyone opens them. The first tap on
 // اليوم in the morning is the one a cache cannot answer yet; this fills it.
-/**
- * The clubs a reader is most likely to tap, built before he taps them.
- *
- * A club card costs several vendor calls the first time, and the free host restarts
- * often, so the first tap after a restart waited seconds. Only today's Egyptian
- * league clubs are warmed: that is the competition this app is for, and warming every
- * club of every competition at boot is the burst that trips a rate limit.
- */
-async function warmTeamCards() {
-  try {
-    const today = dayWarmDates(DEFAULT_TZ, 1)[0];
-    const day = await dayCache.get(today, () => buildDayBody({ date: today, tz: DEFAULT_TZ }));
-    const comp = (day.competitions ?? []).find((c) => c.id === 'pa-egy');
-    if (!comp) return;
-    const ids = [...new Set((comp.matches ?? []).flatMap((m) => [m.homeId, m.awayId]))].filter(Boolean).slice(0, 6);
-    for (const teamId of ids) {
-      await teamCard({ teamId, leagueId: 'pa-egy' }).catch(() => null);
-      await sleep(1500);
-    }
-  } catch { /* a warm pass that fails costs nothing */ }
-}
-
-setTimeout(() => { warmDayCache().then(() => warmTeamCards()).catch(() => {}); }, 30_000);
+setTimeout(() => { warmDayCache().catch(() => {}); }, 30_000);
 setInterval(() => { warmDayCache().catch(() => {}); }, 10 * 60_000);
 server.listen(PORT, () => {
   console.log(`vortex feed server on :${PORT} (vendor key ${KEY ? 'set' : 'NOT set'})`);
