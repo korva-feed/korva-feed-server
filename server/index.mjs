@@ -306,6 +306,43 @@ export function decorateCup(body) {
   return { ...body, leagues, rounds, cup: true };
 }
 
+/**
+ * A cup's clubs arrive from the cup sources without crests, and a cup screen drawn
+ * with six initial-badges beside the league's real crests reads as unfinished. The
+ * league feed already knows these clubs, so a missing crest is filled from it - only
+ * within the same country, and only when the names agree. A crest on the wrong club
+ * is worse than a monogram, so a name that does not match keeps its badge.
+ */
+const CUP_CREST_FEED = { 'مصر': 'pa-egy', 'السعودية': 'go-ksa' };
+
+function crestNameKey(label) {
+  return String(label?.ar ?? label?.en ?? '')
+    .replace(/^(نادي|النادي|نادى)\s+/u, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function fillCupCrests(body, cup) {
+  const teams = body?.teams ?? {};
+  const missing = Object.values(teams).filter((t) => t && !t.crestUrl);
+  if (!missing.length) return body;
+  const feed = CUP_CREST_FEED[String(cup?.country?.ar ?? '').trim()];
+  if (!feed) return body;
+  const source = await teamLeagueBody(feed).catch(() => null);
+  const known = Object.values(source?.teams ?? {})
+    .filter((t) => t?.crestUrl)
+    .map((t) => ({ key: crestNameKey(t.name), crest: t.crestUrl }));
+  if (!known.length) return body;
+  for (const team of missing) {
+    const key = crestNameKey(team.name);
+    if (key.length < 4) continue;
+    const hit = known.find((k) => k.key === key)
+      ?? known.find((k) => k.key.length >= 5 && (k.key.includes(key) || key.includes(k.key)));
+    if (hit) team.crestUrl = hit.crest;
+  }
+  return body;
+}
+
 /** The definition a cup is built from, in the shape the adapters take. */
 function cupDef(cup) {
   return {
@@ -358,9 +395,9 @@ async function cupLeagueBody(cup) {
       updatedAt: new Date().toISOString(), source: 'none',
     };
   }
-  if (cup.provider === 'espn') return withMonograms(decorateCup(await espnCupBody(cup)));
-  if (cup.provider === 'koorayoum') return withMonograms(decorateCup(await koorayoumCupBody(cup)));
-  return withMonograms(decorateCup(await leagueBody(cup.provider, cup.vendorId, cupDef(cup))));
+  if (cup.provider === 'espn') return withMonograms(decorateCup(await fillCupCrests(await espnCupBody(cup), cup)));
+  if (cup.provider === 'koorayoum') return withMonograms(decorateCup(await fillCupCrests(await koorayoumCupBody(cup), cup)));
+  return withMonograms(decorateCup(await fillCupCrests(await leagueBody(cup.provider, cup.vendorId, cupDef(cup)), cup)));
 }
 
 /**
