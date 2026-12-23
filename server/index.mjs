@@ -1189,6 +1189,14 @@ async function egyptAggregatedScorers(official = []) {
   if ((state.done?.length ?? 0) < state.expected) return null;
   const rows = toScorerRows(state.totals, { limit: 30 });
   if (!rows.length) return null;
+  // A summed table is only better than the official four when a reader can read it:
+  // Arabic names and the club each player plays for. Until the vendor's Latin player
+  // names are named in Arabic and the club is on every row, this list is not served
+  // at all - thirty Latin rows with no clubs read worse than four Arabic ones, and
+  // the official list stands in with its partial note.
+  const named = rows.every((r) => /[\u0600-\u06FF]/.test(String(r?.name?.ar ?? ''))
+    && String(r?.teamName?.ar ?? '').trim() !== '');
+  if (!named) return null;
   // Where the official list names a player, its number is the one fans will check:
   // it wins, and a difference is recorded rather than quietly replaced.
   const differences = [];
