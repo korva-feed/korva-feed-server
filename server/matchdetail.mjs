@@ -934,6 +934,66 @@ async function buildFromEspnFallback({ id, leagueId, fetchImpl, espnCache }) {
  * `fetchImpl` and `gate` are injected so the mapping can be tested without a
  * key, and so production keeps sharing the one rate budget.
  */
+/**
+ * The live snapshot's events, in the shape the rest of the app reads.
+ *
+ * The stored match resource can be hours behind - it called a 5-2 match "upcoming" -
+ * while the live snapshot carries the goals, the cards and the substitutions with
+ * their minute. The types are the vendor's own words: goal, penalty, own_goal,
+ * yellow_card, red_card, second_yellow, substitution.
+ */
+export function mapLiveEvents(events, match = {}) {
+  if (!Array.isArray(events) || !events.length) return [];
+  const homeId = match?.homeTeam?.id ?? null;
+  const typeOf = (t) => {
+    const v = String(t ?? '').toLowerCase();
+    if (v === 'goal') return 'goal';
+    if (v === 'penalty') return 'penalty';
+    if (v === 'own_goal') return 'own-goal';
+    if (v === 'yellow_card' || v === 'yellowcard') return 'yellow';
+    if (v === 'red_card' || v === 'redcard') return 'red';
+    if (v === 'second_yellow') return 'red';
+    if (v === 'substitution') return 'sub';
+    return null;
+  };
+  const out = [];
+  for (const e of events) {
+    const type = typeOf(e?.type);
+    if (!type) continue;
+    const minute = Number.isFinite(Number(e?.minute)) ? Number(e.minute) : null;
+    const added = Number.isFinite(Number(e?.added)) ? Number(e.added) : null;
+    const person = (ref) => (ref?.name ? L(String(ref.name), String(ref.name)) : L('', ''));
+    const who = person(e?.player) ?? L('', '');
+    const detail = type === 'sub'
+      ? L(`دخل: ${e?.player_in?.name ?? ''} — خرج: ${e?.player_out?.name ?? ''}`, `In: ${e?.player_in?.name ?? ''} — out: ${e?.player_out?.name ?? ''}`)
+      : (e?.detail ? L(String(e.detail), String(e.detail)) : null);
+    out.push({
+      id: `pa-live-${match?.id ?? ''}-${out.length}`,
+      minute,
+      ...(added ? { added } : {}),
+      sortKey: (minute ?? 999) + (added ? added / 100 : 0),
+      type,
+      side: homeId && e?.team_id ? (String(e.team_id) === String(homeId) ? 'home' : 'away') : null,
+      player: who,
+      ...(detail ? { detail } : {}),
+      source: 'pitchapi-live',
+    });
+  }
+  return out.sort((a, b) => a.sortKey - b.sortKey);
+}
+
+/** The live snapshot's statistics, keyed the way the stored resource keys them. */
+export function mapLiveStats(stats) {
+  if (!Array.isArray(stats) || !stats.length) return null;
+  const out = {};
+  for (const s of stats) {
+    const key = String(s?.key ?? '').toLowerCase();
+    if (!key) continue;
+    out[key] = { ar: s?.title ?? key, en: s?.title ?? key, home: s?.home ?? null, away: s?.away ?? null };
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 export async function buildMatchDetail({
   id, leagueId = '', key = '', pitchKey = '', fetchImpl = fetch, gate = fdGate,
   seasonCache = createSeasonCache(), espnCache = createEspnCache(), pitchCache = null,
@@ -968,13 +1028,18 @@ export async function buildMatchDetail({
         // The vendor's word first, the clock when the word is one we do not know:
         // see resolveStatus for why a match in play must never read as upcoming.
         const resolved = resolveStatus({ vendorStatus: m.status, kickoff: m.kickoff ?? m.time_utc ?? null });
-        const status = resolved.status;
-        const statusSource = resolved.statusSource;
+        let status = resolved.status;
+        let statusSource = resolved.statusSource;
         // A match in play is read from the vendor's live snapshot, not from the stored
         // match resource: the stored one is what said "not started" during a match.
         let liveSnap = null;
         if (status === 'live') {
           liveSnap = await fetchPitchLive({ matchId: vendorMatch, key: pitchKey, fetchImpl }).catch(() => null);
+          // The snapshot is the authority on the state of the match: it says
+          // `not_started`, `started` or `finished`, and it is what turned a 5-2 match
+          // that the fixtures resource still called "upcoming" into a finished one.
+          if (liveSnap?.status === 'finished') { status = 'finished'; statusSource = 'vendor-live'; }
+          else if (liveSnap?.status === 'started') { status = 'live'; statusSource = 'vendor-live'; }
         }
         // The fixture and its two clubs, in the app's own shape, so a deep link
         // to a match the loaded day feed does not carry still has a match to
@@ -1100,6 +1165,10 @@ export async function buildMatchDetail({
           base.notes.push(`tifo ratings: ${ratingReport.reason ?? `attached ${ratingReport.attached ?? 0}`}`);
         }
         if (ratingReport?.suspicious?.length) ratingReport = { ...ratingReport };
+        // What the timeline and the statistics are built from: the stored resource
+        // when it has them, the live snapshot when it does not.
+        const mergedEvents = (pitch.events ?? []).length ? pitch.events : mapLiveEvents(liveSnap?.events, m);
+        const mergedStats = pitch.stats ?? mapLiveStats(liveSnap?.stats);
         const paFixture = m.homeTeam && m.awayTeam
           ? {
             id,
@@ -1125,8 +1194,15 @@ export async function buildMatchDetail({
             fixture: paFixture,
             teams: { [paFixture.homeId]: paTeam(m.homeTeam), [paFixture.awayId]: paTeam(m.awayTeam) },
           } : {}),
-          detail: { ...emptyDetail(), events: pitch.events, stats: pitch.stats, lineups: pitch.lineups, form: paForm, h2h: paH2H, h2hAggregate: paH2HAggregate, ...(ratingReport?.suspicious?.length ? { ratingFlags: ratingReport.suspicious } : {}) },
-          timelineSource: pitch.events.length ? 'pitchapi' : 'none',
+          detail: {
+            ...emptyDetail(),
+            events: mergedEvents,
+            stats: mergedStats,
+            lineups: pitch.lineups,
+            form: paForm, h2h: paH2H, h2hAggregate: paH2HAggregate,
+            ...(ratingReport?.suspicious?.length ? { ratingFlags: ratingReport.suspicious } : {}),
+          },
+          timelineSource: (pitch.events ?? []).length ? 'pitchapi' : ((liveSnap?.events ?? []).length ? 'pitchapi-live' : 'none'),
           timelineReconciled: pitch.reconciled,
           // What the live endpoint said, and how old it is. A snapshot that the vendor
           // is serving while it fetches a fresher one says so, so a screen never reads a
@@ -1148,7 +1224,18 @@ export async function buildMatchDetail({
               lineups: Boolean(liveSnap.lineups),
             },
           } : {}),
-          sections: { ...SECTIONS_EMPTY, ...pitch.sections },
+          sections: {
+            ...SECTIONS_EMPTY,
+            ...pitch.sections,
+            // The stored resource and the live snapshot are two sources for the same
+            // two sections; the answer names the one that actually filled them.
+            events: mergedEvents.length
+              ? { available: true, source: (pitch.events ?? []).length ? 'pitchapi' : 'pitchapi-live' }
+              : { available: false, reason: 'provider-no-events' },
+            stats: mergedStats
+              ? { available: true, source: pitch.stats ? 'pitchapi' : 'pitchapi-live' }
+              : { available: false, reason: 'provider-no-stats' },
+          },
           meta: {
             leagueId,
             status,
