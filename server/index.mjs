@@ -2775,12 +2775,17 @@ async function liveOne(id) {
     // know: a live row that says "not started" during the match is the one failure a
     // live screen cannot afford.
     const resolved = resolveStatus({ vendorStatus: m.status, kickoff: m.kickoff ?? m.time_utc ?? null });
-    const status = resolved.status;
+    let status = resolved.status;
     // In play, the vendor's live snapshot is the only thing that knows the score and
     // the clock. The stored match resource is what said "not started" during a match.
     const liveSnap = status === 'live'
       ? await fetchPitchLive({ matchId: parsePitchMatchId(id) ?? String(id).replace(/^pa-/, ''), key: PITCH_KEY }).catch(() => null)
       : null;
+    // The snapshot decides the state: it knows when the match ended, and a row that
+    // keeps saying "live" with a minute of 120 for a finished match is as wrong as the
+    // pre-match screen it replaced.
+    if (liveSnap?.status === 'finished') status = 'finished';
+    else if (liveSnap?.status === 'started') status = 'live';
     const { minute, minuteComputed } = minuteFor({
       vendorMinute: liveSnap?.clock?.minute ?? m.minute,
       kickoff: m.kickoff ?? m.time_utc,
