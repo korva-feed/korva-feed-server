@@ -35,6 +35,8 @@ export const AR_CLUBS = {
   'agf': 'آرهوس',
   'aj auxerre': 'أوكسير',
   'ajax': 'أياكس',
+  'raal la louviere': 'رال لا لوفيير',
+  'zulte waregem': 'زولتي فاريجيم',
   'al nasr': 'النصر',
   'dayrout': 'ديروط',
   'al qanah': 'أولمبيك القناة', 'kahrabaa ismailia': 'كهرباء الإسماعيلية',
