@@ -319,6 +319,36 @@ export function mapPitchLineups(raw) {
   return sides.length ? sides : null;
 }
 
+/**
+ * The vendor's live snapshot for one match.
+ *
+ * The ordinary match resource serves stored data: during a match it can still say
+ * "not started" while the ball is being played, which is exactly what a live screen
+ * must never say. This endpoint is the one that knows: the clock, the running score,
+ * the events, the team sheets and the statistics, with `age_seconds` and `stale` so a
+ * screen can tell a fresh snapshot from a repeated one.
+ *
+ * Polled no faster than every ten seconds, which is the vendor's own floor and the
+ * cache here enforces it: two readers in the same ten seconds cost one request.
+ */
+const liveSnapshots = new Map();
+export async function fetchPitchLive({ matchId, key, fetchImpl = fetch, now = () => Date.now(), minIntervalMs = 10_000 } = {}) {
+  const id = String(matchId ?? '').trim();
+  if (!id) throw new Error('pitchapi live: missing match id');
+  const held = liveSnapshots.get(id);
+  const t = now();
+  if (held && t - held.at < minIntervalMs) return held.body;
+  const res = await fetchImpl(`${PITCH_BASE}/matches/${encodeURIComponent(id)}/live`, {
+    headers: { 'X-API-KEY': key, accept: 'application/json' },
+    signal: vendorSignal(),
+  });
+  if (!res.ok) throw new Error(`pitchapi live ${res.status}`);
+  const raw = await res.json();
+  const body = raw?.data ?? raw;
+  liveSnapshots.set(id, { at: t, body });
+  return body;
+}
+
 async function pitchGet(path, { key, fetchImpl = fetch }) {
   const res = await fetchImpl(`${PITCH_BASE}${path}`, {
     headers: { 'X-API-KEY': key, accept: 'application/json' },

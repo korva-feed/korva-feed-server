@@ -36,7 +36,7 @@ import { buildEspnTimeline, createEspnCache, ESPN_LEAGUES } from './espn.mjs';
 import { roundFields } from './rounds.mjs';
 import {
   fetchPitchDetail, parsePitchMatchId, createPitchDetailCache, createPitchSeasonCache,
-  resolvePitchTwin, PITCH_COMPETITIONS, fetchPitchFixtures, pitchForm, seasonOf, fetchPitchH2H, nameScore,
+  resolvePitchTwin, PITCH_COMPETITIONS, fetchPitchFixtures, pitchForm, seasonOf, fetchPitchH2H, nameScore, fetchPitchLive,
 } from './pitchdetail.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { AR_NAMES as PITCH_AR_NAMES, LEAGUES as PITCH_LEAGUES } from './pitchapi.mjs';
@@ -967,7 +967,15 @@ export async function buildMatchDetail({
         const m = pitch.match ?? {};
         // The vendor's word first, the clock when the word is one we do not know:
         // see resolveStatus for why a match in play must never read as upcoming.
-        const { status, statusSource } = resolveStatus({ vendorStatus: m.status, kickoff: m.kickoff ?? m.time_utc ?? null });
+        const resolved = resolveStatus({ vendorStatus: m.status, kickoff: m.kickoff ?? m.time_utc ?? null });
+        const status = resolved.status;
+        const statusSource = resolved.statusSource;
+        // A match in play is read from the vendor's live snapshot, not from the stored
+        // match resource: the stored one is what said "not started" during a match.
+        let liveSnap = null;
+        if (status === 'live') {
+          liveSnap = await fetchPitchLive({ matchId: vendorMatch, key: pitchKey, fetchImpl }).catch(() => null);
+        }
         // The fixture and its two clubs, in the app's own shape, so a deep link
         // to a match the loaded day feed does not carry still has a match to
         // open. The ids match the dataset's: <leagueId>-<vendorTeamId>.
@@ -1100,8 +1108,8 @@ export async function buildMatchDetail({
             awayId: paAppId(m.awayTeam.id),
             kickoff: m.kickoff ?? null,
             status,
-            homeScore: status === 'upcoming' ? null : m.scoreHome,
-            awayScore: status === 'upcoming' ? null : m.scoreAway,
+            homeScore: status === 'upcoming' ? null : (liveSnap?.score_home ?? m.scoreHome),
+            awayScore: status === 'upcoming' ? null : (liveSnap?.score_away ?? m.scoreAway),
             round: L(m.round ? `الجولة ${m.round}` : '', m.round ? `Matchday ${m.round}` : ''),
             venue: venueLabel(m.venue),
           }
@@ -1120,6 +1128,26 @@ export async function buildMatchDetail({
           detail: { ...emptyDetail(), events: pitch.events, stats: pitch.stats, lineups: pitch.lineups, form: paForm, h2h: paH2H, h2hAggregate: paH2HAggregate, ...(ratingReport?.suspicious?.length ? { ratingFlags: ratingReport.suspicious } : {}) },
           timelineSource: pitch.events.length ? 'pitchapi' : 'none',
           timelineReconciled: pitch.reconciled,
+          // What the live endpoint said, and how old it is. A snapshot that the vendor
+          // is serving while it fetches a fresher one says so, so a screen never reads a
+          // repeated score as a live one.
+          ...(liveSnap ? {
+            live: {
+              source: 'pitchapi',
+              live: Boolean(liveSnap.live),
+              status: liveSnap.status ?? null,
+              minute: liveSnap.clock?.minute ?? null,
+              added: liveSnap.clock?.added ?? null,
+              period: liveSnap.clock?.period ?? null,
+              display: liveSnap.clock?.display ?? null,
+              fetchedAt: liveSnap.fetched_at ?? null,
+              ageSeconds: liveSnap.age_seconds ?? null,
+              stale: Boolean(liveSnap.stale),
+              events: (liveSnap.events ?? []).length,
+              stats: (liveSnap.stats ?? []).length,
+              lineups: Boolean(liveSnap.lineups),
+            },
+          } : {}),
           sections: { ...SECTIONS_EMPTY, ...pitch.sections },
           meta: {
             leagueId,
@@ -1129,8 +1157,9 @@ export async function buildMatchDetail({
             // the live row marks it - a screen showing "63" beside a score needs to
             // know whether that 63 came from the referee's clock or from arithmetic.
             ...(() => {
-              const { minute, minuteComputed } = minuteFor({ vendorMinute: m.minute, kickoff: m.kickoff ?? null, status });
-              return { minute, minuteComputed };
+              const liveMinute = liveSnap?.clock?.minute ?? null;
+              const { minute, minuteComputed } = minuteFor({ vendorMinute: liveMinute ?? m.minute, kickoff: m.kickoff ?? null, status });
+              return { minute, minuteComputed, statusSource };
             })(),
             kickoff: m.kickoff ?? null,
             venue: m.venue ?? '',

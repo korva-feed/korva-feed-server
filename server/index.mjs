@@ -112,7 +112,7 @@ import { buildEspnTimeline, createEspnCache, fetchScoreboard, fetchSummary, pick
 import { fdFixtureHint, rememberDayFixtures } from './fd-hints.mjs';
 import { fdNoteRateLimit } from './fd-gate.mjs';
 import { createLiveHub, minuteFor, resolveStatus } from './live.mjs';
-import { createPitchDetailCache, createPitchSeasonCache, fetchPitchDetail, parsePitchMatchId, nameTokens } from './pitchdetail.mjs';
+import { createPitchDetailCache, createPitchSeasonCache, fetchPitchDetail, fetchPitchLive, parsePitchMatchId, nameTokens } from './pitchdetail.mjs';
 import { findScorerPhoto, fetchCredits, creditComplete } from './scorer-photos.mjs';
 import { findArabicName } from './player-names.mjs';
 import { ESPN_TABLE_LEAGUES, fetchEspnStandings, mapEspnTable } from './espn-standings.mjs';
@@ -2776,11 +2776,25 @@ async function liveOne(id) {
     // live screen cannot afford.
     const resolved = resolveStatus({ vendorStatus: m.status, kickoff: m.kickoff ?? m.time_utc ?? null });
     const status = resolved.status;
-    const { minute, minuteComputed } = minuteFor({ vendorMinute: m.minute, kickoff: m.kickoff ?? m.time_utc, status });
+    // In play, the vendor's live snapshot is the only thing that knows the score and
+    // the clock. The stored match resource is what said "not started" during a match.
+    const liveSnap = status === 'live'
+      ? await fetchPitchLive({ matchId: parsePitchMatchId(id) ?? String(id).replace(/^pa-/, ''), key: PITCH_KEY }).catch(() => null)
+      : null;
+    const { minute, minuteComputed } = minuteFor({
+      vendorMinute: liveSnap?.clock?.minute ?? m.minute,
+      kickoff: m.kickoff ?? m.time_utc,
+      status,
+    });
     return {
       id, provider: 'pitchapi', leagueId: m.leagueId ?? '', status, minute, minuteComputed,
-      homeScore: status === 'upcoming' ? null : numOrNull(m.score_home),
-      awayScore: status === 'upcoming' ? null : numOrNull(m.score_away),
+      homeScore: status === 'upcoming' ? null : numOrNull(liveSnap?.score_home ?? m.score_home),
+      awayScore: status === 'upcoming' ? null : numOrNull(liveSnap?.score_away ?? m.score_away),
+      ...(liveSnap ? {
+        liveStatus: liveSnap.status ?? null,
+        liveAgeSeconds: liveSnap.age_seconds ?? null,
+        liveStale: Boolean(liveSnap.stale),
+      } : {}),
       kickoff: m.kickoff ?? m.time_utc ?? null,
       // The Arabic name the rest of the app already resolved for this club - from the
       // table, or from the lookup the club card and the team screen made - instead of
