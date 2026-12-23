@@ -869,8 +869,14 @@ function dayWarmDates(tz = DEFAULT_TZ, count = 3) {
  * nobody has filled yet. One day at a time and spaced out, because three day builds
  * back to back is the burst that spends a rate-limited provider's minute.
  */
+let warmCycle = 0;
 async function warmDayCache({ count = 3, gapMs = 20_000 } = {}) {
   const dates = dayWarmDates(DEFAULT_TZ, count);
+  // The three a reader opens first are warmed every cycle. One date further ahead
+  // joins each cycle, so the week fills in over an hour: without it every date a
+  // reader taps past the third costs a full build the first time it is opened.
+  const ahead = dayWarmDates(DEFAULT_TZ, count + 5).slice(count);
+  if (ahead.length) dates.push(ahead[warmCycle++ % ahead.length]);
   for (let i = 0; i < dates.length; i += 1) {
     if (i > 0) await sleep(gapMs);
     const date = dates[i];
