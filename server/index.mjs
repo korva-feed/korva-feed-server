@@ -2778,7 +2778,11 @@ async function liveOne(id) {
     let status = resolved.status;
     // In play, the vendor's live snapshot is the only thing that knows the score and
     // the clock. The stored match resource is what said "not started" during a match.
-    const liveSnap = status === 'live'
+    // From just before kick-off, not only once our state says "live": the vendor's
+    // stored resource lags the whistle and the snapshot does not.
+    const koMs = Date.parse(m.kickoff ?? m.time_utc ?? '');
+    const nearWindow = Number.isFinite(koMs) && Date.now() >= koMs - 5 * 60_000 && Date.now() <= koMs + 3 * 60 * 60_000;
+    const liveSnap = (status === 'live' || (status === 'upcoming' && nearWindow))
       ? await fetchPitchLive({ matchId: parsePitchMatchId(id) ?? String(id).replace(/^pa-/, ''), key: PITCH_KEY }).catch(() => null)
       : null;
     // The snapshot decides the state: it knows when the match ended, and a row that

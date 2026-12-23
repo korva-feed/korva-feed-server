@@ -1033,7 +1033,14 @@ export async function buildMatchDetail({
         // A match in play is read from the vendor's live snapshot, not from the stored
         // match resource: the stored one is what said "not started" during a match.
         let liveSnap = null;
-        if (status === 'live') {
+        // Ask the live endpoint from just before kick-off, not only once our own state
+        // says "live": the vendor's stored resource lags the whistle, and the snapshot
+        // knows the match started the moment it does. Outside that window the snapshot
+        // says live:false and the state stands.
+        const kickoffMs = Date.parse(m.kickoff ?? m.time_utc ?? '');
+        const nearWindow = Number.isFinite(kickoffMs)
+          && Date.now() >= kickoffMs - 5 * 60_000 && Date.now() <= kickoffMs + 3 * 60 * 60_000;
+        if (status === 'live' || (status === 'upcoming' && nearWindow)) {
           liveSnap = await fetchPitchLive({ matchId: vendorMatch, key: pitchKey, fetchImpl }).catch(() => null);
           // The snapshot is the authority on the state of the match: it says
           // `not_started`, `started` or `finished`, and it is what turned a 5-2 match
