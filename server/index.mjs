@@ -770,7 +770,7 @@ async function buildLeagueBody(provider, vendorId, def, opts, stageCode, genAtSt
  * minute budget: the six-competition build runs at most once per 60s window.
  * ------------------------------------------------------------------ */
 
-const dayCache = createDayCache({ ttlMs: 60_000 });
+const dayCache = createDayCache({ ttlMs: 60_000, store: stageStore });
 
 /**
  * One day, assembled from every competition the day list carries.
@@ -3821,8 +3821,14 @@ const server = http.createServer(async (req, res) => {
     'access-control-max-age': '86400',
   };
   const send = (code, body, extra = {}) => {
+    // A refusal a retry can fix says so, and says when: the app has a retry
+    // affordance, and a hint lets it show a wait instead of guessing. A client
+    // error is not retried, so it carries none.
+    const payload = code >= 500 && body && typeof body === 'object' && !Array.isArray(body) && body.retryAfterSeconds == null
+      ? { ...body, retryable: true, retryAfterSeconds: 10 }
+      : body;
     res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', ...CORS, ...extra });
-    res.end(JSON.stringify(body));
+    res.end(JSON.stringify(payload));
   };
 
   if (req.method === 'OPTIONS') {

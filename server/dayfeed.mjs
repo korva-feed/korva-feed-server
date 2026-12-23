@@ -248,7 +248,26 @@ export function nextMatchday({ date, tz = DEFAULT_TZ, parts = [], maxDays = 14 }
  * `ttlMs`. A failed rebuild keeps serving the last good day with `stale: true`
  * rather than blanking a screen that worked a minute ago.
  */
-export function createDayCache({ ttlMs = 60_000, now = () => Date.now() } = {}) {
+const IN_PLAY = new Set(['live', 'ht', '1h', '2h', 'et', 'p', 'bt', 'inplay']);
+
+/**
+ * Whether a day kept in the database may be shown without waiting for a rebuild.
+ *
+ * The rule is about wrongness, not age: a day that is minutes old is close enough
+ * to current, and a day with nothing in play cannot be showing a score that is
+ * still moving. A day with a match in play is only served from the database when
+ * it is very fresh - an old score shown as current is the one failure that makes
+ * the app untrustworthy rather than slow.
+ */
+function snapshotUsable(body, ageMs) {
+  if (!body || !Array.isArray(body.matches)) return false;
+  if (!Number.isFinite(ageMs)) return false;
+  if (ageMs < 3 * 60_000) return true;
+  if (ageMs > 30 * 60_000) return false;
+  return !body.matches.some((m) => IN_PLAY.has(String(m?.status ?? '').toLowerCase()));
+}
+
+export function createDayCache({ ttlMs = 60_000, now = () => Date.now(), store = null, keyPrefix = 'day:v1' } = {}) {
   const state = new Map();
   async function get(date, loader, { force = false } = {}) {
     const s = state.get(date);
@@ -268,9 +287,30 @@ export function createDayCache({ ttlMs = 60_000, now = () => Date.now() } = {}) 
       }
       return { ...s.body, cached: true, stale: true };
     }
+    // Nothing in memory: a restart, or the first tap on this date. A day kept in the
+    // database answers at once and is rebuilt behind the request, so a deploy does
+    // not make the first reader wait for a full assembly.
+    if (!s && !force && store) {
+      const saved = await Promise.resolve(store.read(`${keyPrefix}:${date}`)).catch(() => null);
+      const builtAt = saved?.updatedAt ? Date.parse(saved.updatedAt) : NaN;
+      const age = Number.isFinite(builtAt) ? t - builtAt : Infinity;
+      if (saved?.body && snapshotUsable(saved.body, age)) {
+        const seeded = { at: builtAt, body: saved.body, refreshing: true };
+        state.set(date, seeded);
+        Promise.resolve()
+          .then(loader)
+          .then((body) => {
+            state.set(date, { at: now(), body, refreshing: false });
+            Promise.resolve(store.write(`${keyPrefix}:${date}`, body)).catch(() => {});
+          })
+          .catch(() => { seeded.refreshing = false; });
+        return { ...saved.body, cached: true, stale: true, ageSeconds: Math.round(age / 1000) };
+      }
+    }
     try {
       const body = await loader();
       state.set(date, { at: t, body, refreshing: false });
+      if (store) Promise.resolve(store.write(`${keyPrefix}:${date}`, body)).catch(() => {});
       return { ...body, cached: false, stale: false };
     } catch (e) {
       if (s) return { ...s.body, cached: true, stale: true, error: String(e && e.message ? e.message : e) };
