@@ -1058,6 +1058,54 @@ function tableFromMatches(matches) {
   return out;
 }
 
+/**
+ * A match the snapshot says is finished, while a list still calls it in play.
+ *
+ * The day list and the competition body are rebuilt on a ten-minute clock, so a
+ * match that ends can sit in a list reading "مباشر 90" for up to ten minutes after
+ * its own page says finished. A finished match never becomes unfinished, so the fix
+ * is targeted: rebuild that day, and drop the competition body and its table, the
+ * moment a snapshot reports the result. The rebuild only happens when the cached
+ * copy really does show the match unfinished, which is also what stops it looping -
+ * the rebuilt copy is finished, so there is nothing left to correct.
+ */
+const finishedRefreshes = new Map();
+
+function dayShowsMatchUnfinished(date, matchId) {
+  const entry = dayCache._state?.get(date);
+  const row = (entry?.body?.matches ?? []).find((m) => m?.id === matchId);
+  return Boolean(row) && row.status !== 'finished';
+}
+
+function dropCompetitionBody(matchId) {
+  for (const [key, hit] of leagueCache.entries()) {
+    if (!key.startsWith('pitchapi:')) continue;
+    if ((hit?.body?.matches ?? []).some((m) => m?.id === matchId)) leagueCache.delete(key);
+  }
+  // The table tab caches its own copy for ten minutes; a result that changed the
+  // table means the computed tables are worth rebuilding.
+  standingsCache._state?.clear?.();
+}
+
+function refreshAfterFinish(match) {
+  // Runs behind a request, so nothing here may throw: a rebuild that fails leaves the
+  // ten-minute clock to correct the list, which is what it did before this existed.
+  try {
+    const id = String(match?.id ?? '');
+    if (!id) return;
+    const at = Date.now();
+    const last = finishedRefreshes.get(id) ?? 0;
+    if (at - last < 5 * 60_000) return;
+    const date = match.kickoff ? dayKey(match.kickoff, DEFAULT_TZ) : null;
+    const staleList = date ? dayShowsMatchUnfinished(date, id) : false;
+    if (!staleList) return;
+    finishedRefreshes.set(id, at);
+    dayCache.get(date, () => buildDayBody({ date, tz: DEFAULT_TZ }), { force: true })
+      .catch(() => {});
+    dropCompetitionBody(id);
+  } catch { /* the ten-minute clock still corrects it */ }
+}
+
 /** Head every list row that has no round with the matchday its own match reported. */
 function fillKnownRounds(matches) {
   if (!Array.isArray(matches) || !matchdays.size) return matches;
@@ -1096,7 +1144,12 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3 } = {
     if (Number.isFinite(Number(snap.score_home))) m.homeScore = Number(snap.score_home);
     if (Number.isFinite(Number(snap.score_away))) m.awayScore = Number(snap.score_away);
     if (snap.status === 'finished') {
-      if (m.status !== 'finished') m.finishedFromSnapshot = true;
+      if (m.status !== 'finished') {
+        m.finishedFromSnapshot = true;
+        // Behind this build: the lists that still show it in play are rebuilt now,
+        // not on the next ten-minute tick.
+        setTimeout(() => refreshAfterFinish(m), 0);
+      }
       m.status = 'finished';
     } else if (snap.status === 'started') m.status = 'live';
     const { minute, minuteComputed } = minuteFor({
@@ -3013,8 +3066,14 @@ async function liveOne(id) {
     // The snapshot decides the state: it knows when the match ended, and a row that
     // keeps saying "live" with a minute of 120 for a finished match is as wrong as the
     // pre-match screen it replaced.
-    if (liveSnap?.status === 'finished') status = 'finished';
-    else if (liveSnap?.status === 'started') status = 'live';
+    if (liveSnap?.status === 'finished') {
+      status = 'finished';
+      // The lists are on a ten-minute clock and the snapshot is not: a result it
+      // already reports is pushed into the day and the competition body now, so a
+      // match that ends does not sit in the list reading "مباشر 90".
+      const kickoff = m.kickoff ?? m.time_utc ?? null;
+      setTimeout(() => refreshAfterFinish({ id, kickoff }), 0);
+    } else if (liveSnap?.status === 'started') status = 'live';
     const { minute, minuteComputed } = minuteFor({
       vendorMinute: liveSnap?.clock?.minute ?? m.minute,
       kickoff: m.kickoff ?? m.time_utc,
