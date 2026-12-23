@@ -75,7 +75,7 @@ import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagu
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, DEFAULT_TZ } from './dayfeed.mjs';
 import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches, fetchTeamProfile, fetchPerson, fetchPersonMatches } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
-import { AR_CLUBS } from './club-names.mjs';
+import { AR_CLUBS, VENDOR_AR_FIX } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { matchContributions, addToTotals, toScorerRows } from './egypt-agg.mjs';
 import { clubInfobox, clubInfoboxAr, articleTitleFor } from './wiki-infobox.mjs';
@@ -1921,6 +1921,13 @@ async function fillClubArabicNames(payload) {
   for (const team of Object.values(teams)) {
     const name = team?.name;
     if (!name?.en) continue;
+    // A name that is present but wrong is corrected first: a vendor that translates
+    // "Grasshopper" literally calls the club an insect.
+    const fix = VENDOR_AR_FIX[normName(name.en)];
+    if (fix) {
+      if (name.ar !== fix) { name.ar = fix; changed = true; }
+      continue;
+    }
     if (name.ar && name.ar !== name.en) continue;
     pending.push(name);
   }

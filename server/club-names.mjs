@@ -18,6 +18,18 @@
  *  - A club with no established Arabic spelling is left in English on purpose;
  *    those are listed in LEFT_ENGLISH below rather than guessed.
  */
+/**
+ * Vendor Arabic names that are wrong, and the name Arabic media actually uses.
+ *
+ * A vendor that machine-translates a club's name produces a literal word: Grasshopper
+ * Club Zürich arrives as "جندب", which is the insect and not the club. These are
+ * corrections to a name that is present but wrong, so they are kept apart from
+ * AR_CLUBS, which fills names that are missing.
+ */
+export const VENDOR_AR_FIX = {
+  'grasshopper': 'غراسهوبر زيوريخ',
+};
+
 export const AR_CLUBS = {
   '1 fsv mainz 05': 'ماينز',
   '1 heidenheim': 'هايدنهايم',
