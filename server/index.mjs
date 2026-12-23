@@ -2498,6 +2498,20 @@ async function playerFromEspnLists(playerId) {
       const ar = await arabicClubNameFor(teamName.en).catch(() => null);
       if (ar) teamName.ar = ar;
     }
+    // The stored list's club label can be Latin only ("Al Ahli"), and that plain
+    // name is a disambiguation page on Wikipedia, so no Arabic comes back. The app
+    // already knows the club by id, with the Arabic name the vendor sends, so the
+    // id is asked for when the label alone does not resolve - and it carries the
+    // crest the list left out.
+    let crest = team?.crestUrl ?? null;
+    if (teamName && !teamName.ar && row.teamId) {
+      const leagueKey = String(row.teamId).match(/^pa-([a-z0-9-]+?)-t_/)?.[1];
+      if (leagueKey) {
+        const known = await teamIdentity(String(row.teamId), `pa-${leagueKey}`).catch(() => null);
+        if (known?.name?.ar) teamName.ar = known.name.ar;
+        if (!crest && known?.crest) crest = known.crest;
+      }
+    }
     return {
       player: {
         id: playerId,
@@ -2509,7 +2523,7 @@ async function playerFromEspnLists(playerId) {
         // The list's team map can carry the id with an empty label; the row's own
         // club name is the fallback, and the Arabic table before the Latin one.
         name: teamName ?? L('', ''),
-        crest: team?.crestUrl ?? null,
+        crest,
         leagueName: null,
       } : null,
       stats: {
