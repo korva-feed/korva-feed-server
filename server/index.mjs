@@ -4154,10 +4154,21 @@ async function buildTeamCard({ teamId, leagueId }) {
   const rows = tableOf(leagueId);
   const idx = rows.findIndex((r) => ids.has(String(r?.teamId)));
   const row = idx >= 0 ? rows[idx] : null;
+  // The table row carries the whole record; the card used to hand the app only the
+  // rank, the games and the points, so a club page that draws won-drawn-lost or the
+  // goal difference had nothing to put there. Every number here is the row's own,
+  // and a row that does not carry one does not get one invented.
+  const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
   const standing = row
     ? {
       rank: row.position ?? idx + 1,
       played: row.played ?? 0,
+      ...(n(row.won) !== null ? { won: n(row.won) } : {}),
+      ...(n(row.drawn) !== null ? { drawn: n(row.drawn) } : {}),
+      ...(n(row.lost) !== null ? { lost: n(row.lost) } : {}),
+      ...(n(row.gf) !== null ? { goalsFor: n(row.gf) } : {}),
+      ...(n(row.ga) !== null ? { goalsAgainst: n(row.ga) } : {}),
+      ...(n(row.gf) !== null && n(row.ga) !== null ? { goalDifference: n(row.gf) - n(row.ga) } : {}),
       points: row.points ?? 0,
       form: (Array.isArray(row.form) && row.form.length ? row.form : formFromMatches(finished, ids)).slice(-5),
     }
