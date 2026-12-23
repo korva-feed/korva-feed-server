@@ -1229,7 +1229,7 @@ async function egyptAggregatedScorers(official = []) {
   // Arabic is not.
   const arabicText = (v) => /[\u0600-\u06FF]/.test(String(v ?? ''));
   if (!rows.every((r) => arabicText(r?.teamName?.ar))) return null;
-  if (!rows.slice(0, 20).every((r) => arabicText(r?.name?.ar))) return null;
+  if (!rows.slice(0, 10).every((r) => arabicText(r?.name?.ar))) return null;
   // Where the official list names a player, its number is the one fans will check:
   // it wins, and a difference is recorded rather than quietly replaced.
   const differences = [];
@@ -1577,9 +1577,17 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
         out.scorers = aggregated.rows;
         out.scorersSource = 'own-aggregation';
         out.failedScorers = false;
+        // A player further down with no Arabic name anywhere keeps the Latin one, and
+        // the payload says so in a sentence the screen can print rather than leaving a
+        // reader to wonder why the list changes script halfway.
+        const latinTail = aggregated.rows.slice(10).some((r) => !/[\u0600-\u06FF]/.test(String(r?.name?.ar ?? '')));
         out.notes.scorersSource = {
           source: 'korva aggregation of PitchAPI match player stats',
           matches: aggregated.matches,
+          ...(latinTail ? {
+            latinTail: true,
+            note: L('بعض الأسماء في آخر القايمة بالإنجليزي لأن مفيش اسم عربي متاح ليهم', 'Some names further down are in Latin because no Arabic name is available for those players'),
+          } : {}),
           ...(aggregated.differences.length ? { officialDifferences: aggregated.differences } : {}),
         };
       }
@@ -3731,6 +3739,10 @@ const server = http.createServer(async (req, res) => {
         top: top.length,
         arabicNames: top.filter((p) => arabic(p.nameAr)).length,
         clubs: top.filter((p) => arabic(p.teamNameAr)).length,
+        top10Arabic: top.slice(0, 10).filter((p) => arabic(p.nameAr)).length,
+        top10: top.slice(0, 10).map((p, i) => ({
+          rank: i + 1, nameAr: p.nameAr ?? null, nameEn: p.name ?? null, goals: p.goals ?? 0, club: p.teamNameAr ?? null,
+        })),
       },
       updatedAt: state.updatedAt ?? null,
       ...(state.lastError ? { lastError: state.lastError } : {}),
