@@ -1171,6 +1171,32 @@ async function runEgyptAggregation() {
       }
       await sleep(EGYPT_AGG_GAP_MS);
     }
+    // The vendor names players in Latin only, so each name is asked for once from the
+    // Arabic Wikipedia title the rest of the app already uses, and the answer is kept
+    // in the totals. The club comes from the league body, which carries Arabic names
+    // natively - no lookup, and no chance of naming the wrong club.
+    const teamAr = {};
+    for (const [tid, team] of Object.entries(body?.teams ?? {})) {
+      const raw = String(tid).replace(/^pa-egy-/, '');
+      if (team?.name?.ar) teamAr[raw] = team.name.ar;
+    }
+    const bump = (id, patch) => { totals = { ...totals, [id]: { ...totals[id], ...patch } }; };
+    for (const [tid, ar] of Object.entries(teamAr)) {
+      for (const p of Object.values(totals)) {
+        if (String(p.teamId ?? '').replace(/^pa-egy-/, '') === tid && !p.teamNameAr) bump(p.playerId, { teamNameAr: ar });
+      }
+    }
+    let nameBudget = 12;
+    const named = Object.values(totals)
+      .filter((p) => p.goals > 0)
+      .sort((a, b) => b.goals - a.goals || b.assists - a.assists)
+      .slice(0, 40);
+    for (const p of named) {
+      if (p.nameAr || p.nameArTried || nameBudget <= 0) continue;
+      nameBudget -= 1;
+      const ar = await arabicNameFromWikipedia({ name: p.name }).catch(() => null);
+      bump(p.playerId, ar ? { nameAr: ar } : { nameArTried: true });
+    }
     await stageStore.write(egyptAggKey(), {
       totals, done: [...done], expected: finished.length, updatedAt: new Date().toISOString(),
       ...(lastEgyptAggError ? { lastError: lastEgyptAggError } : {}),
@@ -1195,7 +1221,7 @@ async function egyptAggregatedScorers(official = []) {
   // at all - thirty Latin rows with no clubs read worse than four Arabic ones, and
   // the official list stands in with its partial note.
   const named = rows.every((r) => /[\u0600-\u06FF]/.test(String(r?.name?.ar ?? ''))
-    && String(r?.teamName?.ar ?? '').trim() !== '');
+    && /[\u0600-\u06FF]/.test(String(r?.teamName?.ar ?? '')));
   if (!named) return null;
   // Where the official list names a player, its number is the one fans will check:
   // it wins, and a difference is recorded rather than quietly replaced.
@@ -1510,25 +1536,23 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
   // that prints the whole season refuses this server, so the official top four is
   // what Egypt has, and it says so (the partial flag is set below).
   if (part !== 'table' && /^(pa-|go-)?egy$/.test(String(id ?? '').trim())) {
-    // The page that prints the whole season is asked for only while the list is
-    // thin. Our own summed table is asked for every time: it is the list the app is
-    // meant to serve once the crawl has covered the season, and gating that on the
-    // row count meant a fuller third-party list quietly kept it off the screen.
-    const thin = (out.scorers?.length ?? 0) < 10;
+    // The order for Egypt: our own summed table once it reads Arabic with clubs, then
+    // the official list, and only then a third-party top-N - GOAL's table is Latin with
+    // no clubs, so it is the last resort rather than the second choice. The official
+    // list is asked for on every request and wins over whatever answered before it;
+    // its own cache and failure guard keep that cheap.
     try {
-      const rows = thin ? await filgoalScorersFor(teams) : [];
-      if (thin) {
+      const rows = await filgoalScorersFor(teams);
+      if (rows?.length) {
         out.notes.scorersSource = {
           source: egyptLastError ? 'filgoal.com' : 'yallakora.com',
-          rows: rows?.length ?? 0,
+          rows: rows.length,
           ...(egyptLastError ? { yallakoraError: egyptLastError } : {}),
         };
         if (egyptLastError) out.egyptScorersError = egyptLastError;
-        if ((rows?.length ?? 0) > (out.scorers?.length ?? 0)) {
-          out.scorers = rows;
-          out.scorersSource = egyptLastError ? 'filgoal.com' : 'yallakora.com';
-          out.failedScorers = false;
-        }
+        out.scorers = rows;
+        out.scorersSource = egyptLastError ? 'filgoal.com' : 'yallakora.com';
+        out.failedScorers = false;
       }
       // Our own table, summed from every finished match of the season, replaces the
       // short official one only when the crawl has covered the whole season so far.

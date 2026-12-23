@@ -93,8 +93,8 @@ export function toScorerRows(totals, { limit = 30 } = {}) {
     .slice(0, limit)
     .map((p, i) => ({
       playerId: p.playerId,
-      name: { ar: p.name, en: p.name },
-      teamName: p.teamName ? { ar: p.teamName, en: p.teamName } : null,
+      name: { ar: p.nameAr ?? p.name, en: p.name },
+      teamName: (p.teamNameAr ?? p.teamName) ? { ar: p.teamNameAr ?? p.teamName, en: p.teamName ?? p.teamNameAr } : null,
       teamId: p.teamId,
       goals: p.goals,
       assists: p.assists,
