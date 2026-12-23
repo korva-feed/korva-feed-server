@@ -856,7 +856,11 @@ async function leagueBody(provider, vendorId, def, opts = {}) {
   // here, before the body is kept, and the table is rebuilt from the corrected ones.
   // Both the competition tab and the table tab read this body, so both agree.
   if (provider === 'pitchapi') {
-    await fillLiveScores(body.matches).catch(() => {});
+    // A competition body is built inside the day assembly too, where the budget is
+    // shared with a dozen other competitions: here the rows take what the snapshots
+    // already say and nothing is fetched for a matchday. The day build learns those
+    // for the rows it serves, on its own budget.
+    await fillLiveScores(body.matches, { budgetMs: 800, seed: false }).catch(() => {});
     fillKnownRounds(body.matches);
     if ((body.matches ?? []).some((m) => m?.finishedFromSnapshot)) {
       for (const id of Object.keys(body.standings ?? {})) {
@@ -1154,7 +1158,7 @@ function fillKnownRounds(matches) {
   return matches;
 }
 
-async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3 } = {}) {
+async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3, seed = true } = {}) {
   if (!Array.isArray(matches) || !matches.length || !PITCH_KEY) return matches;
   const live = matches.filter((m) => m && m.status === 'live' && /^pa-/.test(String(m.id ?? '')));
   // A day with nothing in play still has rows worth learning a matchday for, so this
@@ -1201,7 +1205,7 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3 } = {
   const unknown = matches
     .filter((m) => m && /^pa-/.test(String(m.id ?? '')) && !m.roundName?.ar && !m.round?.ar && !m.round?.en && !matchdays.has(String(m.id)))
     .sort((a, b) => (b.status === 'live' ? 1 : 0) - (a.status === 'live' ? 1 : 0));
-  if (unknown.length && PITCH_KEY) {
+  if (seed && unknown.length && PITCH_KEY) {
     await mapLimit(unknown.slice(0, 4), 2, async (m) => {
       const vendorId = parsePitchMatchId(String(m.id));
       const left = deadline - Date.now();
