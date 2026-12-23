@@ -2702,8 +2702,12 @@ async function liveOne(id) {
       homeScore: status === 'upcoming' ? null : numOrNull(m.score_home),
       awayScore: status === 'upcoming' ? null : numOrNull(m.score_away),
       kickoff: m.kickoff ?? m.time_utc ?? null,
-      home: { name: { ar: AR_CLUBS[normName(m.homeTeam?.name)] ?? m.homeTeam?.name ?? '', en: m.homeTeam?.name ?? '' } },
-      away: { name: { ar: AR_CLUBS[normName(m.awayTeam?.name)] ?? m.awayTeam?.name ?? '', en: m.awayTeam?.name ?? '' } },
+      // The Arabic name the rest of the app already resolved for this club - from the
+      // table, or from the lookup the club card and the team screen made - instead of
+      // a bare Latin name on a live row. The live loop never calls the network for a
+      // name: it refreshes every thirty seconds and a row is not worth a lookup.
+      home: { name: { ar: await arabicClubNameFor(m.homeTeam?.name ?? '', { offline: true }).catch(() => null) ?? AR_CLUBS[normName(m.homeTeam?.name)] ?? m.homeTeam?.name ?? '', en: m.homeTeam?.name ?? '' } },
+      away: { name: { ar: await arabicClubNameFor(m.awayTeam?.name ?? '', { offline: true }).catch(() => null) ?? AR_CLUBS[normName(m.awayTeam?.name)] ?? m.awayTeam?.name ?? '', en: m.awayTeam?.name ?? '' } },
       events: pd?.events ?? [],
       eventsSource: (pd?.events ?? []).length ? 'pitchapi' : 'none',
       liveSource: 'pitchapi',
