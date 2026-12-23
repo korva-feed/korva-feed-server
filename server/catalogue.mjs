@@ -102,9 +102,33 @@ const NAME_OWNER = {
   'premier league': 'england',
 };
 
+/**
+ * Competitions whose bare name is shared by several countries, named per country.
+ *
+ * "Super League" is Switzerland's and China's, "Serie B" is Italy's and Brazil's,
+ * "1. Liga" is the Czech and the Slovak second tier. The bare name has no single
+ * Arabic answer, so the country decides; a country missing from this table keeps the
+ * vendor's Latin name rather than borrowing another country's.
+ */
+const AR_LEAGUE_BY_COUNTRY = {
+  'premiership|scotland': 'الدوري الإسكتلندي الممتاز',
+  'super league|switzerland': 'الدوري السويسري الممتاز',
+  'super league|china': 'الدوري الصيني الممتاز',
+  'pro league|united arab emirates': 'دوري المحترفين الإماراتي',
+  'super liga|serbia': 'الدوري الصربي الممتاز',
+  '1 liga|czechia': 'الدوري التشيكي',
+  '1 liga|slovakia': 'الدوري السلوفاكي',
+  '1 division|denmark': 'دوري الدرجة الأولى الدنماركي',
+  'serie b|brazil': 'دوري الدرجة الثانية البرازيلي',
+  'liga 1|peru': 'الدوري البيروفي',
+  'division profesional|paraguay': 'الدوري الباراغواياني',
+};
+
 export function leagueNameAr(en, countryEn, countryAr = '') {
   const n = norm(en);
   const c = norm(countryEn);
+  const byCountry = AR_LEAGUE_BY_COUNTRY[`${n}|${c}`];
+  if (byCountry) return byCountry;
   // A women's competition is its own competition, not the men's league.
   if (/\bwomen\b/.test(n)) {
     if (c === 'saudi arabia' || c === 'saudi') return 'دوري روشن السعودي للسيدات';
@@ -392,7 +416,20 @@ export function buildCatalogue({ pitch = [], goal = [] } = {}) {
       rank: rank(cup.name.ar),
     });
   }
-  return Array.from(byName.values()).sort(
+  // One competition, one row. A cup can arrive twice - once as a vendor row and once
+  // from the registry under its served id - and "كأس مصر" printed twice on the
+  // competition list is the first thing a reader sees. The row that carries a served
+  // feed id wins, because that is the one the app can open; then the one that already
+  // reads Arabic.
+  const byCompetition = new Map();
+  const weight = (e) => (e.feedId ? 4 : 0) + (e.name.ar !== e.name.en ? 2 : 0) + (e.country.en ? 1 : 0);
+  for (const entry of byName.values()) {
+    const key = `${norm(entry.name.ar)}|${norm(entry.country.en)}`;
+    const seen = byCompetition.get(key);
+    if (!seen) { byCompetition.set(key, entry); continue; }
+    if (weight(entry) > weight(seen)) byCompetition.set(key, entry);
+  }
+  return Array.from(byCompetition.values()).sort(
     (a, b) => a.rank - b.rank || a.name.ar.localeCompare(b.name.ar, 'ar'),
   );
 }
