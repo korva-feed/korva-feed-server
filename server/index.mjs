@@ -859,6 +859,9 @@ async function describeMissing(parts) {
   };
   const reasonFor = (message) => {
     const text = String(message ?? '');
+    // The vendor answered, and the answer was nothing: a different sentence from a
+    // refusal, because "come back shortly" is wrong when the provider already spoke.
+    if (/returned no fixtures/i.test(text)) return L('المزوّد رجّع المسابقة من غير أي مباريات', 'The provider returned the competition with no fixtures');
     if (/429|RATE_LIMIT/i.test(text)) return L('المزوّد مشغول دلوقتي، جرّب بعد لحظات', 'The provider is busy right now, try again in a moment');
     if (/timed out|timeout/i.test(text)) return L('المسابقة اتأخرت عن ميعاد التحميل', 'The competition took too long to load');
     return L('تعذّر تحميل المسابقة دلوقتي', 'The competition could not be loaded just now');

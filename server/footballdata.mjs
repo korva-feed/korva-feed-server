@@ -92,6 +92,10 @@ async function get(path, key, fetchImpl, gate, scope) {
  * ten calls a minute on the same six competitions.
  */
 const competitionCache = new Map();
+/** competition id -> when the season-explicit request last came back empty. */
+const seasonRetryAt = new Map();
+/** competition id -> how many fixtures the last build carried for it. */
+const lastCounts = new Map();
 /** A request already in the air for this competition and window. */
 const competitionInflight = new Map();
 const competitionKey = (id, from, to) => `${id}|${from}|${to}`;
@@ -147,13 +151,19 @@ export async function buildDataset({
       // window belongs to is named explicitly and asked for once: when the vendor
       // stops resolving "the current season" by itself, this is the request that
       // still answers, and it costs nothing unless the first answer was empty.
-      if (!inputRows) {
+      // A competition with nothing in the window - an off-season league, a cup
+      // between rounds - must not spend a second request on every build. Once the
+      // season-explicit request has also come back empty, it is not repeated for
+      // half an hour: the empty answer is the answer.
+      const seasonRetriedAt = seasonRetryAt.get(id) ?? 0;
+      if (!inputRows && now - seasonRetriedAt > 30 * 60_000) {
         const season = new Date(now).getUTCMonth() >= 6
           ? new Date(now).getUTCFullYear()
           : new Date(now).getUTCFullYear() - 1;
         try {
           const second = await get(`${path}&season=${season}`, key, fetchImpl, useGate, id);
           if ((second.matches ?? []).length) { ms = second; inputRows = second.matches.length; }
+          else seasonRetryAt.set(id, now);
         } catch { /* the first answer stands */ }
       }
       const slice = { teams: {}, matches: [], details: {} };
@@ -238,9 +248,31 @@ export async function buildDataset({
     }
   }
 
+  /**
+   * A competition that had fixtures a minute ago and has none now is not a quiet
+   * matchday: it is the vendor answering nothing, and it must not look like an
+   * empty league. This is the check that would have caught the Premier League
+   * disappearing for an hour - every competition went to zero at once, with no
+   * error anywhere, and the day simply drew a shorter list.
+   *
+   * One alarm per competition, on the build where it happens: the count is then
+   * remembered as zero, so a league that is genuinely between rounds does not
+   * keep shouting about it.
+   */
+  const emptyWindow = [];
+  for (const id of Object.keys(CODES)) {
+    const count = out.matches.filter((m) => m.leagueId === id).length;
+    const before = lastCounts.get(id) ?? 0;
+    if (count === 0 && before > 0) {
+      errors.push(`${id}: the vendor returned no fixtures for a window that held ${before}`);
+      emptyWindow.push({ id, before, now: 0, reason: 'vendor-returned-nothing' });
+    }
+    lastCounts.set(id, count);
+  }
   return {
     ...out,
     errors,
+    ...(emptyWindow.length ? { emptyWindow } : {}),
     updatedAt: new Date(now).toISOString(),
     source: 'football-data.org',
   };
