@@ -819,6 +819,22 @@ async function leagueBody(provider, vendorId, def, opts = {}) {
   // If the index was written while this body was being built, the body may have
   // been assembled against an empty index: hand it back but do not keep it.
   if (stageCode && (stageGen.get(stageCode) ?? 0) !== genAtStart) return body;
+  // The table this body carries is computed from its own fixtures. When the live
+  // snapshot already knows a result the fixture list has not caught up with, the
+  // table is a match behind the score on the row - so the snapshot corrects the rows
+  // here, before the body is kept, and the table is rebuilt from the corrected ones.
+  // Both the competition tab and the table tab read this body, so both agree.
+  if (provider === 'pitchapi') {
+    await fillLiveScores(body.matches).catch(() => {});
+    fillKnownRounds(body.matches);
+    if ((body.matches ?? []).some((m) => m?.finishedFromSnapshot)) {
+      for (const id of Object.keys(body.standings ?? {})) {
+        if (Array.isArray(body.standings[id]) && body.standings[id].length) {
+          body.standings[id] = tableFromMatches(body.matches);
+        }
+      }
+    }
+  }
   leagueCache.set(key, { at: Date.now(), body });
   rememberLeague(key, body);
   return body;
@@ -1007,6 +1023,41 @@ function rememberMatchday(matchId, value) {
   rememberMatchday.timer?.unref?.();
 }
 
+/**
+ * A table from the fixtures themselves.
+ *
+ * The competition's table is computed from the fixture list, so a result the live
+ * snapshot already knows - while the list still calls that match in play - leaves the
+ * table a match behind the score on the row above it. This rebuilds it from the same
+ * rows after the snapshot has corrected them, so the two cannot disagree.
+ */
+function tableFromMatches(matches) {
+  const rows = new Map();
+  const row = (id) => {
+    if (!rows.has(id)) rows.set(id, { teamId: id, played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, points: 0, form: [] });
+    return rows.get(id);
+  };
+  for (const m of matches ?? []) {
+    if (!m?.homeId || !m?.awayId) continue;
+    if (m.status !== 'finished') continue;
+    const hs = Number(m.homeScore);
+    const as = Number(m.awayScore);
+    if (!Number.isFinite(hs) || !Number.isFinite(as)) continue;
+    const h = row(m.homeId);
+    const a = row(m.awayId);
+    h.played += 1; a.played += 1;
+    h.gf += hs; h.ga += as; a.gf += as; a.ga += hs;
+    if (hs > as) { h.won += 1; h.points += 3; a.lost += 1; h.form.push('W'); a.form.push('L'); }
+    else if (hs < as) { a.won += 1; a.points += 3; h.lost += 1; h.form.push('L'); a.form.push('W'); }
+    else { h.drawn += 1; a.drawn += 1; h.points += 1; a.points += 1; h.form.push('D'); a.form.push('D'); }
+  }
+  const out = Array.from(rows.values()).sort(
+    (x, y) => y.points - x.points || (y.gf - y.ga) - (x.gf - x.ga) || y.gf - x.gf,
+  );
+  for (const r of out) r.form = r.form.slice(-5);
+  return out;
+}
+
 /** Head every list row that has no round with the matchday its own match reported. */
 function fillKnownRounds(matches) {
   if (!Array.isArray(matches) || !matchdays.size) return matches;
@@ -1044,8 +1095,10 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3 } = {
     if (!snap) return null;
     if (Number.isFinite(Number(snap.score_home))) m.homeScore = Number(snap.score_home);
     if (Number.isFinite(Number(snap.score_away))) m.awayScore = Number(snap.score_away);
-    if (snap.status === 'finished') m.status = 'finished';
-    else if (snap.status === 'started') m.status = 'live';
+    if (snap.status === 'finished') {
+      if (m.status !== 'finished') m.finishedFromSnapshot = true;
+      m.status = 'finished';
+    } else if (snap.status === 'started') m.status = 'live';
     const { minute, minuteComputed } = minuteFor({
       vendorMinute: snap.clock?.minute ?? null, kickoff: m.kickoff, status: m.status,
     });
@@ -4384,6 +4437,15 @@ const server = http.createServer(async (req, res) => {
       if (provider === 'pitchapi') {
         await fillLiveScores(body.matches).catch(() => body.matches);
         fillKnownRounds(body.matches);
+        // A result the snapshot already knows, that the fixture list has not caught up
+        // with, still belongs in the table.
+        if (body.matches.some((m) => m?.finishedFromSnapshot)) {
+          for (const key of Object.keys(body.standings ?? {})) {
+            if (Array.isArray(body.standings[key]) && body.standings[key].length) {
+              body.standings[key] = tableFromMatches(body.matches);
+            }
+          }
+        }
       }
       // The app reads this payload's standings[leagueId] and scorers[leagueId]
       // as its fallback for the table tab, so they are filled here from the same
