@@ -1220,16 +1220,30 @@ async function egyptAggregatedScorers(official = []) {
   // names are named in Arabic and the club is on every row, this list is not served
   // at all - thirty Latin rows with no clubs read worse than four Arabic ones, and
   // the official list stands in with its partial note.
-  const named = rows.every((r) => /[\u0600-\u06FF]/.test(String(r?.name?.ar ?? ''))
-    && /[\u0600-\u06FF]/.test(String(r?.teamName?.ar ?? '')));
-  if (!named) return null;
+  // What the list has to clear to be served: every row names its club in Arabic, every
+  // player who has an Arabic name uses it, and the top twenty all read Arabic. A Latin
+  // name in the tail is how an Arabic app behaves when no Arabic name exists anywhere;
+  // an Egyptian scorer near the top reading Latin while the official list spells him in
+  // Arabic is not.
+  const arabicText = (v) => /[\u0600-\u06FF]/.test(String(v ?? ''));
+  if (!rows.every((r) => arabicText(r?.teamName?.ar))) return null;
+  if (!rows.slice(0, 20).every((r) => arabicText(r?.name?.ar))) return null;
   // Where the official list names a player, its number is the one fans will check:
   // it wins, and a difference is recorded rather than quietly replaced.
   const differences = [];
-  const byName = new Map(rows.map((r) => [normName(r.name.ar), r]));
+  // Both spellings of every row are keys: a source that names the player in Latin and
+  // one that names him in Arabic still land on the same row when either matches.
+  const byName = new Map();
+  for (const r of rows) {
+    for (const said of [r?.name?.ar, r?.name?.en]) {
+      const key = said ? normName(said) : '';
+      if (key) byName.set(key, r);
+    }
+  }
   for (const row of official) {
-    const key = normName(row?.name?.ar ?? '');
-    const agg = key ? byName.get(key) : null;
+    const agg = [row?.name?.ar, row?.name?.en]
+      .map((said) => (said ? byName.get(normName(said)) : null))
+      .find(Boolean) ?? null;
     if (!agg) continue;
     if (agg.goals !== row.goals) differences.push({ player: row.name.ar, official: row.goals, aggregated: agg.goals });
     agg.goals = row.goals;
