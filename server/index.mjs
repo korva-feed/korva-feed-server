@@ -4617,7 +4617,12 @@ async function warmTeamCards() {
   } catch { /* a warm pass that fails costs nothing */ }
 }
 
-setTimeout(() => { warmDayCache().then(() => warmTeamCards()).catch(() => {}); }, 30_000);
+setTimeout(() => { warmDayCache().catch(() => {}); }, 30_000);
+// The day warmer builds four dates with twenty seconds between them, so chaining the
+// club cards behind it put them more than two minutes after boot - longer than a reader
+// takes to tap a crest. They run on their own clock instead, after the first day build
+// has had the gate to itself.
+setTimeout(() => { warmTeamCards().catch(() => {}); }, 75_000);
 setInterval(() => { warmDayCache().catch(() => {}); }, 10 * 60_000);
 server.listen(PORT, () => {
   console.log(`vortex feed server on :${PORT} (vendor key ${KEY ? 'set' : 'NOT set'})`);
