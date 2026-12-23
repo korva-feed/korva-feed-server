@@ -112,7 +112,7 @@ import { buildEspnTimeline, createEspnCache, fetchScoreboard, fetchSummary, pick
 import { fdFixtureHint, rememberDayFixtures } from './fd-hints.mjs';
 import { fdNoteRateLimit } from './fd-gate.mjs';
 import { createLiveHub, minuteFor } from './live.mjs';
-import { createPitchDetailCache, createPitchSeasonCache, fetchPitchDetail, nameTokens } from './pitchdetail.mjs';
+import { createPitchDetailCache, createPitchSeasonCache, fetchPitchDetail, parsePitchMatchId, nameTokens } from './pitchdetail.mjs';
 import { findScorerPhoto, fetchCredits, creditComplete } from './scorer-photos.mjs';
 import { findArabicName } from './player-names.mjs';
 import { ESPN_TABLE_LEAGUES, fetchEspnStandings, mapEspnTable } from './espn-standings.mjs';
@@ -2687,7 +2687,11 @@ async function liveOne(id) {
 
   if (/^pa-/.test(id)) {
     if (!PITCH_KEY) throw new Error('server has no PITCHAPI_KEY configured');
-    const pd = await fetchPitchDetail({ matchId: String(id).replace(/^pa-/, ''), key: PITCH_KEY, cache: pitchCache, finished: false });
+    // The vendor wants the fixture id alone (m_...), not the app's league-prefixed id:
+    // passing "egy-m_..." matched no fixture, so every PitchAPI live row came back with
+    // no clubs, no kickoff and no score while the request itself succeeded.
+    const vendorMatchId = parsePitchMatchId(id) ?? String(id).replace(/^pa-/, '');
+    const pd = await fetchPitchDetail({ matchId: vendorMatchId, key: PITCH_KEY, cache: pitchCache, finished: false });
     const m = pd?.match ?? {};
     const status = m.status === 'finished' ? 'finished'
       : m.status === 'live' || m.status === 'in_play' || m.status === 'halftime' ? 'live'
