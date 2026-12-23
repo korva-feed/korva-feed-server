@@ -1073,7 +1073,9 @@ async function standingsScorers(cand, season, teams, force) {
       } else {
         const raw = await fetchGoalTopScorers(cand.vendorId, GOAL_KEY);
         const scorers = mapGoalScorers(cand.key, raw, own, cand.country);
-        result = { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'official' };
+        // GOAL publishes its own table; it is not the competition's official list,
+        // and the payload names the source it actually came from.
+        result = { scorers: await attachScorerPhotos(scorers, own), teams: own, scorersSource: 'goal.com' };
       }
       if (result.scorers?.length) {
         stageStore?.write(dbKey, result).then((ok) => {
@@ -1499,19 +1501,26 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
   // Egypt last: the official list first, then the page that publishes it. The page
   // that prints the whole season refuses this server, so the official top four is
   // what Egypt has, and it says so (the partial flag is set below).
-  if (part !== 'table' && (out.scorers?.length ?? 0) < 10 && /^(pa-|go-)?egy$/.test(String(id ?? '').trim())) {
+  if (part !== 'table' && /^(pa-|go-)?egy$/.test(String(id ?? '').trim())) {
+    // The page that prints the whole season is asked for only while the list is
+    // thin. Our own summed table is asked for every time: it is the list the app is
+    // meant to serve once the crawl has covered the season, and gating that on the
+    // row count meant a fuller third-party list quietly kept it off the screen.
+    const thin = (out.scorers?.length ?? 0) < 10;
     try {
-      const rows = await filgoalScorersFor(teams);
-      out.notes.scorersSource = {
-        source: egyptLastError ? 'filgoal.com' : 'yallakora.com',
-        rows: rows?.length ?? 0,
-        ...(egyptLastError ? { yallakoraError: egyptLastError } : {}),
-      };
-      if (egyptLastError) out.egyptScorersError = egyptLastError;
-      if ((rows?.length ?? 0) > (out.scorers?.length ?? 0)) {
-        out.scorers = rows;
-        out.scorersSource = egyptLastError ? 'filgoal.com' : 'yallakora.com';
-        out.failedScorers = false;
+      const rows = thin ? await filgoalScorersFor(teams) : [];
+      if (thin) {
+        out.notes.scorersSource = {
+          source: egyptLastError ? 'filgoal.com' : 'yallakora.com',
+          rows: rows?.length ?? 0,
+          ...(egyptLastError ? { yallakoraError: egyptLastError } : {}),
+        };
+        if (egyptLastError) out.egyptScorersError = egyptLastError;
+        if ((rows?.length ?? 0) > (out.scorers?.length ?? 0)) {
+          out.scorers = rows;
+          out.scorersSource = egyptLastError ? 'filgoal.com' : 'yallakora.com';
+          out.failedScorers = false;
+        }
       }
       // Our own table, summed from every finished match of the season, replaces the
       // short official one only when the crawl has covered the whole season so far.
@@ -1920,10 +1929,12 @@ async function withLeagueStandings(body, { id, provider, vendorId, budgetMs = 1_
   if (result.table?.length) for (const k of keys) standings[k] = result.table;
   if (result.scorers?.length) for (const k of keys) scorers[k] = result.scorers;
 
-  // A list the source publishes as a short one is marked as partial, so the screen
-  // can say so instead of drawing four rows as if they were the whole season.
+  // A list that is not the whole season is marked as partial, so the screen can say
+  // so instead of drawing four rows - or twenty - as if they were everyone. Egypt's
+  // own summed table is the only list that covers the season; every other source for
+  // it is a top-N, whatever its length.
   const partialScorers = {};
-  if (String(id ?? '').replace(/^(pa-|go-)/, '') === 'egy' && (result.scorers?.length ?? 0) < 10) {
+  if (String(id ?? '').replace(/^(pa-|go-)/, '') === 'egy' && result.scorersSource !== 'own-aggregation') {
     for (const k of keys) partialScorers[k] = true;
   }
   const teamsMerged = { ...(body.teams ?? {}), ...(result.teams ?? {}) };
