@@ -1055,9 +1055,13 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3 } = {
     m.liveAgeSeconds = snap.age_seconds ?? null;
     return null;
   });
-  // A row in play with no round: the match's own resource says its matchday, so ask
-  // it while the budget lasts, then remember it for every later list.
-  const unknown = live.filter((m) => !m.roundName?.ar && !m.round?.ar && !m.round?.en && !matchdays.has(String(m.id)));
+  // A row with no round: the match's own resource says its matchday, so ask it while
+  // the budget lasts, then remember it for every later list. A row in play is asked
+  // first, because that is the one a reader is looking at; the rest are learned a few
+  // per build, so a league fills in over an evening without a burst of vendor calls.
+  const unknown = matches
+    .filter((m) => m && /^pa-/.test(String(m.id ?? '')) && !m.roundName?.ar && !m.round?.ar && !m.round?.en && !matchdays.has(String(m.id)))
+    .sort((a, b) => (b.status === 'live' ? 1 : 0) - (a.status === 'live' ? 1 : 0));
   if (unknown.length && PITCH_KEY) {
     await mapLimit(unknown.slice(0, 4), 2, async (m) => {
       const vendorId = parsePitchMatchId(String(m.id));
