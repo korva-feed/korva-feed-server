@@ -1885,7 +1885,7 @@ function sanitiseArabicTitle(raw) {
   return ar;
 }
 
-async function arabicClubNameFor(nameEn) {
+async function arabicClubNameFor(nameEn, { offline = false } = {}) {
   const latin = String(nameEn ?? '').trim();
   if (!latin) return null;
   const known = AR_CLUBS[normName(latin)];
@@ -1897,6 +1897,10 @@ async function arabicClubNameFor(nameEn) {
   // not an answer: it is a miss, and it kept "Al Ahli" Latin after the article title
   // was fixed.
   if (hit?.ar) return sanitiseArabicTitle(hit.ar);
+  // The offline pass answers from the tables and the cache only, so a payload with
+  // forty clubs spends its budget on the ones that need the network rather than on
+  // the ones the table already knows.
+  if (offline) return null;
   const knownTitle = articleTitleFor(latin);
   const raw = await arabicNameFromWikipedia({ name: knownTitle ?? latin }).catch(() => null);
   // A Wikipedia title is not always a name: "النادي الأهلي (توضيح)" is the page that
@@ -1912,12 +1916,24 @@ async function arabicClubNameFor(nameEn) {
 async function fillClubArabicNames(payload) {
   const teams = payload?.teams;
   if (!teams || typeof teams !== 'object') return payload;
-  const deadline = Date.now() + 2_000;
   let changed = false;
+  const pending = [];
   for (const team of Object.values(teams)) {
     const name = team?.name;
     if (!name?.en) continue;
     if (name.ar && name.ar !== name.en) continue;
+    pending.push(name);
+  }
+  // First the clubs the table or the cache already knows - no network, no budget - so
+  // a league with forty clubs does not spend its two seconds on the first few and
+  // leave "Al-Taawoun" in Latin further down the list.
+  const rest = [];
+  for (const name of pending) {
+    const known = await arabicClubNameFor(name.en, { offline: true });
+    if (known) { name.ar = known; changed = true; } else rest.push(name);
+  }
+  const deadline = Date.now() + 2_000;
+  for (const name of rest) {
     if (Date.now() > deadline) break;
     const ar = await arabicClubNameFor(name.en);
     if (ar) { name.ar = ar; changed = true; }

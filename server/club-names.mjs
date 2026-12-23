@@ -37,6 +37,11 @@ export const AR_CLUBS = {
   'ajax': 'أياكس',
   'raal la louviere': 'رال لا لوفيير',
   'zulte waregem': 'زولتي فاريجيم',
+  // normName drops the "al-" of a hyphenated spelling ("Al-Fayha" -> "fayha"),
+  // so the key has to be the normalised form or it can never match.
+  'fayha': 'الفيحاء',
+  'faisaly': 'الفيصلي',
+  'taawoun': 'التعاون',
   'al nasr': 'النصر',
   'dayrout': 'ديروط',
   'al qanah': 'أولمبيك القناة', 'kahrabaa ismailia': 'كهرباء الإسماعيلية',
