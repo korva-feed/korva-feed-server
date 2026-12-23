@@ -39,6 +39,8 @@ export const AR_CLUBS = {
   'zulte waregem': 'زولتي فاريجيم',
   // normName drops the "al-" of a hyphenated spelling ("Al-Fayha" -> "fayha"),
   // so the key has to be the normalised form or it can never match.
+  'servette': 'سيرفيت',
+  'young boys': 'يونغ بويز',
   'fayha': 'الفيحاء',
   'faisaly': 'الفيصلي',
   'taawoun': 'التعاون',
