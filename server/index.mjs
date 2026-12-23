@@ -847,10 +847,23 @@ async function describeMissing(parts) {
     if (/timed out|timeout/i.test(text)) return L('المسابقة اتأخرت عن ميعاد التحميل', 'The competition took too long to load');
     return L('تعذّر تحميل المسابقة دلوقتي', 'The competition could not be loaded just now');
   };
+  // A competition another source already answered is not missing: the day carries
+  // it, so a failure from the vendor that did not answer would print "could not
+  // load" beside a competition the reader can see. The Egypt Cup is the case - the
+  // Arabic source serves its fixtures, and GOAL's rate limit was the only reason it
+  // was ever listed as absent.
+  const answered = new Set();
+  for (const p of parts ?? []) {
+    if (!p || p.error) continue;
+    for (const label of [p?.name?.ar, p?.name?.en]) {
+      if (label) answered.add(String(label));
+    }
+  }
   const seen = new Set();
   const out = [];
   for (const part of failed) {
     const name = nameOf(part);
+    if (answered.has(String(name?.ar ?? '')) || answered.has(String(name?.en ?? ''))) continue;
     const key = `${String(name?.ar ?? part?.id ?? '')}`;
     if (seen.has(key)) continue;
     seen.add(key);
