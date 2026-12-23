@@ -3329,12 +3329,7 @@ function teamByIdTail(teams, teamId) {
  * against a short wait so a cold card never holds the reader.
  */
 const teamProfileCache = createStandingsCache({ ttlMs: 6 * 60 * 60_000 });
-// How long a club card waits for the Wikipedia profile before answering without it.
-// The lookup keeps running in the background and lands in the six-hour cache, so the
-// next view of the club has it: two and a half seconds of a spinner on the first tap
-// is worse than a card that draws its table and fixtures now and fills its year and
-// ground a moment later.
-const TEAM_PROFILE_WAIT_MS = 700;
+const TEAM_PROFILE_WAIT_MS = 2_500;
 
 /** football-data positions -> the app's Arabic labels. */
 const POSITION_AR = {
