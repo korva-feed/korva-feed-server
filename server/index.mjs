@@ -2634,7 +2634,21 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
     }
     const name = pick(raw, ['name', 'full_name', 'display_name', 'fullName']);
     const pitchName = localized(name) ?? { ar: '', en: '' };
-    const pitchAr = arabicPlayerName(pitchName.en);
+    // The vendor names every player in Latin, so a card with no Arabic name from the
+    // club table asks the same Arabic title the rest of the app uses, once, and keeps
+    // the answer. An Egyptian player reading "Amr Hossam" on an Arabic screen is the
+    // first thing a reader notices.
+    let pitchAr = arabicPlayerName(pitchName.en);
+    if (!pitchAr && pitchName.en && !/[\u0600-\u06FF]/.test(pitchName.en)) {
+      const key = `player:${normName(pitchName.en)}`;
+      const hit = playerNameCache.get(key);
+      pitchAr = hit?.ar ?? null;
+      if (!pitchAr && !hit) {
+        pitchAr = await arabicNameFromWikipedia({ name: pitchName.en }).catch(() => null);
+        playerNameCache.set(key, { at: Date.now(), ar: pitchAr });
+        if (pitchAr) persistPlayerArabicNames();
+      }
+    }
     out.player.name = pitchAr ? { ar: pitchAr, en: pitchName.en } : pitchName;
     const position = pick(raw, ['position', 'position_name', 'positionName', 'role'])
       ?? positionLabel(pick(raw, ['position_id', 'positionId']));
@@ -2669,6 +2683,25 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
         crest: pick(teamRaw, ['image_url', 'crest', 'logo']) ?? null,
         leagueName: null,
       };
+    }
+    // The vendor's player record carries no club at all. The club we already know for
+    // this player - from the match lines the Egyptian table is summed from - is the
+    // honest answer, and it is already Arabic.
+    if (!out.team) {
+      const agg = await readEgyptAgg().catch(() => null);
+      const known = agg?.totals?.[String(id)];
+      if (known?.teamId) {
+        const leagueBody = await teamLeagueBody('pa-egy').catch(() => null);
+        const club = leagueBody?.teams?.[`pa-egy-${String(known.teamId).replace(/^pa-egy-/, '')}`] ?? null;
+        if (club) {
+          out.team = {
+            id: club.id ?? null,
+            name: club.name ?? { ar: '', en: '' },
+            crest: club.crestUrl ?? null,
+            leagueName: leagueBody?.leagues?.[0]?.name ?? null,
+          };
+        }
+      }
     }
     const statsRaw = pick(raw, ['stats', 'statistics', 'season_stats']);
     if (statsRaw && typeof statsRaw === 'object') {
