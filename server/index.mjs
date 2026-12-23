@@ -112,7 +112,7 @@ import { buildEspnTimeline, createEspnCache, fetchScoreboard, fetchSummary, pick
 import { fdFixtureHint, rememberDayFixtures } from './fd-hints.mjs';
 import { fdNoteRateLimit } from './fd-gate.mjs';
 import { createLiveHub, minuteFor, resolveStatus } from './live.mjs';
-import { createPitchDetailCache, createPitchSeasonCache, fetchPitchDetail, fetchPitchLive, parsePitchMatchId, nameTokens } from './pitchdetail.mjs';
+import { createPitchDetailCache, createPitchSeasonCache, fetchPitchDetail, fetchPitchLive, peekPitchLive, parsePitchMatchId, nameTokens } from './pitchdetail.mjs';
 import { findScorerPhoto, fetchCredits, creditComplete } from './scorer-photos.mjs';
 import { findArabicName } from './player-names.mjs';
 import { ESPN_TABLE_LEAGUES, fetchEspnStandings, mapEspnTable } from './espn-standings.mjs';
@@ -950,6 +950,50 @@ async function describeMissing(parts) {
   return out;
 }
 
+/**
+ * The score and the minute for every match in play, on a list.
+ *
+ * The day and the competition pages are built from the stored fixture resource, which
+ * lags the whistle: an in-play match there carries a live badge and no score, which is
+ * what a reader scanning the day saw. The live snapshot knows the score, so the list
+ * takes it from the snapshot we already hold and only asks the vendor when that
+ * snapshot is older than the poll floor - a day read must not become a live poll of
+ * every match on it.
+ */
+async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3 } = {}) {
+  if (!Array.isArray(matches) || !matches.length || !PITCH_KEY) return matches;
+  const live = matches.filter((m) => m && m.status === 'live' && /^pa-/.test(String(m.id ?? '')));
+  if (!live.length) return matches;
+  const deadline = Date.now() + budgetMs;
+  await mapLimit(live, concurrency, async (m) => {
+    const vendorId = parsePitchMatchId(String(m.id));
+    if (!vendorId) return null;
+    let snap = peekPitchLive(vendorId);
+    if (!snap) {
+      const left = deadline - Date.now();
+      if (left < 300) return null;
+      snap = await Promise.race([
+        fetchPitchLive({ matchId: vendorId, key: PITCH_KEY }).catch(() => null),
+        sleep(left).then(() => null),
+      ]);
+    }
+    if (!snap) return null;
+    if (Number.isFinite(Number(snap.score_home))) m.homeScore = Number(snap.score_home);
+    if (Number.isFinite(Number(snap.score_away))) m.awayScore = Number(snap.score_away);
+    if (snap.status === 'finished') m.status = 'finished';
+    else if (snap.status === 'started') m.status = 'live';
+    const { minute, minuteComputed } = minuteFor({
+      vendorMinute: snap.clock?.minute ?? null, kickoff: m.kickoff, status: m.status,
+    });
+    if (minute !== null) { m.minute = minute; m.minuteComputed = minuteComputed; }
+    if (snap.clock?.display) m.minuteLabel = snap.clock.display;
+    m.scoreSource = 'pitchapi-live';
+    m.liveAgeSeconds = snap.age_seconds ?? null;
+    return null;
+  });
+  return matches;
+}
+
 async function buildDayBody({ date, tz }) {
   const deadline = Date.now() + DAY_BUDGET_MS;
   const partError = (id, provider, e) => ({ id, provider, name: L('', ''), country: L('', ''), matches: [], teams: {}, error: String(e?.message ?? e) });
@@ -961,6 +1005,8 @@ async function buildDayBody({ date, tz }) {
   ]);
   const parts = [...arab, ...football, ...extra, ...cups];
   const day = buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) });
+  // A list that shows a live badge must show the score beside it.
+  await fillLiveScores(day.matches).catch(() => day.matches);
   // Every fixture the day list shows can be looked up on another provider when
   // football-data refuses, carried ones included.
   rememberDayFixtures(day);
@@ -4167,6 +4213,9 @@ const server = http.createServer(async (req, res) => {
     const hit = leagueCache.get(`${provider}:${vendorId}`);
     try {
       const body = await leagueBody(provider, vendorId, def, { debug: url.searchParams.get('debug') === '1' });
+      // A competition page carries the same list: an in-play match there shows its score
+      // and minute too, from the snapshot the service already holds.
+      if (provider === 'pitchapi') await fillLiveScores(body.matches).catch(() => body.matches);
       // The app reads this payload's standings[leagueId] and scorers[leagueId]
       // as its fallback for the table tab, so they are filled here from the same
       // resolver /api/standings answers with - not left as empty arrays.

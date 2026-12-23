@@ -349,6 +349,14 @@ export async function fetchPitchLive({ matchId, key, fetchImpl = fetch, now = ()
   return body;
 }
 
+/** The live snapshot we already hold for a match, without asking the vendor for one. */
+export function peekPitchLive(matchId, { now = () => Date.now(), maxAgeMs = 3 * 60_000 } = {}) {
+  const held = liveSnapshots.get(String(matchId ?? '').trim());
+  if (!held) return null;
+  if (now() - held.at > maxAgeMs) return null;
+  return held.body;
+}
+
 async function pitchGet(path, { key, fetchImpl = fetch }) {
   const res = await fetchImpl(`${PITCH_BASE}${path}`, {
     headers: { 'X-API-KEY': key, accept: 'application/json' },
