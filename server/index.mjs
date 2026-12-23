@@ -341,7 +341,14 @@ async function fillCupCrests(body, cup) {
     // two letters apart on a name long enough that a coincidence is unlikely.
     const hit = known.find((k) => k.key === key)
       ?? known.find((k) => k.key.length >= 4 && (k.key.includes(key) || key.includes(k.key)))
-      ?? known.find((k) => k.key.length >= 5 && key.length >= 5 && editDistanceAtMost(k.key, key, 2));
+      ?? known.find((k) => k.key.length >= 5 && key.length >= 5 && editDistanceAtMost(k.key, key, 2))
+      // "السويس بتروجيت" is the club the league feed calls "بتروجت": the ground or
+      // the town is in front, and the club's own name is the last word of it.
+      ?? known.find((k) => {
+        const a = k.key.split(' ').at(-1) ?? '';
+        const b = key.split(' ').at(-1) ?? '';
+        return a.length >= 5 && b.length >= 5 && editDistanceAtMost(a, b, 2);
+      });
     if (hit) team.crestUrl = hit.crest;
   }
   return body;
