@@ -411,7 +411,52 @@ function withMonograms(body) {
   return added ? { ...body, monograms: added } : body;
 }
 
+/**
+ * A cup's fixtures, kept in the database.
+ *
+ * A cup body is a handful of ties that change at most once a round, and building it
+ * costs several vendor calls - which is why a cold day build after a restart could
+ * spend its whole budget on the cups and drop them, leaving the Egypt Cup reported as
+ * missing on a screen where it was there a minute before. The last good body answers
+ * instead, under the same freshness rule as a saved day: never when it could be
+ * showing a moving score as current.
+ */
+const CUP_STORE_PREFIX = 'cup:v1';
+const cupStoredAt = new Map();
+
+async function lastGoodCup(id) {
+  if (!stageStore) return null;
+  const row = await Promise.race([
+    stageStore.read(`${CUP_STORE_PREFIX}:${id}`),
+    sleep(1200).then(() => null),
+  ]).catch(() => null);
+  if (!row?.body) return null;
+  const builtAt = row.updatedAt ? Date.parse(row.updatedAt) : NaN;
+  const age = Date.now() - builtAt;
+  if (!snapshotUsable(row.body, age)) return null;
+  return { ...row.body, stale: true, ageSeconds: Math.round(age / 1000) };
+}
+
 async function cupLeagueBody(cup) {
+  try {
+    const body = await buildCupBody(cup);
+    // The day warmer rebuilds several dates every ten minutes and each build asks
+    // for every cup, so the same body is written again and again. One write per cup
+    // per five minutes is enough for a row that changes once a round.
+    const wrote = cupStoredAt.get(cup.id) ?? 0;
+    if (stageStore && Array.isArray(body?.matches) && Date.now() - wrote > 5 * 60_000) {
+      cupStoredAt.set(cup.id, Date.now());
+      Promise.resolve(stageStore.write(`${CUP_STORE_PREFIX}:${cup.id}`, body)).catch(() => {});
+    }
+    return body;
+  } catch (e) {
+    const saved = await lastGoodCup(cup.id).catch(() => null);
+    if (saved) return saved;
+    throw e;
+  }
+}
+
+async function buildCupBody(cup) {
   // A competition we carry without a source: it exists in the catalogue and says
   // plainly that it has no fixtures, which is the honest state for a cup whose
   // dates nobody has published. No empty rounds, no invented match.
