@@ -254,9 +254,23 @@ export function createDayCache({ ttlMs = 60_000, now = () => Date.now() } = {}) 
     const s = state.get(date);
     const t = now();
     if (s && !force && t - s.at < ttlMs) return { ...s.body, cached: true, stale: false };
+    // An expired day is answered with the day we already have, and rebuilt behind
+    // the request. The home screen is the first thing opened, and making it wait on
+    // a full assembly every minute is the difference between a screen that appears
+    // and one that loads. Only a date never built waits for its first build.
+    if (s && !force) {
+      if (!s.refreshing) {
+        s.refreshing = true;
+        Promise.resolve()
+          .then(loader)
+          .then((body) => state.set(date, { at: now(), body, refreshing: false }))
+          .catch(() => { s.refreshing = false; });
+      }
+      return { ...s.body, cached: true, stale: true };
+    }
     try {
       const body = await loader();
-      state.set(date, { at: t, body });
+      state.set(date, { at: t, body, refreshing: false });
       return { ...body, cached: false, stale: false };
     } catch (e) {
       if (s) return { ...s.body, cached: true, stale: true, error: String(e && e.message ? e.message : e) };

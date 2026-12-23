@@ -3908,34 +3908,74 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+/**
+ * One day, assembled from every competition the day list carries.
+ *
+ * Pulled out of the route so the warmer can build the same day the route serves -
+ * a day built by a different loader is a day the cache would replace on the first
+ * real request, which is the cold path all over again.
+ */
+async function buildDayBody({ date, tz }) {
+  const deadline = Date.now() + DAY_BUDGET_MS;
+  const partError = (id, provider, e) => ({ id, provider, name: L('', ''), country: L('', ''), matches: [], teams: {}, error: String(e?.message ?? e) });
+  const [arab, football, extra, cups] = await Promise.all([
+    withinBudget(arabParts({ date, tz }).catch((e) => [partError('arab', 'arab', e)]), deadline, [partError('arab', 'arab', 'timed out inside the day budget')]),
+    withinBudget(footballDataParts().catch((e) => [partError('football-data', 'football-data.org', e)]), deadline, [partError('football-data', 'football-data.org', 'timed out inside the day budget')]),
+    withinBudget(extraParts(), deadline, []),
+    withinBudget(cupParts({ date, tz }).catch(() => []), deadline, []),
+  ]);
+  const parts = [...arab, ...football, ...extra, ...cups];
+  const day = buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) });
+  // Every fixture the day list shows can be looked up on another provider when
+  // football-data refuses, carried ones included.
+  rememberDayFixtures(day);
+  // The tables are warmed once the day feed has had the gate to itself, so the
+  // first reader to open الترتيب does not pay the cold path.
+  warmStandings();
+  return {
+    ...day,
+    nextMatchday: nextMatchday({ date, tz, parts }),
+    cap: DAY_LEAGUE_CAP,
+  };
+}
+
+/** The dates a reader is most likely to open: today and the two after it. */
+function dayWarmDates(tz = DEFAULT_TZ, count = 3) {
+  const out = [];
+  const now = Date.now();
+  for (let i = 0; i < count; i += 1) {
+    // The date the app asks for is a Cairo calendar date, not UTC's.
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
+      .format(new Date(now + i * 24 * 60 * 60_000));
+    out.push(parts);
+  }
+  return out;
+}
+
+/**
+ * Build the days a reader is about to open, before they open them.
+ *
+ * The morning's first tap on اليوم is the one that cannot be answered from a cache
+ * nobody has filled yet. One day at a time and spaced out, because three day builds
+ * back to back is the burst that spends a rate-limited provider's minute.
+ */
+async function warmDayCache({ count = 3, gapMs = 20_000 } = {}) {
+  const dates = dayWarmDates(DEFAULT_TZ, count);
+  for (let i = 0; i < dates.length; i += 1) {
+    if (i > 0) await sleep(gapMs);
+    const date = dates[i];
+    try {
+      await dayCache.get(date, () => buildDayBody({ date, tz: DEFAULT_TZ }), { force: true });
+    } catch { /* a day that will not build costs nothing here */ }
+  }
+}
+
   if (url.pathname === '/api/day') {
     const date = url.searchParams.get('date') ?? new Date().toISOString().slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return send(400, { error: 'date must be YYYY-MM-DD' });
     const tz = url.searchParams.get('tz') ?? DEFAULT_TZ;
     try {
-      const body = await dayCache.get(date, async () => {
-        const deadline = Date.now() + DAY_BUDGET_MS;
-        const partError = (id, provider, e) => ({ id, provider, name: L('', ''), country: L('', ''), matches: [], teams: {}, error: String(e?.message ?? e) });
-        const [arab, football, extra, cups] = await Promise.all([
-          withinBudget(arabParts({ date, tz }).catch((e) => [partError('arab', 'arab', e)]), deadline, [partError('arab', 'arab', 'timed out inside the day budget')]),
-          withinBudget(footballDataParts().catch((e) => [partError('football-data', 'football-data.org', e)]), deadline, [partError('football-data', 'football-data.org', 'timed out inside the day budget')]),
-          withinBudget(extraParts(), deadline, []),
-          withinBudget(cupParts({ date, tz }).catch(() => []), deadline, []),
-        ]);
-        const parts = [...arab, ...football, ...extra, ...cups];
-        const day = buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) });
-        // Every fixture the day list shows can be looked up on another provider
-        // when football-data refuses, carried ones included.
-        rememberDayFixtures(day);
-        // The tables are warmed once the day feed has had the gate to itself, so
-        // the first reader to open الترتيب does not pay the cold path.
-        warmStandings();
-        return {
-          ...day,
-          nextMatchday: nextMatchday({ date, tz, parts }),
-          cap: DAY_LEAGUE_CAP,
-        };
-      }, { force: url.searchParams.get('force') === '1' });
+      const body = await dayCache.get(date, () => buildDayBody({ date, tz }), { force: url.searchParams.get('force') === '1' });
       return send(200, applyDisplayLabels(withMonograms(await overlayLive(body))));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
@@ -4400,6 +4440,11 @@ if (PITCH_KEY && stageStore) {
   setTimeout(() => { runEgyptAggregation().catch(() => {}); }, 20_000);
   setInterval(() => { runEgyptAggregation().catch(() => {}); }, 120_000);
 }
+
+// Today and the two days after it, built before anyone opens them. The first tap on
+// اليوم in the morning is the one a cache cannot answer yet; this fills it.
+setTimeout(() => { warmDayCache().catch(() => {}); }, 30_000);
+setInterval(() => { warmDayCache().catch(() => {}); }, 10 * 60_000);
 server.listen(PORT, () => {
   console.log(`vortex feed server on :${PORT} (vendor key ${KEY ? 'set' : 'NOT set'})`);
   // Behind the listen: the server answers immediately, the warm-up follows.
