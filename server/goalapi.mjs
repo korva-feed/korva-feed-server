@@ -26,6 +26,7 @@ import { normName } from './norm.mjs';
 import { AR_CLUBS } from './club-names.mjs';
 import { vendorSignal } from './timeout.mjs';
 import { rememberFdFixture } from './fd-hints.mjs';
+import { venueLabel } from './venues.mjs';
 
 export const GOAL_BASE = 'https://api.goal-api.com/v1';
 
@@ -262,7 +263,10 @@ export function mapLeague(leagueKey, fixtures, defOverride = null) {
       minute: status === 'live' ? liveMinute(f) : undefined,
       homeScore: hs, awayScore: as,
       round: L(f.matchRound ? `الجولة ${f.matchRound}` : '', f.matchRound ? `Matchday ${f.matchRound}` : ''),
-      venue: L(f.matchStadium ?? '', f.matchStadium ?? ''),
+      // The vendor sends the ground in English; the Arabic name comes from the venue
+      // table, and an unknown ground is left without one rather than printed in Latin
+      // inside an Arabic card.
+      venue: venueLabel(f.matchStadium ?? ''),
     });
     details[id] = { events: [], stats: null, lineups: null, h2h: [], ratings: [] };
 
