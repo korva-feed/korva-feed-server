@@ -138,8 +138,24 @@ export async function buildDataset({
     }
     const run = (async () => {
       const useGate = gateOptions ? (scope) => gate(scope, gateOptions) : gate;
-      const ms = await get(`/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`, key, fetchImpl, useGate, id);
-      const inputRows = (ms.matches ?? []).length;
+      const path = `/competitions/${code}/matches?dateFrom=${from}&dateTo=${to}`;
+      let ms = await get(path, key, fetchImpl, useGate, id);
+      let inputRows = (ms.matches ?? []).length;
+      // An empty window is answered 200 with no error, which is indistinguishable
+      // from a competition that does not play - and that is how all six big
+      // competitions went quiet at once with nothing in `errors`. The season the
+      // window belongs to is named explicitly and asked for once: when the vendor
+      // stops resolving "the current season" by itself, this is the request that
+      // still answers, and it costs nothing unless the first answer was empty.
+      if (!inputRows) {
+        const season = new Date(now).getUTCMonth() >= 6
+          ? new Date(now).getUTCFullYear()
+          : new Date(now).getUTCFullYear() - 1;
+        try {
+          const second = await get(`${path}&season=${season}`, key, fetchImpl, useGate, id);
+          if ((second.matches ?? []).length) { ms = second; inputRows = second.matches.length; }
+        } catch { /* the first answer stands */ }
+      }
       const slice = { teams: {}, matches: [], details: {} };
       for (const m of ms.matches ?? []) {
         const homeId = `${id}-${m.homeTeam.id}`;
