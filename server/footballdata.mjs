@@ -96,6 +96,30 @@ const competitionCache = new Map();
 const seasonRetryAt = new Map();
 /** competition id -> how many fixtures the last build carried for it. */
 const lastCounts = new Map();
+/**
+ * competition id -> the season the vendor says it is playing, as { start, end, at }.
+ *
+ * Without this, "the vendor gave us nothing" and "this league is between rounds" are
+ * the same answer. One request per competition per day answers it, and the window is
+ * compared with the fixtures window: inside the season, an empty answer is a fault;
+ * outside it, an empty answer is the truth.
+ */
+const seasonWindows = new Map();
+
+async function seasonWindow(id, code, key, fetchImpl, gate) {
+  const held = seasonWindows.get(id);
+  if (held && Date.now() - held.at < 24 * 60 * 60_000) return held;
+  try {
+    const res = await get(`/competitions/${code}`, key, fetchImpl, gate, id);
+    const cs = res?.currentSeason;
+    if (!cs?.startDate || !cs?.endDate) return null;
+    const row = { start: String(cs.startDate).slice(0, 10), end: String(cs.endDate).slice(0, 10), at: Date.now() };
+    seasonWindows.set(id, row);
+    return row;
+  } catch {
+    return null;
+  }
+}
 /** A request already in the air for this competition and window. */
 const competitionInflight = new Map();
 const competitionKey = (id, from, to) => `${id}|${from}|${to}`;
@@ -260,12 +284,23 @@ export async function buildDataset({
    * keep shouting about it.
    */
   const emptyWindow = [];
+  const today = new Date(now).toISOString().slice(0, 10);
   for (const id of Object.keys(CODES)) {
     const count = out.matches.filter((m) => m.leagueId === id).length;
     const before = lastCounts.get(id) ?? 0;
     if (count === 0 && before > 0) {
-      errors.push(`${id}: the vendor returned no fixtures for a window that held ${before}`);
-      emptyWindow.push({ id, before, now: 0, reason: 'vendor-returned-nothing' });
+      // Fixtures were here a minute ago and are gone now. The season decides whether
+      // that is a fault or the calendar: a league whose season has ended may empty
+      // out quietly, one that is mid-season may not.
+      const season = await seasonWindow(id, CODES[id], key, fetchImpl, gate).catch(() => null);
+      const outOfSeason = season && !(season.start <= today && today <= season.end);
+      if (!outOfSeason) {
+        errors.push(`${id}: the vendor returned no fixtures for a window that held ${before}`);
+        emptyWindow.push({
+          id, before, now: 0, reason: 'vendor-returned-nothing',
+          ...(season ? { season: `${season.start}..${season.end}` } : {}),
+        });
+      }
     }
     lastCounts.set(id, count);
   }
