@@ -438,21 +438,35 @@ async function lastGoodCup(id) {
 }
 
 async function cupLeagueBody(cup) {
+  // A cup is the slowest thing in a day build - several vendor calls for a handful of
+  // ties - and when the build runs out of budget the whole cup group is dropped, which
+  // is how the Egypt Cup came back "missing" on a screen where it had been a minute
+  // before. Three seconds is enough for a warm vendor; past that, the saved copy
+  // answers and the build finishes behind us.
+  const deadline = Date.now() + 3_000;
+  let body = null;
   try {
-    const body = await buildCupBody(cup);
-    // The day warmer rebuilds several dates every ten minutes and each build asks
-    // for every cup, so the same body is written again and again. One write per cup
-    // per five minutes is enough for a row that changes once a round.
+    body = await Promise.race([
+      buildCupBody(cup),
+      sleep(Math.max(0, deadline - Date.now())).then(() => null),
+    ]);
+  } catch (e) {
+    body = null;
+  }
+  if (!body) {
+    const saved = await lastGoodCup(cup.id).catch(() => null);
+    if (saved) return saved;
+    // Nothing saved and nothing built in time: take the slow path rather than answer
+    // nothing, because a cup that has never been read has no other source.
+    return buildCupBody(cup);
+  }
+  {
     const wrote = cupStoredAt.get(cup.id) ?? 0;
     if (stageStore && Array.isArray(body?.matches) && Date.now() - wrote > 5 * 60_000) {
       cupStoredAt.set(cup.id, Date.now());
       Promise.resolve(stageStore.write(`${CUP_STORE_PREFIX}:${cup.id}`, body)).catch(() => {});
     }
     return body;
-  } catch (e) {
-    const saved = await lastGoodCup(cup.id).catch(() => null);
-    if (saved) return saved;
-    throw e;
   }
 }
 
