@@ -1261,16 +1261,17 @@ async function buildDayBody({ date, tz }) {
     const saved = await stageStore?.read(`day:v1:${date}`).catch(() => null);
     const prev = saved?.body;
     const prevAt = saved?.updatedAt ? Date.parse(saved.updatedAt) : NaN;
-    const prevFresh = Number.isFinite(prevAt) && Date.now() - prevAt < 6 * 60 * 60_000;
+    // Thirty minutes, not hours: a day held back is a day going stale, and a provider that
+    // keeps refusing one competition must not freeze the whole list until midnight. After
+    // half an hour the fresh build wins, with its missing entry printed on the row.
+    const prevFresh = Number.isFinite(prevAt) && Date.now() - prevAt < 30 * 60_000;
     const worse = prevFresh
       && (body.missing?.length ?? 0) > (prev?.missing?.length ?? 0)
       && (body.matches?.length ?? 0) < (prev?.matches?.length ?? 0);
     if (worse) {
-      return {
-        ...prev,
-        carried: true,
-        notes: [...(prev?.notes ?? []), `rebuild lost ${(body.missing?.length ?? 0) - (prev?.missing?.length ?? 0)} competitions to the provider, kept the day built at ${saved.updatedAt}`],
-      };
+      const note = `rebuild lost ${(body.missing?.length ?? 0) - (prev?.missing?.length ?? 0)} competitions to the provider, kept the day built at ${saved.updatedAt}`;
+      const kept = [...(prev?.notes ?? []).filter((n) => !String(n).startsWith('rebuild lost'))].slice(-3);
+      return { ...prev, carried: true, notes: [...kept, note] };
     }
   } catch { /* a store read that fails costs the guard, not the day */ }
   return body;
