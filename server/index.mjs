@@ -1243,7 +1243,7 @@ async function buildDayBody({ date, tz }) {
   // The tables are warmed once the day feed has had the gate to itself, so the
   // first reader to open الترتيب does not pay the cold path.
   warmStandings();
-  return {
+  const body = {
     ...day,
     // What the day expected and could not load, named and explained, beside the raw
     // errors that stay for diagnosis.
@@ -1251,6 +1251,29 @@ async function buildDayBody({ date, tz }) {
     nextMatchday: nextMatchday({ date, tz, parts }),
     cap: DAY_LEAGUE_CAP,
   };
+  // A rebuild that lost competitions to a rate limit must not replace a day that had
+  // them. The provider's minute is spent by a burst - a forced read on top of the
+  // warmer, say - and the answer to that is to keep the fuller day we already built
+  // and try again on the next cycle, not to hand readers a shorter one for ten
+  // minutes. Only a body with more missing entries AND fewer matches is refused, and
+  // only while the one it would replace is from the same day and under six hours old.
+  try {
+    const saved = await stageStore?.read(`day:v1:${date}`).catch(() => null);
+    const prev = saved?.body;
+    const prevAt = saved?.updatedAt ? Date.parse(saved.updatedAt) : NaN;
+    const prevFresh = Number.isFinite(prevAt) && Date.now() - prevAt < 6 * 60 * 60_000;
+    const worse = prevFresh
+      && (body.missing?.length ?? 0) > (prev?.missing?.length ?? 0)
+      && (body.matches?.length ?? 0) < (prev?.matches?.length ?? 0);
+    if (worse) {
+      return {
+        ...prev,
+        carried: true,
+        notes: [...(prev?.notes ?? []), `rebuild lost ${(body.missing?.length ?? 0) - (prev?.missing?.length ?? 0)} competitions to the provider, kept the day built at ${saved.updatedAt}`],
+      };
+    }
+  } catch { /* a store read that fails costs the guard, not the day */ }
+  return body;
 }
 
 /** The dates a reader is most likely to open: today and the three after it. */
