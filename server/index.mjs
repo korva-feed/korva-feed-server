@@ -1161,7 +1161,18 @@ function fillKnownRounds(matches) {
 
 async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3, seed = true } = {}) {
   if (!Array.isArray(matches) || !matches.length || !PITCH_KEY) return matches;
-  const live = matches.filter((m) => m && m.status === 'live' && /^pa-/.test(String(m.id ?? '')));
+  // A row the fixture list already calls finished, with no score on it, is the one a
+  // reader notices: the vendor's list lags the whistle, so the status arrives before
+  // the result. Those are filled from the same snapshot, for a few hours after kick-off.
+  const needsScore = (m) => {
+    if (!m || !/^pa-/.test(String(m.id ?? ''))) return false;
+    if (m.status === 'live') return true;
+    if (m.status !== 'finished') return false;
+    if (m.homeScore !== null && m.homeScore !== undefined && m.awayScore !== null && m.awayScore !== undefined) return false;
+    const ko = Date.parse(m.kickoff ?? '');
+    return Number.isFinite(ko) && Date.now() - ko < 6 * 3600_000;
+  };
+  const live = matches.filter(needsScore);
   // A day with nothing in play still has rows worth learning a matchday for, so this
   // does not return early when the list is all scheduled: the seeding below runs
   // whether or not there is a live row to fill.
