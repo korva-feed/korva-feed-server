@@ -77,7 +77,7 @@ import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, f
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS, VENDOR_AR_FIX } from './club-names.mjs';
 import { normName } from './norm.mjs';
-import { matchContributions, addToTotals, toScorerRows, markNames, mergeOfficialNames } from './egypt-agg.mjs';
+import { matchContributions, addToTotals, toScorerRows, markNames, mergeOfficialNames, markUnconfirmedNames } from './egypt-agg.mjs';
 import { clubInfobox, clubInfoboxAr, articleTitleFor } from './wiki-infobox.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
@@ -1856,7 +1856,9 @@ async function egyptAggregatedScorers(official = []) {
   // they are what fans will check, and a difference is recorded rather than quietly
   // replaced.
   const differences = mergeOfficialNames(base, official);
-  const rows = markNames(base)
+  // An Arabic name from a nickname or a mismatched article is withheld, not shipped:
+  // the row goes back to its marked Latin form with the reason kept beside it.
+  const rows = markUnconfirmedNames(markNames(base))
     .sort((a, b) => b.goals - a.goals || b.assists - a.assists)
     .map((r, i) => ({ ...r, rank: i + 1 }));
   return {
@@ -2241,7 +2243,14 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
           arabicNames: aggregated.naming.arabic,
           latinNames: aggregated.naming.latin,
           ...(latinRows.length ? {
-            latinRows: latinRows.map((r) => ({ name: r.name.en, club: r.teamName?.ar ?? null, goals: r.goals })),
+            latinRows: latinRows.map((r) => ({
+              name: r.name.en,
+              club: r.teamName?.ar ?? null,
+              goals: r.goals,
+              // Why the name is Latin: nothing Arabic exists, or an Arabic spelling
+              // was found but could not be tied to this player at this club.
+              ...(r.nameLatinReason ? { reason: r.nameLatinReason } : {}),
+            })),
             note: L('الأسماء اللي بالإنجليزي دي لإن مفيش ليها اسم عربي متاح لحد دلوقتي', 'These names are in Latin because no Arabic spelling is available for them yet'),
           } : {}),
           ...(aggregated.differences.length ? { officialDifferences: aggregated.differences } : {}),
@@ -4777,7 +4786,7 @@ const server = http.createServer(async (req, res) => {
           rows: served.length,
           arabic: servedArabic,
           latin: served.length - servedArabic,
-          latinNames: served.filter((r) => r.nameScript === 'latin').map((r) => ({ name: r.name.en, club: r.teamName?.ar ?? null, goals: r.goals })),
+          latinNames: served.filter((r) => r.nameScript === 'latin').map((r) => ({ name: r.name.en, club: r.teamName?.ar ?? null, goals: r.goals, ...(r.nameLatinReason ? { reason: r.nameLatinReason } : {}) })),
         },
         // The rule the list is served under, and whether it passes: every row names its
         // club in Arabic and carries a name in some script, with a Latin name marked as

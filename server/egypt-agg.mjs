@@ -161,10 +161,48 @@ export function mergeOfficialNames(rows = [], official = []) {
     if (arabicText(row?.name?.ar) && !arabicText(agg.name?.ar)) {
       agg.name = { ...agg.name, ar: row.name.ar };
       agg.nameScript = 'ar';
+      agg.nameArSource = 'official';
       byName.set(key(row.name.ar), agg);
     }
     if (agg.goals !== row.goals) differences.push({ player: row?.name?.ar ?? row?.name?.en ?? '', official: row.goals, aggregated: agg.goals });
     agg.goals = row.goals;
   }
   return differences;
+}
+
+const tokens = (v) => String(v ?? '').trim().split(/\s+/).filter(Boolean);
+
+/**
+ * Whether an Arabic name we looked up can be served as that player's name.
+ *
+ * A single Latin word is a nickname - "Zizo", "Zico" - and a Wikipedia title lookup on
+ * a nickname lands on whichever person carries it, not on this player. An Arabic name
+ * much fuller than the Latin one is the same mistake in the other direction: the
+ * article belonged to someone else. Either way the row keeps its Latin name and is
+ * marked, because a wrong Arabic name on a scorer list is worse than an English one.
+ * Only an Arabic spelling an Arabic source gave for this player at this club - the
+ * official scorer page - is exempt.
+ */
+export function nameArabicTrustworthy(row) {
+  if (!arabicText(row?.name?.ar)) return false;
+  if (row?.nameArSource === 'official') return true;
+  const en = tokens(row?.name?.en);
+  const ar = tokens(row?.name?.ar);
+  if (en.length < 2) return false;
+  if (ar.length - en.length >= 2) return false;
+  return true;
+}
+
+/** Withhold an Arabic name that cannot be confirmed, keeping it beside the row. */
+export function markUnconfirmedNames(rows = []) {
+  return rows.map((r) => {
+    if (!arabicText(r?.name?.ar) || nameArabicTrustworthy(r)) return r;
+    return {
+      ...r,
+      name: { ar: null, en: r?.name?.en ?? r?.name?.ar ?? null },
+      nameScript: 'latin',
+      nameLatinReason: 'unconfirmed-arabic',
+      nameArUnconfirmed: r.name.ar,
+    };
+  });
 }
