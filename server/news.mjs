@@ -28,14 +28,37 @@ export const NEWS_SOURCE = { name: SOURCE, url: SOURCE_URL };
  * an Egyptian reader found his own league nowhere near the top of the tab. These are the
  * clubs and competitions that put an item first, matched on the headline and summary.
  */
-const EGYPT = [
-  'الأهلي', 'الزمالك', 'بيراميدز', 'المصري', 'الإسماعيلي', 'إسماعيلي', 'سموحة', 'طلائع الجيش',
-  'البنك الأهلي', 'مودرن سبورت', 'سيراميكا', 'إنبي', 'الاتحاد السكندري', 'غزل المحلة', 'وادي دجلة',
-  'الدوري المصري', 'كأس مصر', 'منتخب مصر', 'الفراعنة', 'حسام حسن', 'محمد صلاح', 'صلاح محسن',
+/**
+ * Egyptian clubs and competitions that cannot be anywhere else, and the bare names
+ * that are shared with Gulf clubs.
+ *
+ * The feed writes "الأهلي" for Al-Ahli of Jeddah as readily as for Al-Ahli of Cairo,
+ * and "الاتحاد" for Al-Ittihad of Jeddah as readily as for Al-Ittihad of Alexandria.
+ * Matching those alone put Saudi Super Cup coverage at the top of an Egyptian tab,
+ * which is worse than an empty lead: the reader is told a Saudi story is his own.
+ * So a bare shared name only counts when the item also carries an Egyptian anchor,
+ * and a Gulf marker anywhere disqualifies it unless an Egyptian-only club is named.
+ */
+const EGYPT_ONLY = [
+  'الزمالك', 'زمالك', 'بيراميدز', 'سموحة', 'الإسماعيلي', 'إسماعيلي', 'طلائع الجيش', 'البنك الأهلي',
+  'مودرن سبورت', 'سيراميكا', 'إنبي', 'الاتحاد السكندري', 'غزل المحلة', 'وادي دجلة', 'المصري البورسعيدي',
+  'الجونة', 'حرس الحدود', 'المقاولون العرب', 'بتروجت', 'فيوتشر', 'الداخلية', 'الدوري المصري',
+  'كأس مصر', 'منتخب مصر', 'الفراعنة', 'حسام حسن', 'محمد صلاح', 'الجبلاية', 'اتحاد الكرة المصري',
 ];
-const isEgyptian = (item) => {
+const EGYPT_CONTEXT = ['مصر', 'مصري', 'مصريين', 'مصرية', 'القاهرة', 'الإسكندرية'];
+const EGYPT_SHARED = ['الأهلي', 'الاتحاد', 'المصري'];
+/** Gulf markers: a shared club name next to one of these is not the Egyptian club. */
+const GULF = [
+  'السعودي', 'السعودية', 'روشن', 'الهلال', 'النصر', 'جدة', 'الرياض', 'مكة', 'أبها', 'الشباب',
+  'الأخضر', 'حمدالله', 'رونالدو', 'الإماراتي', 'القطري', 'الكويتي',
+];
+
+/** Whether an item is Egyptian football, on the headline, summary and category. */
+export const isEgyptian = (item) => {
   const text = `${item?.headline ?? ''} ${item?.summary ?? ''} ${item?.category ?? ''}`;
-  return EGYPT.some((w) => text.includes(w));
+  if (EGYPT_ONLY.some((w) => text.includes(w))) return true;
+  if (GULF.some((w) => text.includes(w))) return false;
+  return EGYPT_SHARED.some((w) => text.includes(w)) && EGYPT_CONTEXT.some((w) => text.includes(w));
 };
 
 const SPORT_CATEGORIES = new Set(['رياضة', 'رياضة عالمية', 'رياضة سعودية', 'رياضة عربية']);
