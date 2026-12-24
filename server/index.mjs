@@ -4365,8 +4365,33 @@ async function teamCard({ teamId, leagueId }) {
   return card;
 }
 
+/**
+ * What has knocked on this server, and when.
+ *
+ * The free instance is supposed to spin down after fifteen minutes without inbound
+ * traffic, and twice tonight it was still awake after forty minutes of silence from
+ * us - which means either something else is calling it (the app on a phone, another
+ * agent) or the platform is not spinning it down. The server logged no per-request
+ * line, so there was no way to tell. This keeps a count, the last few paths with
+ * their user agents and the last time anything arrived, and /health reports them.
+ * Nothing here is per-user: no addresses, no headers beyond the agent string.
+ */
+const inbound = { total: 0, lastAt: null, recent: [] };
+function noteInbound(url, req) {
+  inbound.total += 1;
+  inbound.lastAt = new Date().toISOString();
+  const entry = {
+    at: inbound.lastAt,
+    path: String(url.pathname ?? '/'),
+    agent: String(req?.headers?.['user-agent'] ?? '').slice(0, 80),
+  };
+  inbound.recent.unshift(entry);
+  if (inbound.recent.length > 12) inbound.recent.length = 12;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
+  noteInbound(url, req);
   // The web build is served from a different origin, so every answer carries the
   // CORS headers, and a preflight is answered here instead of falling through to
   // a route handler.
@@ -4451,6 +4476,10 @@ const server = http.createServer(async (req, res) => {
       feed: KEY ? 'configured' : 'missing FOOTBALL_DATA_KEY',
       pitchapi: PITCH_KEY ? 'configured' : 'missing PITCHAPI_KEY',
       goalapi: GOAL_KEY ? 'configured' : 'missing GOAL_API_KEY',
+      // Who has been knocking, so a service that never sleeps can be explained
+      // instead of guessed at.
+      inbound: { total: inbound.total, lastAt: inbound.lastAt, recent: inbound.recent.slice(0, 6) },
+      uptimeSeconds: Math.round(process.uptime()),
     });
   }
 
