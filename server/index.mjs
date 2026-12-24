@@ -1757,6 +1757,8 @@ const EGYPT_AGG_SEASON = () => new Date().getFullYear();
 const EGYPT_AGG_BATCH = 6;
 const EGYPT_AGG_GAP_MS = 5_000;
 let egyptAggRunning = false;
+/** The last Egyptian table this process built, so a slow rebuild never empties the tab. */
+let lastStanding = null;
 // The last reason a match could not be read, so the status route can say it.
 let lastEgyptAggError = null;
 
@@ -5064,11 +5066,17 @@ const server = http.createServer(async (req, res) => {
       standingsNow({ id: 'pa-egy', provider: '', vendorId: '', part: 'all', season: new Date().getFullYear(), force: false }).catch(() => null),
       sleep(6_000).then(() => null),
     ]);
-    const tableS = standing
-      ? tableSection(standing)
+    if (standing) lastStanding = { at: Date.now(), standing };
+    // A build slower than the wait is answered with the last one this process built,
+    // not with an empty table: the tab must not lose a table it had a minute ago
+    // because one call was slow. Only a process that has never built one says so.
+    const held = standing ?? (lastStanding && Date.now() - lastStanding.at < 30 * 60_000 ? lastStanding.standing : null);
+    const heldNote = standing || !held ? null : { ar: 'الجدول بيتحدّث دلوقتي، وده آخر واحد وصل', en: 'The table is being refreshed just now; this is the last one that arrived' };
+    const tableS = held
+      ? { ...tableSection(held), ...(heldNote ? { note: heldNote } : {}) }
       : { id: 'egy-table', kind: 'table', title: { ar: 'جدول الدوري', en: 'The table' }, count: 0, rows: [], note: { ar: 'الجدول بيتجهز دلوقتي، جرّب تاني بعد لحظة', en: 'The table is being prepared just now; try again in a moment' } };
-    const scorersS = standing
-      ? scorersSection(standing)
+    const scorersS = held
+      ? { ...scorersSection(held), ...(heldNote ? { note: scorersSection(held).note ?? heldNote } : {}) }
       : { id: 'egy-scorers', kind: 'scorers', title: { ar: 'الهدافين', en: 'Top scorers' }, count: 0, rows: [], note: { ar: 'الهدافين بيتجهزوا دلوقتي، جرّب تاني بعد لحظة', en: 'The scorers are being prepared just now; try again in a moment' } };
     const sections = [
       ...egyptSections({ today: todayBody, todayDate, yesterday: yBody, yesterdayDate: yDate, tz: DEFAULT_TZ }),
