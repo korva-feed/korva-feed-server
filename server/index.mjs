@@ -4768,7 +4768,7 @@ const server = http.createServer(async (req, res) => {
     const servedRows = markNames(toScorerRows(state.totals, { limit: 10 }));
     const storedOfficial = (await stageStore?.read(EGYPT_KEY).catch(() => null))?.body?.scorers ?? [];
     mergeOfficialNames(servedRows, storedOfficial);
-    const served = markNames(servedRows);
+    const served = markUnconfirmedNames(markNames(servedRows));
     const servedArabic = served.filter((r) => r.nameScript === 'ar').length;
     return send(200, {
       started: true,
