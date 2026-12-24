@@ -100,3 +100,62 @@ export function egyptSections({ today, todayDate, yesterday, yesterdayDate, tz =
 
   return out;
 }
+
+/**
+ * The table and the scorers, from the same standings build the league screen uses.
+ *
+ * The table is capped: a news tab is not the league screen, and twenty rows under
+ * two fixture lists buries the news. The cap says so in its own note, and the
+ * table's provenance (computed from the season's results) travels with it.
+ */
+export function tableSection(standing, { limit = 10 } = {}) {
+  const rows = (standing?.table ?? []).slice(0, limit).map((r) => {
+    const team = standing?.teams?.[r.teamId];
+    return {
+      position: (standing.table ?? []).indexOf(r) + 1,
+      teamId: r.teamId,
+      team: { ar: team?.name?.ar ?? '', en: team?.name?.en ?? '' },
+      played: r.played ?? null,
+      won: r.won ?? null,
+      drawn: r.drawn ?? null,
+      lost: r.lost ?? null,
+      goalsFor: r.gf ?? null,
+      goalsAgainst: r.ga ?? null,
+      points: r.points ?? null,
+      form: r.form ?? [],
+    };
+  });
+  const computed = standing?.notes?.tableComputed ?? null;
+  const note = rows.length
+    ? { ar: `أول ${rows.length} فرق${computed?.ar ? ` — ${computed.ar}` : ''}`, en: `Top ${rows.length}${computed?.en ? ` — ${computed.en}` : ''}` }
+    : (standing?.failedTable
+      ? { ar: 'مش قادرين نجيب الجدول دلوقتي، جرّب تاني بعد شوية', en: 'We could not read the table just now; try again shortly' }
+      : { ar: 'مفيش جدول منشور للدوري ده', en: 'No table is published for this league' });
+  return section('egy-table', 'table', 'جدول الدوري', 'The table', {
+    count: rows.length,
+    rows,
+    ...(standing?.tableSource ? { source: standing.tableSource } : {}),
+    note,
+  });
+}
+
+/** The scorers, capped the same way, with the source that answered. */
+export function scorersSection(standing, { limit = 5 } = {}) {
+  const rows = (standing?.scorers ?? []).slice(0, limit).map((s, i) => ({
+    position: i + 1,
+    playerId: s.playerId ?? null,
+    name: { ar: s.name?.ar ?? '', en: s.name?.en ?? '' },
+    team: { ar: s.teamName?.ar ?? '', en: s.teamName?.en ?? '' },
+    goals: s.goals ?? null,
+    photoUrl: s.photoUrl ?? null,
+  }));
+  const note = rows.length
+    ? null
+    : { ar: 'مش قادرين نجيب الهدافين دلوقتي، جرّب تاني بعد شوية', en: 'We could not read the scorers just now; try again shortly' };
+  return section('egy-scorers', 'scorers', 'الهدافين', 'Top scorers', {
+    count: rows.length,
+    rows,
+    ...(standing?.scorersSource ? { source: standing.scorersSource } : {}),
+    ...(note ? { note } : {}),
+  });
+}

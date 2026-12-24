@@ -95,7 +95,7 @@ import { espnCupBody, espnCupMatch } from './espncups.mjs';
 import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 import { buildStageIndex, stageLookup } from './stage-join.mjs';
 import { newsItems, NEWS_SOURCE } from './news.mjs';
-import { egyptSections } from './news-sections.mjs';
+import { egyptSections, tableSection, scorersSection } from './news-sections.mjs';
 import { positionLabel, nationalityLabel, positionFromText, nationalityFromName } from './player-labels.mjs';
 import { arabicPlayerName } from './player-ar-names.mjs';
 import { createStageStore } from './stage-store.mjs';
@@ -5035,8 +5035,23 @@ const server = http.createServer(async (req, res) => {
       .then((b) => applyDisplayLabels(withMonograms(b)))
       .catch(() => null);
     const [todayBody, yBody] = await Promise.all([dayFor(todayDate), dayFor(yDate)]);
+    // The table and the scorers come from the same build the league screen uses, so
+    // the tab and the league screen cannot disagree. A build that has not finished
+    // says it is being prepared rather than showing an empty table as "no table".
+    const standing = await Promise.race([
+      standingsNow({ id: 'pa-egy', provider: '', vendorId: '', part: 'all', season: new Date().getFullYear(), force: false }).catch(() => null),
+      sleep(6_000).then(() => null),
+    ]);
+    const tableS = standing
+      ? tableSection(standing)
+      : { id: 'egy-table', kind: 'table', title: { ar: 'جدول الدوري', en: 'The table' }, count: 0, rows: [], note: { ar: 'الجدول بيتجهز دلوقتي، جرّب تاني بعد لحظة', en: 'The table is being prepared just now; try again in a moment' } };
+    const scorersS = standing
+      ? scorersSection(standing)
+      : { id: 'egy-scorers', kind: 'scorers', title: { ar: 'الهدافين', en: 'Top scorers' }, count: 0, rows: [], note: { ar: 'الهدافين بيتجهزوا دلوقتي، جرّب تاني بعد لحظة', en: 'The scorers are being prepared just now; try again in a moment' } };
     const sections = [
       ...egyptSections({ today: todayBody, todayDate, yesterday: yBody, yesterdayDate: yDate, tz: DEFAULT_TZ }),
+      tableS,
+      scorersS,
       { id: 'arab-world', kind: 'news', title: { ar: 'العرب والعالم', en: 'Arab and world' }, count: items.length, source: NEWS_SOURCE },
     ];
     if (items.length) {
