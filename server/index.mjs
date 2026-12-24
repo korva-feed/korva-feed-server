@@ -4861,6 +4861,25 @@ const server = http.createServer(async (req, res) => {
       try {
         const body = await cupLeagueBody(cup);
         const rounds = body.rounds ?? [];
+        // A cup nobody publishes is not a cup that failed. The Egyptian and Saudi Super
+        // Cups have no source at all (provider "none"), and answering "try again shortly"
+        // sent a reader back to a page that would never change.
+        if (cup.provider === 'none') {
+          return send(200, applyDisplayLabels({
+            id, leagueId: cup.id, provider: cup.provider,
+            season: `${season}/${String((season + 1) % 100).padStart(2, '0')}`,
+            name: cup.name, country: cup.country,
+            logoUrl: cup.logoUrl ?? null,
+            table: [], scorers: [], teams: {},
+            tableSource: 'none', scorersSource: 'none', rounds: [],
+            notes: {
+              table: NO_CUP_TABLE,
+              rounds: L('مفيش مباريات منشورة للكأس ده دلوقتي', 'No fixtures are published for this cup yet'),
+            },
+            errors: [], cached: false, stale: false, noSource: true,
+            updatedAt: new Date().toISOString(),
+          }));
+        }
         if (!rounds.length && !(body.matches ?? []).length) {
           return send(503, {
             error: 'the cup could not be read just now, try again shortly',
