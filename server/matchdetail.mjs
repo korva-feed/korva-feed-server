@@ -1984,10 +1984,17 @@ export async function buildMatchDetail({
     fixture.minute = espnStatus.minute;
   }
 
-  // A vendor that refused or timed out left a hole in this body. It must never be
-  // stored: a cached failure turns "try again in a minute" into "these clubs never
-  // met". The route reads this flag.
-  const transient = base.notes.some((n) => /\b429\b|unavailable|timed out|timeout/i.test(String(n)));
+  // A refusal that left nothing to draw is transient, and it must never be stored: a
+  // cached failure turns "try again in a minute" into "these clubs never met". A body
+  // that carries its fixture, its timeline, its statistics or its line-ups is not
+  // transient, even when one optional section said "unavailable" - turning a good match
+  // page into "try again shortly" because the head-to-head failed is the wrong sentence,
+  // and it is one a reader saw on a Premier League fixture.
+  const hasCore = Boolean(base?.fixture)
+    || (base?.detail?.events ?? []).length > 0
+    || Boolean(base?.detail?.stats)
+    || Boolean(base?.detail?.lineups);
+  const transient = !hasCore;
 
   return {
     ...base,
