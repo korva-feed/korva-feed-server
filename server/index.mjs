@@ -95,6 +95,7 @@ import { espnCupBody, espnCupMatch } from './espncups.mjs';
 import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 import { buildStageIndex, stageLookup } from './stage-join.mjs';
 import { newsItems, NEWS_SOURCE } from './news.mjs';
+import { egyptSections } from './news-sections.mjs';
 import { positionLabel, nationalityLabel, positionFromText, nationalityFromName } from './player-labels.mjs';
 import { arabicPlayerName } from './player-ar-names.mjs';
 import { createStageStore } from './stage-store.mjs';
@@ -5023,9 +5024,24 @@ const server = http.createServer(async (req, res) => {
     // while we hold the last items that arrived. The answer says which source is missing
     // instead of leaving the reader to guess why the tab is thin.
     const items = await newsItems({ force: url.searchParams.get('force') === '1' }).catch(() => []);
+    // The Egyptian half of the tab is ours: today's fixtures and last night's
+    // results, read from the same day cache the day screen uses. Each is a
+    // section with its own note when it has nothing, so a missing section says
+    // why instead of drawing an empty box.
+    const todayDate = dayKey(new Date().toISOString(), DEFAULT_TZ);
+    const yDate = new Date(Date.parse(`${todayDate}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+    const dayFor = (date) => dayCache
+      .get(date, () => buildDayBody({ date, tz: DEFAULT_TZ }))
+      .then((b) => applyDisplayLabels(withMonograms(b)))
+      .catch(() => null);
+    const [todayBody, yBody] = await Promise.all([dayFor(todayDate), dayFor(yDate)]);
+    const sections = [
+      ...egyptSections({ today: todayBody, todayDate, yesterday: yBody, yesterdayDate: yDate, tz: DEFAULT_TZ }),
+      { id: 'arab-world', kind: 'news', title: { ar: 'العرب والعالم', en: 'Arab and world' }, count: items.length, source: NEWS_SOURCE },
+    ];
     if (items.length) {
       stageStore?.write('news:v1', { items, updatedAt: new Date().toISOString() }).catch(() => {});
-      return send(200, { count: items.length, items, sources: [NEWS_SOURCE], updatedAt: new Date().toISOString() });
+      return send(200, { count: items.length, items, sources: [NEWS_SOURCE], sections, updatedAt: new Date().toISOString() });
     }
     const stored = await stageStore?.read('news:v1').catch(() => null);
     const kept = stored?.body?.items ?? [];
@@ -5033,6 +5049,7 @@ const server = http.createServer(async (req, res) => {
       count: kept.length,
       items: kept,
       sources: [NEWS_SOURCE],
+      sections: sections.map((x) => (x.kind === 'news' ? { ...x, count: kept.length } : x)),
       ...(kept.length ? { stale: true, missingSources: [NEWS_SOURCE] } : { missingSources: [NEWS_SOURCE] }),
       note: L('مصدر الأخبار مش بيرد دلوقتي، ودي آخر الأخبار اللي وصلت', 'The news source is not answering just now; these are the last items that arrived'),
       updatedAt: stored?.body?.updatedAt ?? new Date().toISOString(),
