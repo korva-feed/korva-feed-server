@@ -4421,6 +4421,70 @@ function noteInbound(url, req) {
  * carry for that competition, so the page draws the fixtures we have and says where
  * they came from.
  */
+/**
+ * A club card from the days already built.
+ *
+ * The same refusal that hides a competition's fixtures hides the club page behind it: a
+ * Second Division A club opened "the club could not be read just now" while its next
+ * match was on the day screen. What the held days know - the club's name, its crest, its
+ * fixtures and the competition it plays in - is served; the table stays empty because we
+ * genuinely do not have it.
+ */
+function teamCardFromDays(teamId) {
+  const id = String(teamId ?? '');
+  if (!id) return null;
+  let team = null;
+  let leagueId = null;
+  const matches = [];
+  for (const entry of dayCache._state.values()) {
+    const body = entry?.body;
+    const found = body?.teams?.[id];
+    if (found && !team) team = found;
+    for (const m of body?.matches ?? []) {
+      if (m?.homeId !== id && m?.awayId !== id) continue;
+      if (matches.some((x) => x.id === m.id)) continue;
+      matches.push(m);
+      leagueId = leagueId ?? m.leagueId ?? null;
+    }
+  }
+  if (!team) return null;
+  const byKickoff = matches.slice().sort((a, b) => String(a.kickoff ?? '').localeCompare(String(b.kickoff ?? '')));
+  const now = Date.now();
+  const upcoming = byKickoff.filter((m) => Date.parse(m.kickoff ?? '') >= now);
+  const played = byKickoff.filter((m) => m.status === 'finished').reverse();
+  const opponentOf = (m) => (m.homeId === id ? m.awayId : m.homeId);
+  return {
+    team: {
+      id: team.id ?? id,
+      name: team.name ?? L('', ''),
+      crest: team.crestUrl ?? null,
+      leagueId,
+      leagueName: null,
+      country: L('', ''),
+    },
+    standing: null,
+    seasonStats: null,
+    club: null,
+    nextMatch: upcoming[0] ?? null,
+    upcoming: upcoming.slice(0, 5),
+    lastMatches: played.slice(0, 5).map((m) => ({
+      id: m.id,
+      kickoff: m.kickoff,
+      home: m.homeId === id,
+      opponentId: opponentOf(m),
+      homeScore: m.homeScore,
+      awayScore: m.awayScore,
+      status: m.status,
+    })),
+    competitions: [],
+    topScorers: [],
+    updatedAt: new Date().toISOString(),
+    source: 'day-cache',
+    stale: true,
+    notes: [L('الكارت ده من جدول اليوم اللي اتخزن قبل كده، والترتيب مش متاح دلوقتي', 'This card comes from the day already built, and the table is not available just now')],
+  };
+}
+
 function dayFixturesForLeague(leagueId) {
   const id = String(leagueId ?? '');
   if (!id) return null;
@@ -4902,6 +4966,10 @@ const server = http.createServer(async (req, res) => {
       // vendor refused is the wrong sentence.
       const body = await teamLeagueBody(leagueId).catch(() => null);
       if (!Object.keys(body?.teams ?? {}).length) {
+        // The competition could not be read, but the day may already carry this club and
+        // its fixtures: that is a card, not an error.
+        const fromDays = teamCardFromDays(teamId);
+        if (fromDays) return send(200, applyDisplayLabels(fromDays));
         return send(503, { error: 'the club could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 10 });
       }
       return send(404, { error: 'unknown team or competition' });
@@ -4911,6 +4979,8 @@ const server = http.createServer(async (req, res) => {
       // coming rather than showing nothing.
       const known = await teamIdentity(teamId, leagueId);
       if (!known) {
+        const fromDays = teamCardFromDays(teamId);
+        if (fromDays) return send(200, applyDisplayLabels(fromDays));
         return send(503, { error: 'the club could not be read just now, try again shortly', retryable: true, retryAfterSeconds: 10 });
       }
       return send(200, {
