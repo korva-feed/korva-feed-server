@@ -4667,7 +4667,11 @@ const server = http.createServer(async (req, res) => {
       // its own name for the competition, that is the name served - the Arabic one is
       // already right, and this only fills the English side.
       for (const l of leagues) {
-        const own = NAMES[l?.id] ?? FEED_TARGETS[l?.id]?.name ?? FEED_TARGETS[`pa-${l?.id}`]?.name;
+        // A catalogue row carries the vendor's id in `id` and this feed's id in
+        // `feedId`, so both are looked up: the name we already serve for a competition
+        // is keyed by the id the app opens it with.
+        const own = NAMES[l?.feedId] ?? NAMES[l?.id]
+          ?? FEED_TARGETS[l?.feedId]?.name ?? FEED_TARGETS[l?.id]?.name;
         if (!own) continue;
         const ar = (l.name?.ar ?? '') || own.ar;
         const en = (own.en && own.en !== (l.name?.en ?? '')) ? own.en : (l.name?.en ?? own.en);
