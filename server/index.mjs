@@ -3176,8 +3176,11 @@ async function liveOne(id) {
       // Only while it still has not started: a match the snapshot turned live is live,
       // and a live row marked delayed would be its own wrong claim.
       ...(resolved.delayed && status === 'upcoming' ? { delayed: true, scheduledKickoff: m.kickoff ?? m.time_utc ?? null } : {}),
-      homeScore: status === 'upcoming' ? null : numOrNull(liveSnap?.score_home ?? m.score_home),
-      awayScore: status === 'upcoming' ? null : numOrNull(liveSnap?.score_away ?? m.score_away),
+      // The detail adapter hands the match resource over in camelCase (scoreHome), the
+      // raw resource spells it score_home: reading only the snake_case left a finished
+      // live row with no score at all.
+      homeScore: status === 'upcoming' ? null : numOrNull(liveSnap?.score_home ?? m.score_home ?? m.scoreHome),
+      awayScore: status === 'upcoming' ? null : numOrNull(liveSnap?.score_away ?? m.score_away ?? m.scoreAway),
       ...(liveSnap ? {
         liveStatus: liveSnap.status ?? null,
         liveAgeSeconds: liveSnap.age_seconds ?? null,
