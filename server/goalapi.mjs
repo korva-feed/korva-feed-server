@@ -263,6 +263,14 @@ export function mapLeague(leagueKey, fixtures, defOverride = null) {
       minute: status === 'live' ? liveMinute(f) : undefined,
       homeScore: hs, awayScore: as,
       round: L(f.matchRound ? `الجولة ${f.matchRound}` : '', f.matchRound ? `Matchday ${f.matchRound}` : ''),
+      // The heading the app groups by, in the same words as `round`: a row that carries
+      // one and not the other is reported as named while the screen shows nothing under
+      // it. roundSort orders the rounds of one competition.
+      ...(() => {
+        const day = Number(f.matchRound);
+        if (!Number.isFinite(day) || day <= 0) return { roundName: null, roundSort: null };
+        return { roundName: L(`الجولة ${day}`, `Matchday ${day}`), roundSort: 100 + day };
+      })(),
       // The vendor sends the ground in English; the Arabic name comes from the venue
       // table, and an unknown ground is left without one rather than printed in Latin
       // inside an Arabic card.
