@@ -140,17 +140,24 @@ export function tableSection(standing, { limit = 10 } = {}) {
 }
 
 /** The scorers, capped the same way, with the source that answered. */
-export function scorersSection(standing, { limit = 5 } = {}) {
+export function scorersSection(standing, { limit = 10 } = {}) {
   const rows = (standing?.scorers ?? []).slice(0, limit).map((s, i) => ({
     position: i + 1,
     playerId: s.playerId ?? null,
-    name: { ar: s.name?.ar ?? '', en: s.name?.en ?? '' },
+    // The name and the script it is written in travel together: a row with no Arabic
+    // spelling keeps its Latin name and says so, so the screen never prints a blank.
+    name: { ar: s.name?.ar ?? null, en: s.name?.en ?? null },
+    nameScript: s.nameScript ?? (s.name?.ar ? 'ar' : 'latin'),
+    ...(s.nameLatinReason ? { nameLatinReason: s.nameLatinReason } : {}),
     team: { ar: s.teamName?.ar ?? '', en: s.teamName?.en ?? '' },
     goals: s.goals ?? null,
     photoUrl: s.photoUrl ?? null,
   }));
+  const latin = rows.filter((r) => r.nameScript === 'latin').length;
   const note = rows.length
-    ? null
+    ? (latin
+      ? { ar: 'الأسماء اللي بالإنجليزي دي لإن مفيش ليها اسم عربي متاح أو مش متأكدين منه', en: 'The names in Latin have no Arabic spelling available, or one we could not confirm' }
+      : null)
     : { ar: 'مش قادرين نجيب الهدافين دلوقتي، جرّب تاني بعد شوية', en: 'We could not read the scorers just now; try again shortly' };
   return section('egy-scorers', 'scorers', 'الهدافين', 'Top scorers', {
     count: rows.length,
