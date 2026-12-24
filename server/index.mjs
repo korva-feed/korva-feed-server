@@ -1265,7 +1265,9 @@ async function buildDayBody({ date, tz }) {
     // keeps refusing one competition must not freeze the whole list until midnight. After
     // half an hour the fresh build wins, with its missing entry printed on the row.
     const prevFresh = Number.isFinite(prevAt) && Date.now() - prevAt < 30 * 60_000;
-    const worse = prevFresh
+    // Once only: a day that was already held back is not held back again, so a provider
+    // that keeps refusing cannot keep the same body alive build after build.
+    const worse = prevFresh && !prev?.carried
       && (body.missing?.length ?? 0) > (prev?.missing?.length ?? 0)
       && (body.matches?.length ?? 0) < (prev?.matches?.length ?? 0);
     if (worse) {
