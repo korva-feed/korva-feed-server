@@ -3162,7 +3162,9 @@ async function liveOne(id) {
     });
     return {
       id, provider: 'pitchapi', leagueId: m.leagueId ?? '', status, minute, minuteComputed,
-      ...(resolved.delayed ? { delayed: true, scheduledKickoff: m.kickoff ?? m.time_utc ?? null } : {}),
+      // Only while it still has not started: a match the snapshot turned live is live,
+      // and a live row marked delayed would be its own wrong claim.
+      ...(resolved.delayed && status === 'upcoming' ? { delayed: true, scheduledKickoff: m.kickoff ?? m.time_utc ?? null } : {}),
       homeScore: status === 'upcoming' ? null : numOrNull(liveSnap?.score_home ?? m.score_home),
       awayScore: status === 'upcoming' ? null : numOrNull(liveSnap?.score_away ?? m.score_away),
       ...(liveSnap ? {
