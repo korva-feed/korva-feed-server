@@ -5125,6 +5125,13 @@ const server = http.createServer(async (req, res) => {
       // is a retryable error so the app tries again.
       if (body.transient) {
         if (hit) return send(200, applyDisplayLabels(withMonograms({ ...hit.body, stale: true, cached: true })));
+        // A page we built and stored earlier is better than "try again shortly" for a match
+        // the reader may have opened minutes ago: the body is kept in the database for
+        // exactly this case, when the vendor's minute has run out.
+        const savedBody = await stageStore?.read(`match:v1:${id}`).catch(() => null);
+        if (savedBody?.body) {
+          return send(200, applyDisplayLabels(withMonograms({ ...savedBody.body, stale: true, cached: true, storedAt: savedBody.updatedAt })));
+        }
         return send(429, {
           error: 'the source is busy just now, try again shortly',
           retryable: true,
@@ -5132,6 +5139,11 @@ const server = http.createServer(async (req, res) => {
         });
       }
       matchDetailCache.set(id, { at: Date.now(), body });
+      // Kept in the database, so a rate-limited minute later can still answer with the page
+      // we built. Only a body with something in it is stored.
+      if (body?.fixture || (body?.detail?.events ?? []).length) {
+        stageStore?.write(`match:v1:${id}`, body).catch(() => {});
+      }
       // What this match says about its own matchday heads its row in every list.
       rememberMatchday(id, body?.meta?.matchday ?? body?.fixture?.round ?? null);
       // The table tab costs the app no request at all: the match payload carries
@@ -5264,6 +5276,11 @@ async function warmFinishedDetails({ days = 2, cap = 20, dayGapMs = 70_000, gapM
       await fillFormationArabic(body);
       await fillEventsArabic(body);
       matchDetailCache.set(id, { at: Date.now(), body });
+      // Kept in the database, so a rate-limited minute later can still answer with the page
+      // we built. Only a body with something in it is stored.
+      if (body?.fixture || (body?.detail?.events ?? []).length) {
+        stageStore?.write(`match:v1:${id}`, body).catch(() => {});
+      }
       // What this match says about its own matchday heads its row in every list.
       rememberMatchday(id, body?.meta?.matchday ?? body?.fixture?.round ?? null);
       built += 1;
