@@ -63,17 +63,28 @@ export const isEgyptian = (item) => {
 
 const SPORT_CATEGORIES = new Set(['رياضة', 'رياضة عالمية', 'رياضة سعودية', 'رياضة عربية']);
 
-/** Words that make an item football and not another sport. */
-const FOOTBALL = [
-  'كرة القدم', 'كرة قدم', 'مباراة', 'مباريات', 'دوري', 'الدوري', 'فريق', 'فريقه', 'لاعب', 'لاعبين',
-  'هدف', 'أهداف', 'مرمى', 'منتخب', 'كأس', 'تشكيل', 'مدرب', 'انتقال', 'ملعب', 'ديربي', 'صعود',
-  'هبوط', 'الزمالك', 'الأهلي', 'الهلال', 'النصر', 'الاتحاد', 'ريال مدريد', 'برشلونة', 'ليفربول',
-  'مانشستر', 'يوفنتوس', 'ميلان', 'بايرن', 'باريس سان جيرمان', 'الدوري الإنجليزي', 'الدوري الإسباني',
-  'الدوري الإيطالي', 'الدوري الألماني', 'دوري أبطال', 'فيفا', 'يويفا', 'رونالدو', 'ميسي',
+/**
+ * Words that make an item football. A club, a competition, a goal or a coach is
+ * football on its own; "فريق" and "مباراة" are not, because they carry basketball
+ * and handball just as well, so they only count alongside a football word or
+ * another of their kind.
+ */
+const FOOTBALL_STRONG = [
+  'كرة القدم', 'كرة قدم', 'دوري', 'الدوري', 'كأس', 'منتخب', 'هدف', 'أهداف', 'مرمى', 'تشكيل',
+  'مدرب', 'انتقال', 'ملعب', 'ديربي', 'صعود', 'هبوط', 'الزمالك', 'الأهلي', 'الهلال', 'النصر',
+  'الاتحاد', 'ريال مدريد', 'برشلونة', 'ليفربول', 'مانشستر', 'يوفنتوس', 'ميلان', 'بايرن',
+  'باريس سان جيرمان', 'الدوري الإنجليزي', 'الدوري الإسباني', 'الدوري الإيطالي', 'الدوري الألماني',
+  'دوري أبطال', 'فيفا', 'يويفا', 'رونالدو', 'ميسي', 'مهاجم', 'حارس', 'وسط الميدان', 'ركلة',
 ];
+const FOOTBALL_GENERIC = ['فريق', 'فريقه', 'لاعب', 'لاعبين', 'مباراة', 'مباريات'];
 
 /** Sports this gate must not let through, so a miss is visible rather than silent. */
-const OTHER_SPORT = ['تنس', 'سلة', 'طائرة', 'ألعاب القوى', 'فورمولا', 'سباحة', 'ملاكمة', 'جولف', 'كريكت', 'يد'];
+const OTHER_SPORT = [
+  // "سلة" alone is inside "سلسلة", so basketball is caught by its full names.
+  'تنس', 'السلة', 'كرة السلة', 'دوري السلة', 'طائرة', 'ألعاب القوى', 'فورمولا', 'سباحة', 'ملاكمة', 'جولف', 'كريكت',
+  'كرة اليد', 'إن بي إيه', 'NBA', 'سلتيكس', 'بلاي أوف', 'أولمبياد', 'ماراثون', 'دراجات', 'شطرنج',
+  'كرة السلة', 'ريشة طائرة', 'تنس الطاولة',
+];
 
 let cache = { at: 0, items: [] };
 
@@ -104,12 +115,11 @@ export function bigImage(url) {
 
 export function isFootball({ category, headline, summary } = {}) {
   const text = `${headline ?? ''} ${summary ?? ''}`;
-  const hasFootball = FOOTBALL.some((w) => text.includes(w));
-  if (!hasFootball) return false;
-  // A tennis or motorsport piece that happens to name a football club is not
-  // football; the other sport's own word is what settles it.
-  const other = OTHER_SPORT.find((w) => text.includes(w));
-  return !other;
+  // Another sport's own word settles it: a basketball round-up that says "فريقه"
+  // is not football, however many football words its summary borrows.
+  if (OTHER_SPORT.some((w) => text.includes(w))) return false;
+  if (FOOTBALL_STRONG.some((w) => text.includes(w))) return true;
+  return FOOTBALL_GENERIC.filter((w) => text.includes(w)).length >= 2;
 }
 
 export function parseFeed(xml) {
