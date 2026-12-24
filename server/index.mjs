@@ -4753,6 +4753,14 @@ const server = http.createServer(async (req, res) => {
       .sort((a, b) => b.goals - a.goals || b.assists - a.assists)
       .slice(0, 40);
     const arabic = (v) => /[\u0600-\u06FF]/.test(String(v ?? ''));
+    // What the tab actually serves, not the raw totals: the official page's Arabic
+    // spelling is merged in at serve time, so a diagnostic that skipped that step
+    // would report seven Arabic names while the list served eight.
+    const servedRows = markNames(toScorerRows(state.totals, { limit: 10 }));
+    const storedOfficial = (await stageStore?.read(EGYPT_KEY).catch(() => null))?.body?.scorers ?? [];
+    mergeOfficialNames(servedRows, storedOfficial);
+    const served = markNames(servedRows);
+    const servedArabic = served.filter((r) => r.nameScript === 'ar').length;
     return send(200, {
       started: true,
       matchesDone: state.done?.length ?? 0,
@@ -4763,14 +4771,21 @@ const server = http.createServer(async (req, res) => {
         top: top.length,
         arabicNames: top.filter((p) => arabic(p.nameAr)).length,
         clubs: top.filter((p) => arabic(p.teamNameAr)).length,
-        top10Arabic: top.slice(0, 10).filter((p) => arabic(p.nameAr)).length,
+        top10Arabic: servedArabic,
+        top10ArabicBeforeOfficial: top.slice(0, 10).filter((p) => arabic(p.nameAr)).length,
+        served: {
+          rows: served.length,
+          arabic: servedArabic,
+          latin: served.length - servedArabic,
+          latinNames: served.filter((r) => r.nameScript === 'latin').map((r) => ({ name: r.name.en, club: r.teamName?.ar ?? null, goals: r.goals })),
+        },
         // The rule the list is served under, and whether it passes: every row names its
         // club in Arabic and carries a name in some script, with a Latin name marked as
         // Latin rather than written into the Arabic field.
         gate: {
           rule: 'every row names its club in Arabic and carries a name; a Latin name is marked nameScript=latin',
-          open: top.length >= 10 && top.slice(0, 10).every((p) => arabic(p.teamNameAr) && (p.nameAr || p.name)),
-          latinInTop10: top.slice(0, 10).filter((p) => !arabic(p.nameAr)).map((p) => p.name),
+          open: served.length >= 10 && served.every((r) => arabic(r?.teamName?.ar) && (r?.name?.ar || r?.name?.en)),
+          latinInTop10: served.filter((r) => r.nameScript === 'latin').map((r) => r.name.en),
         },
         top10: top.slice(0, 10).map((p, i) => ({
           rank: i + 1, nameAr: p.nameAr ?? null, nameEn: p.name ?? null, goals: p.goals ?? 0, club: p.teamNameAr ?? null,
