@@ -1235,6 +1235,17 @@ async function buildDayBody({ date, tz }) {
   ]);
   const parts = [...arab, ...football, ...extra, ...cups];
   const day = buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) });
+  // A kick-off the provider has not started, past its scheduled time, is delayed and
+  // says so: the list must not count down to a time that has already gone, and a
+  // delayed Egyptian kick-off is ordinary, not an error.
+  const nowMs = Date.now();
+  for (const m of day.matches ?? []) {
+    const k = Date.parse(m.kickoff ?? '');
+    if (String(m.status ?? '').toLowerCase() === 'upcoming' && Number.isFinite(k) && nowMs - k > 5 * 60_000) {
+      m.delayed = true;
+      m.scheduledKickoff = m.kickoff ?? null;
+    }
+  }
   // A list that shows a live badge must show the score beside it.
   await fillLiveScores(day.matches).catch(() => day.matches);
   fillKnownRounds(day.matches);
@@ -3140,6 +3151,10 @@ async function liveOne(id) {
       const kickoff = m.kickoff ?? m.time_utc ?? null;
       setTimeout(() => refreshAfterFinish({ id, kickoff }), 0);
     } else if (liveSnap?.status === 'started') status = 'live';
+    // The snapshot is the authority both ways: a clock that guessed "live" off the
+    // scheduled time goes back to not started when the vendor says it has not begun.
+    else if (status === 'live' && resolved.statusSource === 'clock' && liveSnap
+      && /not[_-]?started|schedul|pre[_-]?match|timed/i.test(String(liveSnap.status ?? ''))) status = 'upcoming';
     const { minute, minuteComputed } = minuteFor({
       vendorMinute: liveSnap?.clock?.minute ?? m.minute,
       kickoff: m.kickoff ?? m.time_utc,
@@ -3147,6 +3162,7 @@ async function liveOne(id) {
     });
     return {
       id, provider: 'pitchapi', leagueId: m.leagueId ?? '', status, minute, minuteComputed,
+      ...(resolved.delayed ? { delayed: true, scheduledKickoff: m.kickoff ?? m.time_utc ?? null } : {}),
       homeScore: status === 'upcoming' ? null : numOrNull(liveSnap?.score_home ?? m.score_home),
       awayScore: status === 'upcoming' ? null : numOrNull(liveSnap?.score_away ?? m.score_away),
       ...(liveSnap ? {

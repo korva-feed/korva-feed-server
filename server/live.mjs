@@ -209,11 +209,22 @@ export function resolveStatus({ vendorStatus = null, kickoff = null, now = Date.
     return { status: 'upcoming', statusSource: 'vendor', cancelled: true };
   }
   const t = Date.parse(kickoff ?? '');
-  if (!Number.isFinite(t)) return { status: UPCOMING_WORDS.has(word) || !word ? 'upcoming' : 'upcoming', statusSource: 'vendor' };
+  if (!Number.isFinite(t)) return { status: 'upcoming', statusSource: 'vendor' };
   const elapsed = now - t;
+  // The vendor says the match has not started. Past the scheduled time that is a late
+  // kick-off, not a live match: the Egyptian league starts late often, and a clock that
+  // invents a whistle puts "live, 42'" on a match nobody has kicked off. The row keeps
+  // its status and says it is delayed, and the live snapshot still overrules this the
+  // moment the vendor reports it started.
+  if (UPCOMING_WORDS.has(word)) {
+    return elapsed > 5 * 60_000
+      ? { status: 'upcoming', delayed: true, statusSource: 'vendor' }
+      : { status: 'upcoming', statusSource: 'vendor' };
+  }
+  // No status word at all: the clock is the only thing there is, and the answer says so.
   if (elapsed > 3 * 60 * 60_000) return { status: 'finished', statusSource: 'clock' };
   if (elapsed > 3 * 60_000) return { status: 'live', statusSource: 'clock' };
-  return { status: 'upcoming', statusSource: 'vendor' };
+  return { status: 'upcoming', statusSource: 'clock' };
 }
 
 /**

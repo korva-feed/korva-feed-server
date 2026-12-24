@@ -1283,6 +1283,9 @@ export async function buildMatchDetail({
           // that the fixtures resource still called "upcoming" into a finished one.
           if (liveSnap?.status === 'finished') { status = 'finished'; statusSource = 'vendor-live'; }
           else if (liveSnap?.status === 'started') { status = 'live'; statusSource = 'vendor-live'; }
+          // The snapshot overrules a clock guess the other way too.
+          else if (status === 'live' && statusSource === 'clock' && liveSnap
+            && /not[_-]?started|schedul|pre[_-]?match|timed/i.test(String(liveSnap.status ?? ''))) { status = 'upcoming'; statusSource = 'vendor-live'; }
         }
         // The fixture and its two clubs, in the app's own shape, so a deep link
         // to a match the loaded day feed does not carry still has a match to
