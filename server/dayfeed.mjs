@@ -27,7 +27,11 @@ export const DEFAULT_TZ = 'Africa/Cairo';
  * provider league ids used by the app (egy/ksa for the Arab feed, pl/pd/sa/bl1/
  * fl1/cl for football-data.org).
  */
-export const DAY_ORDER = ['egy', 'ksa', 'pl', 'pd', 'sa', 'bl1', 'fl1', 'cl'];
+// Egypt first, then the Egyptian cups, then Saudi Arabia: an Egyptian reader opening
+// اليوم should find his own league and his own cup above another country's league. The
+// cup used to sit below the Saudi league because it was not in this order at all, and a
+// competition outside the order ranks behind every one inside it.
+export const DAY_ORDER = ['egy', 'egy-cup', 'egy-super-cup', 'ksa', 'pl', 'pd', 'sa', 'bl1', 'fl1', 'cl'];
 
 /**
  * Within "everything else", the countries he follows come before the rest, so
