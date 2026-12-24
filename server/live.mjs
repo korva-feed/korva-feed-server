@@ -107,7 +107,20 @@ export function createLiveHub({ fetchOne, now = () => Date.now(), ...options } =
 
   async function refresh(e) {
     try {
-      const body = await fetchOne(e.id);
+      const raw = await fetchOne(e.id);
+      const prev = e.body;
+      // A snapshot that goes empty, or back to "not started", while we have already
+      // seen this match in play is the vendor losing the thread - not the match being
+      // unplayed. The last state stands, marked with the time it was true, so a screen
+      // can say "last update 19:18" instead of claiming the match never began.
+      const regressed = prev
+        && (prev.status === 'live' || prev.status === 'ht' || prev.status === 'finished')
+        && (!raw || raw.status === 'upcoming')
+        && !raw?.cancelled
+        && (raw?.liveStale || raw?.liveAgeSeconds == null);
+      const body = regressed
+        ? { ...prev, staleSince: prev.staleSince ?? now(), liveStale: true, degraded: true }
+        : raw;
       e.at = now();
       e.body = body;
       e.error = null;
