@@ -4662,6 +4662,17 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/leagues') {
     try {
       const leagues = applyDisplayLabels({ leagues: await catalogueCache.get({ force: url.searchParams.get('force') === '1' }) }).leagues;
+      // The vendor calls the Egyptian league "Premier League", the same English name as
+      // the English one, so a picker showed two rows with one name. Where this feed has
+      // its own name for the competition, that is the name served - the Arabic one is
+      // already right, and this only fills the English side.
+      for (const l of leagues) {
+        const own = NAMES[l?.id] ?? FEED_TARGETS[l?.id]?.name ?? FEED_TARGETS[`pa-${l?.id}`]?.name;
+        if (!own) continue;
+        const ar = (l.name?.ar ?? '') || own.ar;
+        const en = (own.en && own.en !== (l.name?.en ?? '')) ? own.en : (l.name?.en ?? own.en);
+        l.name = L(ar, en);
+      }
       return send(200, { count: leagues.length, leagues });
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
