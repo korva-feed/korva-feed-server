@@ -18,6 +18,25 @@ const FEED = 'https://aawsat.com/feed';
 const SOURCE = 'الشرق الأوسط';
 const SOURCE_URL = 'https://aawsat.com';
 const CACHE_MS = 10 * 60_000;
+/** The publisher this tab reads, named so a missing source can be said out loud. */
+export const NEWS_SOURCE = { name: SOURCE, url: SOURCE_URL };
+
+/**
+ * What makes an item Egyptian.
+ *
+ * The feed's own categories are Saudi, Arab and world sport: it has no Egyptian one, so
+ * an Egyptian reader found his own league nowhere near the top of the tab. These are the
+ * clubs and competitions that put an item first, matched on the headline and summary.
+ */
+const EGYPT = [
+  'الأهلي', 'الزمالك', 'بيراميدز', 'المصري', 'الإسماعيلي', 'إسماعيلي', 'سموحة', 'طلائع الجيش',
+  'البنك الأهلي', 'مودرن سبورت', 'سيراميكا', 'إنبي', 'الاتحاد السكندري', 'غزل المحلة', 'وادي دجلة',
+  'الدوري المصري', 'كأس مصر', 'منتخب مصر', 'الفراعنة', 'حسام حسن', 'محمد صلاح', 'صلاح محسن',
+];
+const isEgyptian = (item) => {
+  const text = `${item?.headline ?? ''} ${item?.summary ?? ''} ${item?.category ?? ''}`;
+  return EGYPT.some((w) => text.includes(w));
+};
 
 const SPORT_CATEGORIES = new Set(['رياضة', 'رياضة عالمية', 'رياضة سعودية', 'رياضة عربية']);
 
@@ -116,7 +135,10 @@ export async function newsItems({ fetchImpl = fetch, now = Date.now(), force = f
     const items = all
       .filter((i) => SPORT_CATEGORIES.has(i.category))
       .filter(isFootball)
-      .sort((a, b) => Date.parse(b.published_at ?? 0) - Date.parse(a.published_at ?? 0))
+      // Egyptian first, newest first inside each group: the tab opens on Egyptian
+      // football, and the rest of the Arab and world coverage follows it.
+      .sort((a, b) => (Number(isEgyptian(b)) - Number(isEgyptian(a)))
+        || (Date.parse(b.published_at ?? 0) - Date.parse(a.published_at ?? 0)))
       .slice(0, 60);
     cache = { at: now, items };
     return items;

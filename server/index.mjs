@@ -94,7 +94,7 @@ import { roundFields } from './rounds.mjs';
 import { espnCupBody, espnCupMatch } from './espncups.mjs';
 import { koorayoumCupBody, koorayoumCupMatch } from './koorayoum.mjs';
 import { buildStageIndex, stageLookup } from './stage-join.mjs';
-import { newsItems } from './news.mjs';
+import { newsItems, NEWS_SOURCE } from './news.mjs';
 import { positionLabel, nationalityLabel, positionFromText, nationalityFromName } from './player-labels.mjs';
 import { arabicPlayerName } from './player-ar-names.mjs';
 import { createStageStore } from './stage-store.mjs';
@@ -5019,9 +5019,24 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/news') {
-    // A dead feed is an empty tab, never an error page.
+    // A dead feed is an empty tab, never an error page - and never an empty one either
+    // while we hold the last items that arrived. The answer says which source is missing
+    // instead of leaving the reader to guess why the tab is thin.
     const items = await newsItems({ force: url.searchParams.get('force') === '1' }).catch(() => []);
-    return send(200, { count: items.length, items, updatedAt: new Date().toISOString() });
+    if (items.length) {
+      stageStore?.write('news:v1', { items, updatedAt: new Date().toISOString() }).catch(() => {});
+      return send(200, { count: items.length, items, sources: [NEWS_SOURCE], updatedAt: new Date().toISOString() });
+    }
+    const stored = await stageStore?.read('news:v1').catch(() => null);
+    const kept = stored?.body?.items ?? [];
+    return send(200, {
+      count: kept.length,
+      items: kept,
+      sources: [NEWS_SOURCE],
+      ...(kept.length ? { stale: true, missingSources: [NEWS_SOURCE] } : { missingSources: [NEWS_SOURCE] }),
+      note: L('مصدر الأخبار مش بيرد دلوقتي، ودي آخر الأخبار اللي وصلت', 'The news source is not answering just now; these are the last items that arrived'),
+      updatedAt: stored?.body?.updatedAt ?? new Date().toISOString(),
+    });
   }
 
   if (url.pathname === '/api/player') {
