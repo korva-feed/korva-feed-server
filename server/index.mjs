@@ -5064,19 +5064,26 @@ const server = http.createServer(async (req, res) => {
     // says it is being prepared rather than showing an empty table as "no table".
     const standing = await Promise.race([
       standingsNow({ id: 'pa-egy', provider: '', vendorId: '', part: 'all', season: new Date().getFullYear(), force: false }).catch(() => null),
-      sleep(6_000).then(() => null),
+      sleep(8_000).then(() => null),
     ]);
-    if (standing) lastStanding = { at: Date.now(), standing };
-    // A build slower than the wait is answered with the last one this process built,
-    // not with an empty table: the tab must not lose a table it had a minute ago
-    // because one call was slow. Only a process that has never built one says so.
-    const held = standing ?? (lastStanding && Date.now() - lastStanding.at < 30 * 60_000 ? lastStanding.standing : null);
-    const heldNote = standing || !held ? null : { ar: 'الجدول بيتحدّث دلوقتي، وده آخر واحد وصل', en: 'The table is being refreshed just now; this is the last one that arrived' };
-    const tableS = held
-      ? { ...tableSection(held), ...(heldNote ? { note: heldNote } : {}) }
+    // The tab must not lose a table it had an hour ago because one build was slow.
+    // The last good sections are kept in this process and in Postgres, and a slow
+    // build is answered with them under a sentence saying they are being refreshed.
+    if (standing?.table?.length) {
+      lastStanding = { at: Date.now(), table: tableSection(standing), scorers: scorersSection(standing) };
+      Promise.resolve(stageStore?.write('news:sections:v1', { ...lastStanding })).catch(() => {});
+    }
+    let held = lastStanding;
+    if (!held) {
+      const saved = await stageStore?.read('news:sections:v1').catch(() => null);
+      if (saved?.body?.table?.rows?.length) held = saved.body;
+    }
+    const refreshing = { ar: 'بيتحدّث دلوقتي، وده آخر واحد وصل', en: 'Being refreshed just now; this is the last one that arrived' };
+    const tableS = held?.table
+      ? { ...held.table, ...(standing?.table?.length ? {} : { note: { ...(held.table.note ?? {}), ...refreshing } }) }
       : { id: 'egy-table', kind: 'table', title: { ar: 'جدول الدوري', en: 'The table' }, count: 0, rows: [], note: { ar: 'الجدول بيتجهز دلوقتي، جرّب تاني بعد لحظة', en: 'The table is being prepared just now; try again in a moment' } };
-    const scorersS = held
-      ? { ...scorersSection(held), ...(heldNote ? { note: scorersSection(held).note ?? heldNote } : {}) }
+    const scorersS = held?.scorers
+      ? { ...held.scorers, ...(standing?.table?.length ? {} : { note: { ...(held.scorers.note ?? {}), ...refreshing } }) }
       : { id: 'egy-scorers', kind: 'scorers', title: { ar: 'الهدافين', en: 'Top scorers' }, count: 0, rows: [], note: { ar: 'الهدافين بيتجهزوا دلوقتي، جرّب تاني بعد لحظة', en: 'The scorers are being prepared just now; try again in a moment' } };
     const sections = [
       ...egyptSections({ today: todayBody, todayDate, yesterday: yBody, yesterdayDate: yDate, tz: DEFAULT_TZ }),
