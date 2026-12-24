@@ -12,6 +12,8 @@
  */
 
 /** The stat values inside one player's line, by the feed's stable inner key. */
+import { normName } from './norm.mjs';
+
 export function playerStats(line) {
   const out = {};
   const walk = (node) => {
@@ -102,4 +104,67 @@ export function toScorerRows(totals, { limit = 30 } = {}) {
       rank: i + 1,
       photoUrl: null,
     }));
+}
+
+const arabicText = (v) => /[\u0600-\u06FF]/.test(String(v ?? ''));
+
+/**
+ * Say which script each name is in.
+ *
+ * A row with no Arabic spelling must not put the vendor's Latin name in the Arabic
+ * field: the app would render it as an Arabic name and a reader would meet an
+ * English word in an Arabic list with nothing saying why. The Latin name stays in
+ * `name.en` and the row is marked, so the app can print it as it is.
+ */
+export function markNames(rows = []) {
+  return rows.map((r) => {
+    const ar = arabicText(r?.name?.ar) ? r.name.ar : null;
+    return { ...r, name: { ar, en: r?.name?.en ?? (ar ? null : r?.name?.ar ?? null) }, nameScript: ar ? 'ar' : 'latin' };
+  });
+}
+
+/**
+ * Take the official page's Arabic spelling where it names the same player.
+ *
+ * The two sources never meet on a string for most Egyptians: the official page writes
+ * محمود ممدوح and the vendor writes Mahmoud Mamdouh. Where the club and the goal count
+ * agree and exactly one candidate fits, that is the same player and his Arabic spelling
+ * is taken from the official list. Two candidates is no match, and the row is left as it
+ * was rather than guessed at.
+ */
+export function mergeOfficialNames(rows = [], official = []) {
+  const differences = [];
+  const key = (v) => normName(String(v ?? ''));
+  const clubOf = (r) => String(r?.teamId ?? '').replace(/^pa-egy-/, '') || key(r?.teamName?.ar);
+  const byName = new Map();
+  for (const r of rows) {
+    for (const said of [r?.name?.ar, r?.name?.en]) {
+      const k = said ? key(said) : '';
+      if (k) byName.set(k, r);
+    }
+  }
+  for (const row of official) {
+    let agg = [row?.name?.ar, row?.name?.en].map((said) => (said ? byName.get(key(said)) : null)).find(Boolean) ?? null;
+    if (!agg) {
+      // Same club, by id where both sides carry one and by name otherwise, and the
+      // same goal count. Exactly one candidate or no match at all.
+      const want = String(row?.teamId ?? '').replace(/^pa-egy-/, '');
+      const sameClub = (r) => {
+        const have = String(r?.teamId ?? '').replace(/^pa-egy-/, '');
+        if (want && have) return want === have;
+        return key(r?.teamName?.ar) === key(row?.teamName?.ar);
+      };
+      const cands = rows.filter((r) => sameClub(r) && r.goals === row.goals);
+      if (cands.length === 1) agg = cands[0];
+    }
+    if (!agg) continue;
+    if (arabicText(row?.name?.ar) && !arabicText(agg.name?.ar)) {
+      agg.name = { ...agg.name, ar: row.name.ar };
+      agg.nameScript = 'ar';
+      byName.set(key(row.name.ar), agg);
+    }
+    if (agg.goals !== row.goals) differences.push({ player: row?.name?.ar ?? row?.name?.en ?? '', official: row.goals, aggregated: agg.goals });
+    agg.goals = row.goals;
+  }
+  return differences;
 }

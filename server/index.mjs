@@ -77,7 +77,7 @@ import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, f
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { AR_CLUBS, VENDOR_AR_FIX } from './club-names.mjs';
 import { normName } from './norm.mjs';
-import { matchContributions, addToTotals, toScorerRows } from './egypt-agg.mjs';
+import { matchContributions, addToTotals, toScorerRows, markNames, mergeOfficialNames } from './egypt-agg.mjs';
 import { clubInfobox, clubInfoboxAr, articleTitleFor } from './wiki-infobox.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
@@ -1842,45 +1842,32 @@ async function egyptAggregatedScorers(official = []) {
   const state = await readEgyptAgg();
   if (!state?.totals || !state?.expected) return null;
   if ((state.done?.length ?? 0) < state.expected) return null;
-  const rows = toScorerRows(state.totals, { limit: 30 });
-  if (!rows.length) return null;
-  // A summed table is only better than the official four when a reader can read it:
-  // Arabic names and the club each player plays for. Until the vendor's Latin player
-  // names are named in Arabic and the club is on every row, this list is not served
-  // at all - thirty Latin rows with no clubs read worse than four Arabic ones, and
-  // the official list stands in with its partial note.
-  // What the list has to clear to be served: every row names its club in Arabic, every
-  // player who has an Arabic name uses it, and the top twenty all read Arabic. A Latin
-  // name in the tail is how an Arabic app behaves when no Arabic name exists anywhere;
-  // an Egyptian scorer near the top reading Latin while the official list spells him in
-  // Arabic is not.
+  const base = markNames(toScorerRows(state.totals, { limit: 10 }));
+  if (!base.length) return null;
+  // What the list has to clear to be served: every row names its club in Arabic, and
+  // every row carries a name in some script. A Latin name is allowed when the row says
+  // so - nameScript: 'latin' - so the app prints it as Latin rather than passing an
+  // English word off as Arabic; a wrong Arabic name would be the failure, so nothing
+  // here is transliterated.
   const arabicText = (v) => /[\u0600-\u06FF]/.test(String(v ?? ''));
-  if (!rows.every((r) => arabicText(r?.teamName?.ar))) return null;
-  if (!rows.slice(0, 10).every((r) => arabicText(r?.name?.ar))) return null;
-  // Where the official list names a player, its number is the one fans will check:
-  // it wins, and a difference is recorded rather than quietly replaced.
-  const differences = [];
-  // Both spellings of every row are keys: a source that names the player in Latin and
-  // one that names him in Arabic still land on the same row when either matches.
-  const byName = new Map();
-  for (const r of rows) {
-    for (const said of [r?.name?.ar, r?.name?.en]) {
-      const key = said ? normName(said) : '';
-      if (key) byName.set(key, r);
-    }
-  }
-  for (const row of official) {
-    const agg = [row?.name?.ar, row?.name?.en]
-      .map((said) => (said ? byName.get(normName(said)) : null))
-      .find(Boolean) ?? null;
-    if (!agg) continue;
-    if (agg.goals !== row.goals) differences.push({ player: row.name.ar, official: row.goals, aggregated: agg.goals });
-    agg.goals = row.goals;
-  }
+  if (!base.every((r) => arabicText(r?.teamName?.ar))) return null;
+  if (!base.every((r) => r?.name?.ar || r?.name?.en)) return null;
+  // Where the official page names a player, its Arabic spelling and its number win:
+  // they are what fans will check, and a difference is recorded rather than quietly
+  // replaced.
+  const differences = mergeOfficialNames(base, official);
+  const rows = markNames(base)
+    .sort((a, b) => b.goals - a.goals || b.assists - a.assists)
+    .map((r, i) => ({ ...r, rank: i + 1 }));
   return {
-    rows: rows.sort((a, b) => b.goals - a.goals || b.assists - a.assists).map((r, i) => ({ ...r, rank: i + 1 })),
+    rows,
     matches: state.expected,
     differences,
+    naming: {
+      arabic: rows.filter((r) => r.nameScript === 'ar').length,
+      latin: rows.filter((r) => r.nameScript === 'latin').length,
+      latinNames: rows.filter((r) => r.nameScript === 'latin').map((r) => r.name.en),
+    },
   };
 }
 
@@ -2243,16 +2230,19 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
         out.scorers = aggregated.rows;
         out.scorersSource = 'own-aggregation';
         out.failedScorers = false;
-        // A player further down with no Arabic name anywhere keeps the Latin one, and
-        // the payload says so in a sentence the screen can print rather than leaving a
-        // reader to wonder why the list changes script halfway.
-        const latinTail = aggregated.rows.slice(10).some((r) => !/[\u0600-\u06FF]/.test(String(r?.name?.ar ?? '')));
+        // A player with no Arabic name anywhere keeps the Latin one, and the row says
+        // which script it is in, so the screen prints it as Latin instead of passing an
+        // English word off as Arabic. The payload also carries the sentence to print.
+        const latinRows = aggregated.rows.filter((r) => r.nameScript === 'latin');
         out.notes.scorersSource = {
           source: 'korva aggregation of PitchAPI match player stats',
           matches: aggregated.matches,
-          ...(latinTail ? {
-            latinTail: true,
-            note: L('بعض الأسماء في آخر القايمة بالإنجليزي لأن مفيش اسم عربي متاح ليهم', 'Some names further down are in Latin because no Arabic name is available for those players'),
+          rows: aggregated.rows.length,
+          arabicNames: aggregated.naming.arabic,
+          latinNames: aggregated.naming.latin,
+          ...(latinRows.length ? {
+            latinRows: latinRows.map((r) => ({ name: r.name.en, club: r.teamName?.ar ?? null, goals: r.goals })),
+            note: L('الأسماء اللي بالإنجليزي دي لإن مفيش ليها اسم عربي متاح لحد دلوقتي', 'These names are in Latin because no Arabic spelling is available for them yet'),
           } : {}),
           ...(aggregated.differences.length ? { officialDifferences: aggregated.differences } : {}),
         };
@@ -4774,6 +4764,14 @@ const server = http.createServer(async (req, res) => {
         arabicNames: top.filter((p) => arabic(p.nameAr)).length,
         clubs: top.filter((p) => arabic(p.teamNameAr)).length,
         top10Arabic: top.slice(0, 10).filter((p) => arabic(p.nameAr)).length,
+        // The rule the list is served under, and whether it passes: every row names its
+        // club in Arabic and carries a name in some script, with a Latin name marked as
+        // Latin rather than written into the Arabic field.
+        gate: {
+          rule: 'every row names its club in Arabic and carries a name; a Latin name is marked nameScript=latin',
+          open: top.length >= 10 && top.slice(0, 10).every((p) => arabic(p.teamNameAr) && (p.nameAr || p.name)),
+          latinInTop10: top.slice(0, 10).filter((p) => !arabic(p.nameAr)).map((p) => p.name),
+        },
         top10: top.slice(0, 10).map((p, i) => ({
           rank: i + 1, nameAr: p.nameAr ?? null, nameEn: p.name ?? null, goals: p.goals ?? 0, club: p.teamNameAr ?? null,
         })),
