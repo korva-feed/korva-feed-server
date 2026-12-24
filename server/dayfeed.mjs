@@ -169,6 +169,78 @@ export function buildDay({
     });
   }
 
+  // One fixture, drawn once.
+  //
+  // A tie can arrive from two sources - the cup's own feed and a league feed that also
+  // carries the cup - and the day then drew the same match twice, once with Arabic club
+  // names and once with Latin ones, so a name comparison missed it. Two rows are the
+  // same fixture when they start within ten minutes of each other and each club matches
+  // by name in either language. The row that carries a round heading, and then one whose
+  // clubs have crests, is the one kept.
+  const fold = (v) => String(v ?? '')
+    .normalize('NFKD')
+    .replace(/[\u064B-\u0652\u0640]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z\u0621-\u064A0-9]+/g, ' ')
+    .trim()
+    .replace(/^ال/, '');
+  const namesOf = (id) => {
+    const t = teams[id] ?? {};
+    return [t.name?.ar, t.name?.en].map(fold).filter(Boolean);
+  };
+  const sameClub = (a, b) => {
+    const x = namesOf(a);
+    const y = namesOf(b);
+    return x.some((n) => y.some((m) => n === m || (n.length >= 4 && m.length >= 4 && (n.includes(m) || m.includes(n)))));
+  };
+  const scoreOf = (m) => (m?.round?.ar ? 2 : 0)
+    + ((teams[m?.homeId]?.crestUrl || teams[m?.awayId]?.crestUrl) ? 1 : 0);
+  let deduped = 0;
+  const keptGlobal = new Set();
+  for (const comp of competitions) {
+    const kept = [];
+    for (const m of comp.matches) {
+      if (keptGlobal.has(m)) continue;
+      const ko = Date.parse(m?.kickoff ?? '');
+      const twin = [...keptGlobal].find((other) => other !== m
+        && Number.isFinite(ko)
+        && Math.abs(Date.parse(other?.kickoff ?? '') - ko) <= 10 * 60_000
+        && ((sameClub(other.homeId, m.homeId) && sameClub(other.awayId, m.awayId))
+          || (sameClub(other.homeId, m.awayId) && sameClub(other.awayId, m.homeId))));
+      if (twin) {
+        // Drop the weaker of the two: when this row is the better one, the earlier row
+        // leaves the day entirely and this one takes its place; otherwise this row is the
+        // one that leaves.
+        deduped += 1;
+        if (scoreOf(m) > scoreOf(twin)) {
+          // This row is the better one: the earlier row leaves the day and this one takes
+          // its place in its own competition.
+          const at = matches.indexOf(twin);
+          if (at >= 0) matches.splice(at, 1);
+          const holder = competitions.find((c) => c.matches.includes(twin));
+          if (holder) holder.matches = holder.matches.filter((x) => x !== twin);
+          keptGlobal.delete(twin);
+          kept.push(m);
+          keptGlobal.add(m);
+        } else {
+          // The earlier row stands, so this one leaves the day entirely.
+          const atSelf = matches.indexOf(m);
+          if (atSelf >= 0) matches.splice(atSelf, 1);
+        }
+        continue;
+      }
+      kept.push(m);
+      keptGlobal.add(m);
+    }
+    comp.matches = kept;
+  }
+  // The counts follow what each competition actually keeps, including a competition that
+  // lost its only fixture to a twin in another feed.
+  for (const comp of competitions) {
+    comp.count = comp.matches.length;
+    comp.live = comp.matches.filter((x) => x.status === 'live' || x.status === 'ht').length;
+  }
+
   competitions.sort((a, b) => {
     const r = rankOf(a.id, a.name, priority) - rankOf(b.id, b.name, priority);
     if (r !== 0) return r;
@@ -182,6 +254,7 @@ export function buildDay({
   const counts = {
     competitions: competitions.length,
     matches: matches.length,
+    ...(deduped ? { deduped } : {}),
     live: competitions.reduce((s, c) => s + c.live, 0),
     // How many competitions the caller asked about, so the app can say "12 of 76
     // competitions covered" instead of implying the day is complete.
