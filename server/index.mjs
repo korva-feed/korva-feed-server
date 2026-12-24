@@ -4412,6 +4412,30 @@ function noteInbound(url, req) {
   if (inbound.recent.length > 12) inbound.recent.length = 12;
 }
 
+/**
+ * A competition's fixtures, from a day this service already built.
+ *
+ * GOAL API answers 429 for a competition the day feed has already listed, so tapping
+ * the competition chip on a Second Division A match opened a "try again shortly" page
+ * for fixtures we were serving a minute earlier. This collects what the held days
+ * carry for that competition, so the page draws the fixtures we have and says where
+ * they came from.
+ */
+function dayFixturesForLeague(leagueId) {
+  const id = String(leagueId ?? '');
+  if (!id) return null;
+  let best = null;
+  for (const entry of dayCache._state.values()) {
+    const body = entry?.body;
+    const matches = (body?.matches ?? []).filter((m) => m?.leagueId === id);
+    if (!matches.length) continue;
+    if (!best || matches.length > best.matches.length) {
+      best = { matches, teams: body.teams ?? {}, competition: matches[0]?.competition ?? null };
+    }
+  }
+  return best;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   noteInbound(url, req);
@@ -4625,6 +4649,27 @@ const server = http.createServer(async (req, res) => {
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       if (hit) return send(200, { ...hit.body, stale: true });
+      // Fixtures we have already served are better than an error page for a
+      // competition the day list is showing right now.
+      const held = dayFixturesForLeague(rawId);
+      if (held) {
+        return send(200, applyDisplayLabels(withMonograms({
+          leagues: [{
+            id: rawId, name: held.competition ?? L('', rawId), country: L('', ''),
+            short: '', color: '#121722', colorAlt: '#B7FF3C', freeFeed: true,
+          }],
+          teams: held.teams,
+          matches: held.matches,
+          details: {},
+          standings: { [rawId]: [] },
+          scorers: { [rawId]: [] },
+          players: {}, news: [],
+          updatedAt: new Date().toISOString(),
+          source: 'day-cache',
+          stale: true,
+          notes: [L('القايمة دي من جدول اليوم اللي اتخزن قبل كده، مش من المزوّد دلوقتي', 'These fixtures come from the day already built, not from the provider just now')],
+        })));
+      }
       // A rate limit is not an answer about the competition. Telling a reader that
       // the competition does not exist because the vendor's minute ran out is the
       // wrong sentence, and it is the one an Egyptian second-division screen got.
