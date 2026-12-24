@@ -69,7 +69,9 @@ export function egyptSections({ today, todayDate, yesterday, yesterdayDate, tz =
   const out = [];
 
   const fixtures = (today?.matches ?? []).filter(isEgyptianMatch).map((m) => matchRow(m, today?.teams, tz)).sort(sortByKickoff);
-  const todayUnread = !today || (today.missing && (today.matches ?? []).length === 0);
+  // A day with nothing on is not a day we could not read. The body says how many
+  // competitions it asked; only a body that never got that far is unreadable.
+  const todayUnread = !today || !(today.counts?.asked > 0);
   out.push(section('egy-fixtures', 'fixtures', 'مباريات النهاردة', "Today's matches", {
     date: todayDate,
     count: fixtures.length,
@@ -86,7 +88,7 @@ export function egyptSections({ today, todayDate, yesterday, yesterdayDate, tz =
     .filter((m) => String(m.status ?? '').toLowerCase() === 'finished' || (m.homeScore !== null && m.homeScore !== undefined))
     .map((m) => matchRow(m, yesterday?.teams, tz))
     .sort(sortByKickoff);
-  const yUnread = !yesterday || (yesterday.missing && (yesterday.matches ?? []).length === 0);
+  const yUnread = !yesterday || !(yesterday.counts?.asked > 0);
   out.push(section('egy-results', 'results', 'نتايج إمبارح', "Yesterday's results", {
     date: yesterdayDate,
     count: results.length,
