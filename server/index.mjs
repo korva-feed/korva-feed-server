@@ -3024,6 +3024,23 @@ async function espnLiveSnapshot(id) {
  * within the last three hours, takes its status, score and minute from the same
  * ESPN path the match page reads.
  */
+/**
+ * A row that has since started or finished is not delayed.
+ *
+ * The delayed flag is set while a day is assembled, from the provider's own word; a live
+ * overlay can then turn that row into a live one, and a live row marked delayed is its
+ * own wrong claim.
+ */
+function clearDelayed(body) {
+  for (const m of body?.matches ?? []) {
+    if (m && m.delayed && String(m.status ?? '').toLowerCase() !== 'upcoming') {
+      delete m.delayed;
+      delete m.scheduledKickoff;
+    }
+  }
+  return body;
+}
+
 async function overlayLive(body) {
   const matches = Array.isArray(body?.matches) ? body.matches : [];
   const nowMs = Date.now();
@@ -4845,7 +4862,7 @@ const server = http.createServer(async (req, res) => {
     const tz = url.searchParams.get('tz') ?? DEFAULT_TZ;
     try {
       const body = await dayCache.get(date, () => buildDayBody({ date, tz }), { force: url.searchParams.get('force') === '1' });
-      return send(200, applyDisplayLabels(withMonograms(await overlayLive(body))));
+      return send(200, clearDelayed(applyDisplayLabels(withMonograms(await overlayLive(body)))));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
     }
