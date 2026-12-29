@@ -71,6 +71,7 @@ import { arabicNameFromWikipedia, arabicNamesFromWikipedia, cleanArabicName } fr
 import { fetchFilgoalEgyptScorers } from './filgoal.mjs';
 import { fetchYallaKoraEgyptScorers } from './yallakora.mjs';
 import { applyClubColours } from './club-colours.mjs';
+import { withScript } from './player-names-ar.mjs';
 import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagues, leagueNameAr } from './catalogue.mjs';
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, snapshotUsable, DEFAULT_TZ } from './dayfeed.mjs';
 import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches, fetchTeamProfile, fetchPerson, fetchPersonMatches } from './footballdata.mjs';
@@ -3523,7 +3524,7 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
         if (pitchAr) persistPlayerArabicNames();
       }
     }
-    out.player.name = pitchAr ? { ar: pitchAr, en: pitchName.en } : pitchName;
+    out.player.name = withScript(pitchAr ? { ar: pitchAr, en: pitchName.en } : pitchName);
     const position = pick(raw, ['position', 'position_name', 'positionName', 'role'])
       ?? positionLabel(pick(raw, ['position_id', 'positionId']));
     if (position) out.player.position = localized(position);

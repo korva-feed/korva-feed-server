@@ -210,6 +210,21 @@ export function mapPitchStats(raw) {
  * vocabulary we cannot see, and `positionId` is passed through raw beside it so
  * nothing depends on the grouping being right.
  */
+/** The four bands in the two languages the app draws. */
+const ROLE_WORDS = {
+  gk: { ar: 'حراسة المرمى', en: 'Goalkeeper' },
+  def: { ar: 'خط الدفاع', en: 'Defender' },
+  mid: { ar: 'خط الوسط', en: 'Midfielder' },
+  fwd: { ar: 'الهجوم', en: 'Forward' },
+};
+const AR_ROLE = Object.fromEntries(Object.entries(ROLE_WORDS).map(([k, v]) => [k, v.ar]));
+
+/** A position id as the app draws it, or null for an id the bands do not cover. */
+export function positionNameFor(positionId) {
+  const group = positionGroup(positionId);
+  return group ? { ...ROLE_WORDS[group] } : null;
+}
+
 export function positionGroup(positionId) {
   const id = num(positionId);
   if (id === null) return null;
@@ -225,9 +240,11 @@ export function mapPitchSide(side, which) {
     playerId: p?.player_id ?? '',
     number: num(p?.shirt_number) ?? null,
     name: L(p?.name ?? '', p?.name ?? ''),
-    // The vendor's own code, and the group it falls in. `position` stays the
-    // empty string it has always been so nothing that reads it changes.
-    position: '',
+    // The vendor's own code, the band it falls in, and that band in Arabic. The
+    // vendor's ids carry no finer meaning than the four bands, so a squad row says
+    // "خط الدفاع" rather than inventing "ظهير أيمن" from an id we cannot read.
+    position: AR_ROLE[positionGroup(p?.position_id)] ?? '',
+    positionName: positionNameFor(p?.position_id),
     positionId: num(p?.position_id) ?? null,
     role: positionGroup(p?.position_id),
     // Where the vendor places the player on its own pitch, 0..1 from its own

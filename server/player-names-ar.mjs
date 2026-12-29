@@ -34,10 +34,23 @@ export function arabicPlayerName(playerId) {
   return table().get(String(playerId)) ?? null;
 }
 
+const ARABIC = /[\u0600-\u06FF]/;
+
+/**
+ * Say which script a name is in, so a screen draws a Latin name deliberately instead
+ * of it looking like a failure. `ar` empty and `script: 'latin'` is a decision; a name
+ * that is simply Latin with no marker reads as something that did not load.
+ */
+export function withScript(name) {
+  if (!name) return name;
+  return { ...name, script: ARABIC.test(String(name.ar ?? '')) ? 'arabic' : 'latin' };
+}
+
 /** Set the ar half of a {ar, en} name when the table knows this player. */
 function applyTo(player, playerId) {
   const ar = arabicPlayerName(playerId);
-  if (ar && player?.name) player.name = { ...player.name, ar };
+  if (!player?.name) return;
+  player.name = withScript(ar ? { ...player.name, ar } : player.name);
 }
 
 /** Lineups and the timeline, in place. */
@@ -48,7 +61,7 @@ export function applyArabicPlayerNames({ lineups, events }) {
   for (const e of events ?? []) {
     if (e?.playerId && e.player) {
       const ar = arabicPlayerName(e.playerId);
-      if (ar) e.player = { ...e.player, ar };
+      e.player = withScript(ar ? { ...e.player, ar } : e.player);
     }
   }
 }
