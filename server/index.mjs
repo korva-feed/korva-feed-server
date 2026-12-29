@@ -3492,7 +3492,8 @@ async function fillLineupArabic(body) {
   if (!lineups.length) return body;
   const unknown = [];
   for (const side of lineups) {
-    for (const p of [...(side.starters ?? []), ...(side.bench ?? [])]) {
+    // A coach's name is the same gap as a player's, and there are only two per match.
+    for (const p of [...(side.starters ?? []), ...(side.bench ?? []), ...(side.coach ? [side.coach] : [])]) {
       if (!p?.name || p.name.ar) continue;
       const en = String(p.name.en ?? '').trim();
       if (!en) continue;

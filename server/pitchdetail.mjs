@@ -244,9 +244,22 @@ export function positionGroup(positionId) {
   return 'fwd';
 }
 
+/**
+ * A substitute's position, which the vendor does not actually send.
+ *
+ * Bench rows arrive with position_id 0, 1, 2, 3 - the slot on the bench, not a place on
+ * the pitch - and those ids land inside the keeper band, so every substitute was drawn
+ * as a ninth goalkeeper. Nothing below the first real band id is a position, so a bench
+ * row keeps its number and its name and says nothing about where it plays.
+ */
+const MIN_REAL_POSITION_ID = 10;
+
 export function mapPitchSide(side, which) {
   if (!side || side.confirmed !== true) return null;
-  const players = (list) => (list ?? []).map((p) => ({
+  const players = (list, isBench = false) => (list ?? []).map((p) => {
+    const rawId = num(p?.position_id);
+    const positionId = isBench && !(rawId !== null && rawId >= MIN_REAL_POSITION_ID) ? null : rawId;
+    return {
     playerId: p?.player_id ?? '',
     number: num(p?.shirt_number) ?? null,
     // The vendor sends one string, and for most Egyptian squads it is Latin in both
@@ -257,10 +270,10 @@ export function mapPitchSide(side, which) {
     // The vendor's own code, the band it falls in, and that band in Arabic. The
     // vendor's ids carry no finer meaning than the four bands, so a squad row says
     // "خط الدفاع" rather than inventing "ظهير أيمن" from an id we cannot read.
-    position: AR_ROLE[positionGroup(p?.position_id)] ?? '',
-    positionName: positionNameFor(p?.position_id),
-    positionId: num(p?.position_id) ?? null,
-    role: positionGroup(p?.position_id),
+    position: AR_ROLE[positionGroup(positionId)] ?? null,
+    positionName: positionNameFor(positionId),
+    positionId,
+    role: positionGroup(positionId),
     // Where the vendor places the player on its own pitch, 0..1 from its own
     // goal line, so the app can draw the shape instead of inferring one.
     x: typeof p?.pitch_x === 'number' ? p.pitch_x : null,
@@ -277,7 +290,8 @@ export function mapPitchSide(side, which) {
       }
       : {}),
     ...(p?.is_captain ? { captain: true } : {}),
-  })).filter((p) => p.playerId);
+    };
+  }).filter((p) => p.playerId);
   const starters = players(side.starters);
   if (starters.length !== 11) return null;
   return {
@@ -287,8 +301,10 @@ export function mapPitchSide(side, which) {
     // it from the section. Only confirmed sheets reach here.
     confirmed: true,
     starters,
-    bench: players(side.subs),
-    ...(side.coach?.name ? { coach: L(side.coach.name, side.coach.name) } : {}),
+    bench: players(side.subs, true),
+    // A coach's name comes Latin from the vendor, like most players' names, so it takes
+    // the same two-slot shape and the same marker.
+    ...(side.coach?.name ? { coach: { ...vendorName(side.coach.name) } } : {}),
     // Said plainly for the app: this sheet can be drawn on a pitch, because
     // every starter came with the vendor's coordinates.
     placed: starters.every((p) => p.x !== null && p.y !== null),
