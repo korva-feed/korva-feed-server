@@ -109,6 +109,30 @@ export function toScorerRows(totals, { limit = 30 } = {}) {
 const arabicText = (v) => /[\u0600-\u06FF]/.test(String(v ?? ''));
 
 /**
+ * Clubs the league's own scorer list names differently from our team record.
+ *
+ * The list and our fixtures come from different services, and two of the twenty clubs
+ * are spelled differently in each. The alias only ever recognises the same club while
+ * matching a name; it never replaces the name the rest of the app prints. Both entries
+ * were checked against the two lists, not guessed from a resemblance.
+ */
+export const LEAGUE_CLUB_ALIASES = {
+  'الشرقية إنبي': ['إنبي'],
+  'القناة': ['أولمبيك القناة'],
+};
+
+/** The club a name belongs to, with the league's spelling as the canonical key. */
+export function canonicalClub(name) {
+  const k = normName(String(name ?? ''));
+  if (!k) return '';
+  for (const [league, ours] of Object.entries(LEAGUE_CLUB_ALIASES)) {
+    const lk = normName(league);
+    if (k === lk || ours.some((o) => k === normName(o))) return lk;
+  }
+  return k;
+}
+
+/**
  * Say which script each name is in.
  *
  * A row with no Arabic spelling must not put the vendor's Latin name in the Arabic
@@ -135,7 +159,17 @@ export function markNames(rows = []) {
 export function mergeOfficialNames(rows = [], official = []) {
   const differences = [];
   const key = (v) => normName(String(v ?? ''));
-  const clubOf = (r) => String(r?.teamId ?? '').replace(/^pa-egy-/, '') || key(r?.teamName?.ar);
+  const idOf = (r) => String(r?.teamId ?? '').replace(/^pa-egy-/, '');
+  // The official list and our summed one need not share a club id space - the league
+  // numbers clubs its own way - so a club is the same club when both sides carry an id
+  // and they agree, and otherwise when the Arabic name agrees.
+  const sameClub = (a, b) => {
+    const ia = idOf(a);
+    const ib = idOf(b);
+    if (ia && ib && ia === ib) return true;
+    const na = canonicalClub(a?.teamName?.ar);
+    return Boolean(na) && na === canonicalClub(b?.teamName?.ar);
+  };
   const byName = new Map();
   for (const r of rows) {
     for (const said of [r?.name?.ar, r?.name?.en]) {
@@ -146,16 +180,13 @@ export function mergeOfficialNames(rows = [], official = []) {
   for (const row of official) {
     let agg = [row?.name?.ar, row?.name?.en].map((said) => (said ? byName.get(key(said)) : null)).find(Boolean) ?? null;
     if (!agg) {
-      // Same club, by id where both sides carry one and by name otherwise, and the
-      // same goal count. Exactly one candidate or no match at all.
-      const want = String(row?.teamId ?? '').replace(/^pa-egy-/, '');
-      const sameClub = (r) => {
-        const have = String(r?.teamId ?? '').replace(/^pa-egy-/, '');
-        if (want && have) return want === have;
-        return key(r?.teamName?.ar) === key(row?.teamName?.ar);
-      };
-      const cands = rows.filter((r) => sameClub(r) && r.goals === row.goals);
-      if (cands.length === 1) agg = cands[0];
+      // Same club and the same goal count. Exactly one candidate or no match at all.
+      const cands = rows.filter((r) => sameClub(r, row) && r.goals === row.goals);
+      // Two official rows at one club on the same number would both claim the single
+      // candidate, which is a guess with a name attached to it. A row that is not
+      // unique on its own side is not a match either.
+      const rivals = official.filter((o) => o !== row && sameClub(o, row) && o.goals === row.goals);
+      if (cands.length === 1 && !rivals.length) agg = cands[0];
     }
     if (!agg) continue;
     if (arabicText(row?.name?.ar) && !arabicText(agg.name?.ar)) {

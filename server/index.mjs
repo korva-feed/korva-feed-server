@@ -81,6 +81,7 @@ import { AR_CLUBS, VENDOR_AR_FIX } from './club-names.mjs';
 import { careerFor, careerNote } from './wiki-career.mjs';
 import { normName } from './norm.mjs';
 import { matchContributions, addToTotals, toScorerRows, markNames, mergeOfficialNames, markUnconfirmedNames, nameArabicTrustworthy } from './egypt-agg.mjs';
+import { leagueScorers } from './egypl.mjs';
 import { clubInfobox, clubInfoboxAr, articleTitleFor } from './wiki-infobox.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
@@ -2325,7 +2326,17 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
       }
       // Our own table, summed from every finished match of the season, replaces the
       // short official one only when the crawl has covered the whole season so far.
-      const aggregated = await egyptAggregatedScorers(out.scorers ?? []);
+      // The league's own scorer list goes into that merge first: it names every scorer
+      // of the season at his club, in Arabic, which is the one thing the vendor cannot
+      // give us. A failure there is not a failure of the tab - the merge simply runs on
+      // the shorter list.
+      let leagueOfficial = [];
+      try {
+        leagueOfficial = await leagueScorers();
+      } catch (e) {
+        errors.push(`league scorers: ${String(e?.message ?? e)}`);
+      }
+      const aggregated = await egyptAggregatedScorers([...leagueOfficial, ...(out.scorers ?? [])]);
       if (aggregated) {
         out.scorers = aggregated.rows;
         out.scorersSource = 'own-aggregation';
@@ -2340,6 +2351,7 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
           rows: aggregated.rows.length,
           arabicNames: aggregated.naming.arabic,
           latinNames: aggregated.naming.latin,
+          ...(leagueOfficial.length ? { leagueNameRows: leagueOfficial.length } : {}),
           ...(latinRows.length ? {
             latinRows: latinRows.map((r) => ({
               name: r.name.en,
