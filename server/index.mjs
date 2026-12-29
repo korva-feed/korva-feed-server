@@ -1177,6 +1177,14 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3, seed
   const needsScore = (m) => {
     if (!m || !/^pa-/.test(String(m.id ?? ''))) return false;
     if (m.status === 'live') return true;
+    // A row whose kick-off has passed and that the fixtures list still calls scheduled
+    // is asked too: that is how a match the vendor has just started turns live with its
+    // score and minute, instead of waiting for the list to catch up. The snapshot is
+    // read from memory first, so this costs a vendor call only when it has to.
+    if (m.status === 'upcoming') {
+      const ko = Date.parse(m.kickoff ?? '');
+      return Number.isFinite(ko) && Date.now() - ko > 0 && Date.now() - ko < 3 * 3600_000;
+    }
     if (m.status !== 'finished') return false;
     if (m.homeScore !== null && m.homeScore !== undefined && m.awayScore !== null && m.awayScore !== undefined) return false;
     const ko = Date.parse(m.kickoff ?? '');
@@ -1211,6 +1219,22 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3, seed
       }
       m.status = 'finished';
     } else if (snap.status === 'started') m.status = 'live';
+    else if (m.status === 'live') {
+      // The in-play feed is the authority on whether a whistle has gone. It says this
+      // match has not started - and the live module keeps a match it has once seen
+      // started at started - so the fixtures list is the one that is wrong, and the row
+      // goes back to a late kick-off rather than a مباشر with nothing on it.
+      const ko = Date.parse(m.kickoff ?? '');
+      if (Number.isFinite(ko) && Date.now() - ko > 5 * 60_000) {
+        m.status = 'upcoming';
+        m.delayed = true;
+        m.scheduledKickoff = m.scheduledKickoff ?? m.kickoff ?? null;
+        delete m.minute;
+        delete m.minuteLabel;
+        delete m.minuteComputed;
+        delete m.scoreSource;
+      }
+    }
     const { minute, minuteComputed } = minuteFor({
       vendorMinute: snap.clock?.minute ?? null, kickoff: m.kickoff, status: m.status,
     });

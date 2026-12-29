@@ -139,6 +139,14 @@ export const mapStatus = (s, kickoff = null, now = Date.now()) => {
   if (v === 'live' || v === 'in_play' || v === 'inplay' || v === 'started' || v === 'playing'
     || v === '1h' || v === '2h' || v === 'ht' || v === 'halftime' || v === 'half_time'
     || v === 'et' || v === 'bt' || v === 'p') return 'live';
+  // "Not started" is a word, and the vendor documents it. The clock fallback below is
+  // for a word we do not understand, and it was catching this one too: a fixture the
+  // vendor said had not started, three minutes past its scheduled kick-off, was mapped
+  // as live - a مباشر row with no score and no minute, while the live snapshot and the
+  // match page both said kick-off. A late kick-off is late, not in play; the live
+  // snapshot turns the row live the moment the vendor reports it started.
+  if (v === 'not_started' || v === 'not started' || v === 'upcoming' || v === 'scheduled'
+    || v === 'timed' || v === 'pre_match' || v === 'tbd') return 'upcoming';
   // Nothing useful in the word: believe the clock rather than call a match in play
   // "not started", which is the one thing a live screen must never say.
   const t = Date.parse(kickoff ?? '');
