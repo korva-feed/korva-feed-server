@@ -192,7 +192,14 @@ export function mergeOfficialNames(rows = [], official = []) {
       if (cands.length === 1 && !rivals.length) agg = cands[0];
     }
     if (!agg) continue;
-    if (arabicText(row?.name?.ar) && !arabicText(agg.name?.ar)) {
+    // The official spelling wins over ours even when we already have one: our Arabic came
+    // from a Wikipedia lookup, and where that name could not be tied to this player the
+    // gate would withhold it and the row would fall back to Latin. The league's own list
+    // naming this player at this club is exactly the evidence the gate asks for. A
+    // spelling that is replaced is recorded rather than quietly overwritten.
+    if (arabicText(row?.name?.ar) && agg.nameArSource !== 'official') {
+      const had = arabicText(agg.name?.ar) ? agg.name.ar : null;
+      if (had && had !== row.name.ar) differences.push({ player: row.name.ar, nameOfficial: row.name.ar, nameAggregated: had });
       agg.name = { ...agg.name, ar: row.name.ar };
       agg.nameScript = 'ar';
       agg.nameArSource = 'official';
