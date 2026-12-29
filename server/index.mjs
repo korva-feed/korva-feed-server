@@ -80,7 +80,7 @@ import { startedWaitingFor } from './live.mjs';
 import { AR_CLUBS, VENDOR_AR_FIX } from './club-names.mjs';
 import { careerFor, careerNote } from './wiki-career.mjs';
 import { normName } from './norm.mjs';
-import { matchContributions, addToTotals, toScorerRows, markNames, mergeOfficialNames, markUnconfirmedNames } from './egypt-agg.mjs';
+import { matchContributions, addToTotals, toScorerRows, markNames, mergeOfficialNames, markUnconfirmedNames, nameArabicTrustworthy } from './egypt-agg.mjs';
 import { clubInfobox, clubInfoboxAr, articleTitleFor } from './wiki-infobox.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
@@ -3691,6 +3691,10 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
         if (pitchAr) persistPlayerArabicNames();
       }
     }
+    // The same gate the scorers list uses, applied to the card: a single-word Latin name
+    // is a nickname, and a nickname lookup on "Zizo" lands on whichever Ahmed carries it.
+    // An Arabic name that cannot be tied to this player is withheld, not printed.
+    if (pitchAr && !nameArabicTrustworthy({ name: { ar: pitchAr, en: pitchName.en } })) pitchAr = null;
     out.player.name = withScript(pitchAr ? { ar: pitchAr, en: pitchName.en } : pitchName);
     const position = pick(raw, ['position', 'position_name', 'positionName', 'role'])
       ?? positionLabel(pick(raw, ['position_id', 'positionId']));
