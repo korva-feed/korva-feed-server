@@ -78,6 +78,7 @@ import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, f
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
 import { startedWaitingFor } from './live.mjs';
 import { AR_CLUBS, VENDOR_AR_FIX } from './club-names.mjs';
+import { careerFor, careerNote } from './wiki-career.mjs';
 import { normName } from './norm.mjs';
 import { matchContributions, addToTotals, toScorerRows, markNames, mergeOfficialNames, markUnconfirmedNames } from './egypt-agg.mjs';
 import { clubInfobox, clubInfoboxAr, articleTitleFor } from './wiki-infobox.mjs';
@@ -956,7 +957,7 @@ const dayCache = createDayCache({ ttlMs: 60_000, store: stageStore });
  */
 async function describeMissing(parts) {
   const failed = (parts ?? []).filter((p) => p?.error);
-  if (!failed.length) return [];
+  if (!failed.length) return { missing: [], unread: [] };
   const catalogue = await catalogueCache.get().catch(() => []);
   const aggregate = {
     'football-data': L('مباريات المسابقات الكبرى', 'The big competitions'),
@@ -971,14 +972,15 @@ async function describeMissing(parts) {
     const hit = catalogue.find((e) => e.id === key || e.vendorId === key || e.feedId === key);
     return hit?.name ?? L('', '');
   };
+  // A reason is a code plus a sentence. The code is what a screen decides with -
+  // whether to draw a warning, a quiet line, or nothing - so a client never has to
+  // read provider wording to know what happened.
   const reasonFor = (message) => {
     const text = String(message ?? '');
-    // The vendor answered, and the answer was nothing: a different sentence from a
-    // refusal, because "come back shortly" is wrong when the provider already spoke.
-    if (/returned no fixtures/i.test(text)) return L('المزوّد رجّع المسابقة من غير أي مباريات', 'The provider returned the competition with no fixtures');
-    if (/429|RATE_LIMIT/i.test(text)) return L('المزوّد مشغول دلوقتي، جرّب بعد لحظات', 'The provider is busy right now, try again in a moment');
-    if (/timed out|timeout/i.test(text)) return L('المسابقة اتأخرت عن ميعاد التحميل', 'The competition took too long to load');
-    return L('تعذّر تحميل المسابقة دلوقتي', 'The competition could not be loaded just now');
+    if (/returned no fixtures/i.test(text)) return { code: 'provider-empty', text: L('المزوّد رجّع المسابقة من غير أي مباريات', 'The provider returned the competition with no fixtures') };
+    if (/429|RATE_LIMIT/i.test(text)) return { code: 'provider-busy', text: L('المزوّد مشغول دلوقتي، جرّب بعد لحظات', 'The provider is busy right now, try again in a moment') };
+    if (/timed out|timeout/i.test(text)) return { code: 'timeout', text: L('المسابقة اتأخرت عن ميعاد التحميل', 'The competition took too long to load') };
+    return { code: 'unavailable', text: L('تعذّر تحميل المسابقة دلوقتي', 'The competition could not be loaded just now') };
   };
   // A competition another source already answered is not missing: the day carries
   // it, so a failure from the vendor that did not answer would print "could not
@@ -1003,16 +1005,31 @@ async function describeMissing(parts) {
   }
   const seen = new Set();
   const out = [];
+  // A competition we have never once managed to read, or one that holds no fixture on
+  // this day, is not a thing the reader lost: it has never been on the screen. Those go
+  // to `unread` for diagnosis, which a screen must not draw, instead of `missing`,
+  // which a screen draws as a fault.
+  const unread = [];
   for (const part of failed) {
     if (carried.has(String(part?.id ?? ''))) continue;
     const name = nameOf(part);
     if (answered.has(String(name?.ar ?? '')) || answered.has(String(name?.en ?? ''))) continue;
+    const reason = reasonFor(part.error);
+    if (part?.neverRead || part?.quiet) {
+      unread.push({
+        id: part.id ?? null,
+        name,
+        code: part?.quiet ? 'nothing-today' : reason.code,
+        error: String(part.error ?? ''),
+      });
+      continue;
+    }
     const key = `${String(name?.ar ?? part?.id ?? '')}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ id: part.id ?? null, name, reason: reasonFor(part.error), retryable: true });
+    out.push({ id: part.id ?? null, name, reason: reason.text, code: reason.code, retryable: true });
   }
-  return out;
+  return { missing: out, unread };
 }
 
 /**
@@ -1284,7 +1301,7 @@ async function buildDayBody({ date, tz }) {
   const [arab, football, extra, cups] = await Promise.all([
     withinBudget(arabParts({ date, tz }).catch((e) => [partError('arab', 'arab', e)]), deadline, [partError('arab', 'arab', 'timed out inside the day budget')]),
     withinBudget(footballDataParts().catch((e) => [partError('football-data', 'football-data.org', e)]), deadline, [partError('football-data', 'football-data.org', 'timed out inside the day budget')]),
-    withinBudget(extraParts(), deadline, []),
+    withinBudget(extraParts({ date, tz }), deadline, []),
     withinBudget(cupParts({ date, tz }).catch(() => []), deadline, []),
   ]);
   const parts = [...arab, ...football, ...extra, ...cups];
@@ -1320,11 +1337,14 @@ async function buildDayBody({ date, tz }) {
   // The tables are warmed once the day feed has had the gate to itself, so the
   // first reader to open الترتيب does not pay the cold path.
   warmStandings();
+  const described = await describeMissing(parts).catch(() => ({ missing: [], unread: [] }));
   const body = {
     ...day,
     // What the day expected and could not load, named and explained, beside the raw
-    // errors that stay for diagnosis.
-    missing: await describeMissing(parts).catch(() => []),
+    // errors that stay for diagnosis. `unread` is the part a screen must not draw:
+    // competitions that have never been readable and hold nothing today.
+    missing: described.missing,
+    unread: described.unread,
     nextMatchday: nextMatchday({ date, tz, parts }),
     cap: DAY_LEAGUE_CAP,
   };
@@ -2927,7 +2947,24 @@ const withinBudget = (promise, deadline, fallback) => {
   return Promise.race([promise, sleepUntil(left).then(() => fallback)]);
 };
 
-async function extraParts() {
+/**
+ * Does a competition we already hold a body for play on this date?
+ *
+ * `null` means we hold nothing for it - it has never been read - and `false` means we
+ * hold a fixture list and that list has nothing on this day. The difference decides
+ * whether a failure is a gap on the screen or silence.
+ */
+async function heldFixturesOn(provider, vendorId, def, date, tz = DEFAULT_TZ) {
+  if (!date) return null;
+  const key = `${provider}:${vendorId}:${def?.id ?? ''}`;
+  const inMemory = leagueCache.get(key)?.body ?? null;
+  const stored = inMemory ? null : (await stageStore?.read(`${LEAGUE_STORE_PREFIX}:${key}`).catch(() => null))?.body ?? null;
+  const body = inMemory ?? stored;
+  if (!body || !Array.isArray(body.matches)) return null;
+  return body.matches.some((m) => dayKey(m?.kickoff ?? m?.date, tz) === date);
+}
+
+async function extraParts({ date, tz = DEFAULT_TZ } = {}) {
   const deadline = Date.now() + DAY_EXTRAS_MS;
   return mapLimit(DAY_LIST, 4, async (x) => {
     const def = {
@@ -2936,14 +2973,26 @@ async function extraParts() {
       short: String(x.name?.en ?? x.vendorId).replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'LG',
       color: '#121722', colorAlt: '#B7FF3C',
     };
-    const dropped = { id: x.vendorId, name: def.name, country: def.country, provider: x.provider, matches: [], teams: {}, error: 'timed out inside the day budget' };
+    const dropped = { id: x.vendorId, name: def.name, country: def.country, provider: x.provider, matches: [], teams: {}, error: 'timed out inside the day budget', neverRead: true };
     try {
       const body = await withinBudget(leagueBody(x.provider, x.vendorId, def), deadline, null);
-      if (!body) return dropped;
+      if (!body) {
+        // The same judgement as a refusal: nothing on today is not a gap.
+        const onThisDay = await heldFixturesOn(x.provider, x.vendorId, def, date, tz).catch(() => null);
+        if (onThisDay === false) dropped.quiet = true;
+        if (onThisDay !== null) dropped.neverRead = false;
+        return dropped;
+      }
       return partsFromDataset(body, x.provider)[0];
     } catch (e) {
-      // Not reachable right now: reported, and absent from the day.
-      return { id: x.vendorId, name: def.name, country: def.country, provider: x.provider, matches: [], teams: {}, error: String(e.message ?? e) };
+      // Not reachable right now: absent from the day. What the failure is worth saying
+      // depends on whether this competition has anything on today. Never read at all,
+      // or read before and holding no fixture on this date, and the reader has lost
+      // nothing - so it is not a missing competition.
+      const onThisDay = await heldFixturesOn(x.provider, x.vendorId, def, date, tz).catch(() => null);
+      const quiet = onThisDay === false;
+      const neverRead = onThisDay === null;
+      return { id: x.vendorId, name: def.name, country: def.country, provider: x.provider, matches: [], teams: {}, error: String(e.message ?? e), neverRead, quiet };
     }
   });
 }
@@ -3533,6 +3582,66 @@ async function fillLineupArabic(body) {
   return body;
 }
 
+/* ------------------------------------------------------------------ *
+ * A player's career, from Wikipedia, kept where a tap does not pay for it.
+ *
+ * The career table is read once a week per player and stored, so opening a player
+ * page is one indexed read and never a call to Wikipedia. A player we have never
+ * read answers without a career and says it is loading; the fill runs behind that
+ * request, and the next open draws it. That is the same rule the rest of the app
+ * follows: nothing on a tap waits for a vendor.
+ * ------------------------------------------------------------------ */
+const CAREER_PREFIX = 'wiki:career:v1';
+const CAREER_TTL_MS = 7 * 24 * 60 * 60_000;
+const careerMemory = new Map();
+const careerRefreshing = new Set();
+
+function careerKey(enName, currentClubEn) {
+  return `${normName(enName)}|${normName(currentClubEn)}`;
+}
+
+/** Fill one player's career behind whatever request asked, at most once at a time. */
+function refreshCareer({ key, enName, currentClubEn }) {
+  if (careerRefreshing.has(key)) return;
+  careerRefreshing.add(key);
+  Promise.resolve()
+    .then(() => careerFor({
+      enName,
+      currentClubEn,
+      clubArabic: (name) => arabicClubNameFor(name).catch(() => null),
+    }))
+    .then((value) => {
+      careerMemory.set(key, { at: Date.now(), value });
+      return stageStore?.write(`${CAREER_PREFIX}:${key}`, value);
+    })
+    .catch(() => {})
+    .finally(() => careerRefreshing.delete(key));
+}
+
+/**
+ * The career we already hold for a player, or a note saying why there is none.
+ *
+ * A stale copy is still served while it is refreshed: a career that is a week and a
+ * day old is the same career, and an empty box on a tap is worse.
+ */
+async function careerPayload({ enName, currentClubEn }) {
+  if (!enName || !currentClubEn) return { career: null, reason: 'no-article' };
+  const key = careerKey(enName, currentClubEn);
+  const now = Date.now();
+  const hit = careerMemory.get(key);
+  if (hit && now - hit.at < CAREER_TTL_MS) return hit.value;
+  const saved = await stageStore?.read(`${CAREER_PREFIX}:${key}`).catch(() => null);
+  const savedAt = saved?.updatedAt ? Date.parse(saved.updatedAt) : NaN;
+  if (saved?.body) {
+    careerMemory.set(key, { at: Number.isFinite(savedAt) ? savedAt : now, value: saved.body });
+    if (Number.isFinite(savedAt) && now - savedAt < CAREER_TTL_MS) return saved.body;
+    refreshCareer({ key, enName, currentClubEn });
+    return saved.body;
+  }
+  refreshCareer({ key, enName, currentClubEn });
+  return { career: null, reason: 'pending' };
+}
+
 async function buildPlayerCard({ playerId, leagueId, debug = false }) {
   const asked = String(playerId);
   // The app prefixes a vendor id the way it prefixes clubs and matches, so the
@@ -3642,6 +3751,14 @@ async function buildPlayerCard({ playerId, leagueId, debug = false }) {
       const club = clubFromCachedLineups(id);
       if (club) out.team = club;
     }
+    // The career table, credited to the article it came from. It is attached only when
+    // the article's own last row agrees with the club above - the identity gate lives
+    // in wiki-career.mjs - so a career is never drawn against a different club.
+    const careerClubEn = out.team?.name?.en ?? null;
+    const careerEn = pitchName.en || out.player?.name?.en || null;
+    const career = await careerPayload({ enName: careerEn, currentClubEn: careerClubEn }).catch(() => null);
+    if (career?.career) out.career = career.career;
+    else out.careerNote = careerNote(career?.reason);
     const statsRaw = pick(raw, ['stats', 'statistics', 'season_stats']);
     if (statsRaw && typeof statsRaw === 'object') {
       const map = {
