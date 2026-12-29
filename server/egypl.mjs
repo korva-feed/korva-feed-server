@@ -28,6 +28,13 @@ const BASE = 'https://egypl-api.azurewebsites.net';
 // The league's competition/season id, as its own site uses it.
 const COMPETITION = 1667;
 const CACHE_MS = 6 * 60 * 60_000;
+// The league's service answers in well under a second from here, but a slow read must
+// not quietly fall back to an old status while a match is being played.
+const LEAGUE_TIMEOUT_MS = 12_000;
+
+/** The last read that failed, so a fallback to an old copy can say why. */
+let lastLeagueError = null;
+export const leagueLastError = () => lastLeagueError;
 
 /**
  * The one switch that stops every read from the league's service.
@@ -48,15 +55,21 @@ async function getJson(path, { fetchImpl = fetch } = {}) {
   try {
     const res = await fetchImpl(`${BASE}${path}`, {
       headers: { accept: 'application/json', 'user-agent': 'KORVA/1.0 (+scorers)' },
-      signal: vendorSignal(),
+      // A longer deadline than the vendors get: the league's service answers in well
+      // under a second from here, but a slow read must not silently fall back to an old
+      // status while a match is being played.
+      signal: vendorSignal(LEAGUE_TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`egypl ${res.status} for ${path}`);
     const body = await res.json();
     cache.set(path, { at: Date.now(), body });
+    lastLeagueError = null;
     return body;
   } catch (e) {
-    // A stale list beats no list: the scorer tab must not empty because the
-    // league's service blinked.
+    // A stale list beats no list - the scorer tab must not empty because the league's
+    // service blinked - but the fallback is recorded, so a payload built from an old
+    // reading can say so instead of passing it off as this minute's.
+    lastLeagueError = `${path}: ${String(e?.message ?? e)}`;
     if (hit) return hit.body;
     throw e;
   }

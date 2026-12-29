@@ -16,7 +16,7 @@
  *   3. A field the league has not filled is not a zero. The score is taken only when
  *      the league is past kick-off and gives both numbers.
  */
-import { leagueDay } from './egypl.mjs';
+import { leagueDay, leagueLastError } from './egypl.mjs';
 import { canonicalClub } from './egypt-agg.mjs';
 
 /**
@@ -214,7 +214,7 @@ export function applyLeaguePatch(m, patch, now = Date.now()) {
  * a league that cannot be read leaves every row exactly as the vendor left it.
  */
 export async function overlayEgyptMatches(matches = [], { teams = null, now = Date.now(), fetchImpl = fetch } = {}) {
-  const summary = { moved: [], minuteFilled: [], behind: [], unknown: [], rows: 0, days: [] };
+  const summary = { moved: [], minuteFilled: [], behind: [], unknown: [], rows: 0, days: [], staleRead: false };
   const ours = (matches ?? []).filter(isEgyptMatch);
   if (!ours.length) return { ...summary, skipped: 'no egyptian match' };
   if (!ours.some((m) => inWindow(m.kickoff, now))) return { ...summary, skipped: 'no match in window' };
@@ -245,5 +245,9 @@ export async function overlayEgyptMatches(matches = [], { teams = null, now = Da
       else if (what === 'behind') summary.behind.push({ id: m.id, league: patch.label, ours: m.status });
     }
   }
+  // A reading that came from the league's own cache fallback is not this minute's: the
+  // payload says so rather than presenting an old status as current.
+  const err = leagueLastError();
+  if (err) { summary.staleRead = true; summary.error = err; }
   return summary;
 }
