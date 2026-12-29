@@ -3506,6 +3506,14 @@ async function fillLineupArabic(body) {
       unknown.push({ p, en, key });
     }
   }
+  // One last pass: whatever wrote the Arabic - our table, the vendor, a fill from an
+  // earlier build - the marker has to agree with the name, or a row reads Arabic and
+  // says it is Latin.
+  for (const side of lineups) {
+    for (const p of [...(side.starters ?? []), ...(side.bench ?? []), ...(side.coach ? [side.coach] : [])]) {
+      if (p?.name) p.name = withScript(p.name);
+    }
+  }
   // Behind the request: a handful at a time, so a match page does not spend the whole
   // budget on names and the next build of this match draws them.
   for (const { p, en, key } of unknown.slice(0, LINEUP_AR_BUDGET)) {
