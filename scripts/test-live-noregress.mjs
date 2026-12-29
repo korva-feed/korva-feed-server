@@ -59,11 +59,26 @@ assert.equal(back.minute, 34, 'the minute follows the vendor when it returns');
 const done = await step('finished');
 assert.equal(done.status, 'finished', 'a finish is the one status allowed to follow');
 
-// A match that has never been seen started still follows the vendor's word: a late
-// kick-off is late, not live.
-assert.deepEqual(resolveStatus({ vendorStatus: 'not_started', kickoff, now: clock }), {
+// A match that has never been seen started is never called live by the clock. Inside
+// the grace it is a late kick-off; past the grace it is a match that has begun while
+// our numbers are late, which is a flag on an upcoming status, not a live badge.
+const atKickoff = Date.parse(kickoff);
+assert.deepEqual(resolveStatus({ vendorStatus: 'not_started', kickoff, now: atKickoff + 4 * 60_000 }), {
+  status: 'upcoming', statusSource: 'vendor',
+});
+assert.deepEqual(resolveStatus({ vendorStatus: 'not_started', kickoff, now: atKickoff + 10 * 60_000 }), {
   status: 'upcoming', delayed: true, statusSource: 'vendor',
 });
+assert.deepEqual(resolveStatus({ vendorStatus: 'not_started', kickoff, now: atKickoff + 45 * 60_000 }), {
+  status: 'upcoming', startedWaiting: true, statusSource: 'clock',
+});
+assert.deepEqual(resolveStatus({ vendorStatus: 'not_started', kickoff, now: atKickoff + 150 * 60_000 }), {
+  status: 'upcoming', delayed: true, statusSource: 'vendor',
+});
+// A postponed match is an answer, never "begun".
+const postponed = resolveStatus({ vendorStatus: 'postponed', kickoff, now: atKickoff + 45 * 60_000 });
+assert.equal(postponed.cancelled, true);
+assert.equal(postponed.startedWaiting, undefined);
 assert.equal(resolveStatus({ vendorStatus: 'started', kickoff, now: clock }).status, 'live');
 assert.equal(resolveStatus({ vendorStatus: 'finished', kickoff, now: clock }).status, 'finished');
 

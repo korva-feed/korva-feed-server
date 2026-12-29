@@ -43,7 +43,7 @@ import { AR_NAMES as PITCH_AR_NAMES, LEAGUES as PITCH_LEAGUES } from './pitchapi
 import { venueLabel } from './venues.mjs';
 import { attachTifoRatings } from './tifo.mjs';
 import { normName } from './norm.mjs';
-import { minuteFor, resolveStatus } from './live.mjs';
+import { minuteFor, resolveStatus, startedWaitingFor } from './live.mjs';
 
 // A name is never null in one language while it exists in the other: the app
 // draws the Arabic cell first, and a null there is an empty name on screen.
@@ -1525,6 +1525,10 @@ export async function buildMatchDetail({
             venue: m.venue ?? '',
             referee: m.referee ?? '',
             matchday: m.round ? num(m.round) : null,
+            // The match page draws the same state the day row does: begun, numbers late.
+            // A flag, not a status word - the status stays `upcoming` because what is
+            // missing is our numbers, not the match.
+            ...(startedWaitingFor({ status, kickoff: m.kickoff ?? null }) ? { startedWaiting: true } : {}),
           },
           // base.notes carries anything this branch recorded, such as a form
           // fetch that failed; dropping it hid the reason a form strip was empty.

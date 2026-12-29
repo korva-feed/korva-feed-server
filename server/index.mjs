@@ -75,6 +75,7 @@ import { buildCatalogue, createCatalogueCache, fetchPitchLeagues, fetchGoalLeagu
 import { buildDay, nextMatchday, createDayCache, mapLimit, partsFromDataset, dayKey, snapshotUsable, DEFAULT_TZ } from './dayfeed.mjs';
 import { buildDataset, createFootballCache, CODES, NAMES, COUNTRIES, fdStatus, fdMatchRow, fetchTeamMatches, fetchTeamProfile, fetchPerson, fetchPersonMatches } from './footballdata.mjs';
 import { DAY_LEAGUES_DEFAULT, dayLeagues, dayPriority, DAY_LEAGUE_CAP } from './day-leagues.mjs';
+import { startedWaitingFor } from './live.mjs';
 import { AR_CLUBS, VENDOR_AR_FIX } from './club-names.mjs';
 import { normName } from './norm.mjs';
 import { matchContributions, addToTotals, toScorerRows, markNames, mergeOfficialNames, markUnconfirmedNames } from './egypt-agg.mjs';
@@ -1233,7 +1234,8 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3, seed
       const ko = Date.parse(m.kickoff ?? '');
       if (Number.isFinite(ko) && Date.now() - ko > 5 * 60_000) {
         m.status = 'upcoming';
-        m.delayed = true;
+        m.delayed = !startedWaitingFor({ status: 'upcoming', kickoff: m.kickoff });
+        if (!m.delayed) m.startedWaiting = true;
         m.scheduledKickoff = m.scheduledKickoff ?? m.kickoff ?? null;
         delete m.minute;
         delete m.minuteLabel;
@@ -1286,19 +1288,30 @@ async function buildDayBody({ date, tz }) {
   ]);
   const parts = [...arab, ...football, ...extra, ...cups];
   const day = buildDay({ date, tz, parts, priority: dayPriority(DAY_LIST) });
-  // A kick-off the provider has not started, past its scheduled time, is delayed and
-  // says so: the list must not count down to a time that has already gone, and a
-  // delayed Egyptian kick-off is ordinary, not an error.
-  const nowMs = Date.now();
-  for (const m of day.matches ?? []) {
-    const k = Date.parse(m.kickoff ?? '');
-    if (String(m.status ?? '').toLowerCase() === 'upcoming' && Number.isFinite(k) && nowMs - k > 5 * 60_000) {
-      m.delayed = true;
-      m.scheduledKickoff = m.kickoff ?? null;
-    }
-  }
   // A list that shows a live badge must show the score beside it.
   await fillLiveScores(day.matches).catch(() => day.matches);
+  // Then the kick-off state, on the status the live fill left behind. A kick-off the
+  // provider has not started, past its scheduled time, is one of two things and the
+  // row says which: inside the grace it is a late kick-off (`delayed`); past the grace
+  // the match has almost certainly begun and our numbers are the thing that is late
+  // (`startedWaiting`). Neither invents a score or a minute.
+  const nowMs = Date.now();
+  for (const m of day.matches ?? []) {
+    const status = String(m.status ?? '').toLowerCase();
+    const k = Date.parse(m.kickoff ?? '');
+    if (!Number.isFinite(k)) continue;
+    if (startedWaitingFor({ status, kickoff: m.kickoff, now: nowMs, cancelled: Boolean(m.cancelled) })) {
+      m.startedWaiting = true;
+      delete m.delayed;
+      m.scheduledKickoff = m.scheduledKickoff ?? m.kickoff ?? null;
+    } else if (status === 'upcoming' && nowMs - k > 5 * 60_000) {
+      m.delayed = true;
+      delete m.startedWaiting;
+      m.scheduledKickoff = m.kickoff ?? null;
+    } else {
+      delete m.startedWaiting;
+    }
+  }
   fillKnownRounds(day.matches);
   // Every fixture the day list shows can be looked up on another provider when
   // football-data refuses, carried ones included.

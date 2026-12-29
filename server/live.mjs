@@ -218,6 +218,35 @@ const LIVE_WORDS = new Set(['live', 'in_play', 'inplay', 'started', 'playing', '
 const FINISHED_WORDS = new Set(['finished', 'full_time', 'ft', 'ended', 'after_extra_time', 'after_penalties', 'aet', 'ap', 'awarded']);
 const UPCOMING_WORDS = new Set(['upcoming', 'not_started', 'scheduled', 'timed', 'pre_match', 'postponed', 'cancelled', 'canceled', 'suspended', 'tbd']);
 
+/**
+ * How long after its scheduled kick-off a match may still be called late rather than
+ * begun, and how long a match can possibly last.
+ *
+ * The vendor sometimes never reports a kick-off at all - tonight it was 45 minutes
+ * behind on two Egyptian fixtures the league's own site was showing as being played -
+ * and a screen that keeps saying "not started" while the ball is rolling is wrong in
+ * the direction that matters. Past the grace the app says the match has begun and that
+ * its numbers are late: no score, no minute, nothing invented.
+ */
+export const KICKOFF_GRACE_MS = 15 * 60_000;
+export const MATCH_SPAN_MS = 135 * 60_000;
+
+/**
+ * Has this match begun while our numbers have not caught up?
+ *
+ * True only for a match the vendor still calls scheduled, whose kick-off is past the
+ * grace but inside a match's possible span, and which is not cancelled. A finished or
+ * live match is never "waiting", and a postponed one is an answer, not a silence.
+ */
+export function startedWaitingFor({ status, kickoff, now = Date.now(), cancelled = false } = {}) {
+  if (cancelled) return false;
+  if (status === 'finished' || status === 'live') return false;
+  const t = Date.parse(kickoff ?? '');
+  if (!Number.isFinite(t)) return false;
+  const elapsed = now - t;
+  return elapsed > KICKOFF_GRACE_MS && elapsed < MATCH_SPAN_MS;
+}
+
 export function resolveStatus({ vendorStatus = null, kickoff = null, now = Date.now() } = {}) {
   const word = String(vendorStatus ?? '').trim().toLowerCase();
   if (FINISHED_WORDS.has(word)) return { status: 'finished', statusSource: 'vendor' };
@@ -235,9 +264,15 @@ export function resolveStatus({ vendorStatus = null, kickoff = null, now = Date.
   // its status and says it is delayed, and the live snapshot still overrules this the
   // moment the vendor reports it started.
   if (UPCOMING_WORDS.has(word)) {
-    return elapsed > 5 * 60_000
-      ? { status: 'upcoming', delayed: true, statusSource: 'vendor' }
-      : { status: 'upcoming', statusSource: 'vendor' };
+    if (elapsed <= 5 * 60_000) return { status: 'upcoming', statusSource: 'vendor' };
+    // Past the grace the match has almost certainly begun and the vendor has not said
+    // so: the row says begun-with-late-numbers rather than claiming a kick-off that has
+    // not happened. The status word stays `upcoming` - what is missing is our numbers,
+    // not the match - and `startedWaiting` is the flag a screen draws that state with.
+    if (elapsed > KICKOFF_GRACE_MS && elapsed < MATCH_SPAN_MS) {
+      return { status: 'upcoming', startedWaiting: true, statusSource: 'clock' };
+    }
+    return { status: 'upcoming', delayed: true, statusSource: 'vendor' };
   }
   // No status word at all: the clock is the only thing there is, and the answer says so.
   if (elapsed > 3 * 60 * 60_000) return { status: 'finished', statusSource: 'clock' };
