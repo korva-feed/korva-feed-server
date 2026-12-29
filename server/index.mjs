@@ -3246,6 +3246,9 @@ async function liveOne(id) {
       // Only while it still has not started: a match the snapshot turned live is live,
       // and a live row marked delayed would be its own wrong claim.
       ...(resolved.delayed && status === 'upcoming' ? { delayed: true, scheduledKickoff: m.kickoff ?? m.time_utc ?? null } : {}),
+      // Begun, numbers late: the same flag the day row and the match page carry, so a
+      // screen draws one state from one field wherever it reads the match.
+      ...(startedWaitingFor({ status, kickoff: m.kickoff ?? m.time_utc ?? null }) ? { startedWaiting: true } : {}),
       // The detail adapter hands the match resource over in camelCase (scoreHome), the
       // raw resource spells it score_home: reading only the snake_case left a finished
       // live row with no score at all.
