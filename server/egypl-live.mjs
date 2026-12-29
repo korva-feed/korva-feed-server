@@ -16,7 +16,7 @@
  *   3. A field the league has not filled is not a zero. The score is taken only when
  *      the league is past kick-off and gives both numbers.
  */
-import { leagueDay, leagueLastError } from './egypl.mjs';
+import { leagueDay, leagueDayError } from './egypl.mjs';
 import { canonicalClub } from './egypt-agg.mjs';
 
 /**
@@ -247,7 +247,7 @@ export async function overlayEgyptMatches(matches = [], { teams = null, now = Da
   }
   // A reading that came from the league's own cache fallback is not this minute's: the
   // payload says so rather than presenting an old status as current.
-  const err = leagueLastError();
+  const err = leagueDayError();
   if (err) { summary.staleRead = true; summary.error = err; }
   return summary;
 }

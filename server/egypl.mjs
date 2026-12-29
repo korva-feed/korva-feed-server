@@ -37,6 +37,15 @@ let lastLeagueError = null;
 export const leagueLastError = () => lastLeagueError;
 
 /**
+ * The last day read that failed, kept apart from the other reads.
+ *
+ * A successful scorer or squad read used to clear the general flag, so a day read that
+ * was failing every minute reported nothing at all while serving the old copy.
+ */
+let lastDayError = null;
+export const leagueDayError = () => lastDayError;
+
+/**
  * The one switch that stops every read from the league's service.
  *
  * If the league ever objects, or publishes terms that forbid this, one line turns it
@@ -179,10 +188,14 @@ async function readDay(key, { fetchImpl, hit }) {
       };
     });
     dayCache.set(key, { at: Date.now(), rows });
+    lastDayError = null;
     return rows;
   } catch (e) {
     // A stale reading beats no reading: the last minute's status is the league's own,
-    // and the caller still refuses to move anything backwards on it.
+    // and the caller still refuses to move anything backwards on it. The failed read is
+    // recorded, and it does not refresh the cache timestamp - the next request tries
+    // again instead of serving the old copy for another minute.
+    lastDayError = `${key}: ${String(e?.message ?? e)}`;
     if (hit) return hit.rows;
     throw e;
   }
