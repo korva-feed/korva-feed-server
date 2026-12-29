@@ -3485,7 +3485,7 @@ async function playerFromEgyptScorers(playerId, asked) {
  * we already know are filled in the answer, and a few unknowns are resolved behind the
  * request so the next open of that match draws them.
  * ------------------------------------------------------------------ */
-const LINEUP_AR_BUDGET = 6;
+const LINEUP_AR_BUDGET = 8;
 
 async function fillLineupArabic(body) {
   const lineups = body?.detail?.lineups ?? [];
@@ -3507,12 +3507,17 @@ async function fillLineupArabic(body) {
   }
   // Behind the request: a handful at a time, so a match page does not spend the whole
   // budget on names and the next build of this match draws them.
-  for (const { en, key } of unknown.slice(0, LINEUP_AR_BUDGET)) {
+  for (const { p, en, key } of unknown.slice(0, LINEUP_AR_BUDGET)) {
     Promise.resolve()
       .then(() => arabicNameFromWikipedia({ name: en }))
       .then((ar) => {
         playerNameCache.set(key, { at: Date.now(), ar: ar ?? null });
-        if (ar) persistPlayerArabicNames();
+        if (!ar) return;
+        // The body the cache holds is the object this closure points at, so the name
+        // that arrives after the answer is drawn the next time this match is read,
+        // without waiting for the whole detail to be rebuilt.
+        p.name = { ...p.name, ar, script: 'arabic' };
+        persistPlayerArabicNames();
       })
       .catch(() => {});
   }
