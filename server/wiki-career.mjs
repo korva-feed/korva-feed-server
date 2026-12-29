@@ -39,7 +39,12 @@ async function wikiJson(host, params, fetchImpl = fetch) {
   lastCall = Date.now();
   const url = `https://${host}/w/api.php?${new URLSearchParams({ ...params, format: 'json', formatversion: '2' })}`;
   try {
-    const res = await fetchImpl(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
+    // A request that hangs must fail, not sit: the fill runs behind a request, and a
+    // promise that never settles leaves the page saying "loading" forever.
+    const res = await fetchImpl(url, {
+      headers: { 'User-Agent': UA, Accept: 'application/json' },
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(6000) : undefined,
+    });
     if (!res.ok) {
       // A refusal is not retried in a loop: the caller gets nothing and the next
       // player is asked later, not now.
