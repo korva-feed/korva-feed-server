@@ -4837,7 +4837,20 @@ const server = http.createServer(async (req, res) => {
   // The web build is served from a different origin, so every answer carries the
   // CORS headers, and a preflight is answered here instead of falling through to
   // a route handler.
+  // A live score is never cacheable. A remembered score is a wrong fact that looks
+  // current, and with no directive a browser or a WebView is free to reuse a stored
+  // response without asking again - which is exactly what a day payload from 20:09 was
+  // still doing on a screen at half past midnight while this server answered with the
+  // finished results. These headers ride on every response, errors included, and
+  // surrogate-control says the same thing to the CDN in front of us.
+  const NO_STORE = {
+    'cache-control': 'no-store, no-cache, must-revalidate, max-age=0',
+    pragma: 'no-cache',
+    expires: '0',
+    'surrogate-control': 'no-store',
+  };
   const CORS = {
+    ...NO_STORE,
     'access-control-allow-origin': '*',
     // Comments are posted, so the preflight has to allow POST and the two
     // headers the app sends with it: its session, and the admin's token.
