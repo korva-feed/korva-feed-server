@@ -210,6 +210,16 @@ export function mapPitchStats(raw) {
  * vocabulary we cannot see, and `positionId` is passed through raw beside it so
  * nothing depends on the grouping being right.
  */
+const ARABIC_SCRIPT = /[\u0600-\u06FF]/;
+
+/** The vendor's single name string, in the app's two-slot shape. */
+function vendorName(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { ar: '', en: '', script: 'latin' };
+  if (ARABIC_SCRIPT.test(text)) return { ar: text, en: text, script: 'arabic' };
+  return { ar: null, en: text, script: 'latin' };
+}
+
 /** The four bands in the two languages the app draws. */
 const ROLE_WORDS = {
   gk: { ar: 'حراسة المرمى', en: 'Goalkeeper' },
@@ -239,7 +249,11 @@ export function mapPitchSide(side, which) {
   const players = (list) => (list ?? []).map((p) => ({
     playerId: p?.player_id ?? '',
     number: num(p?.shirt_number) ?? null,
-    name: L(p?.name ?? '', p?.name ?? ''),
+    // The vendor sends one string, and for most Egyptian squads it is Latin in both
+    // slots. Copying it into `ar` made a Latin name look like an Arabic one that had
+    // loaded; a name we cannot put in Arabic now leaves `ar` empty and says which
+    // script it is, and the app draws it as a deliberate Latin row.
+    name: vendorName(p?.name),
     // The vendor's own code, the band it falls in, and that band in Arabic. The
     // vendor's ids carry no finer meaning than the four bands, so a squad row says
     // "خط الدفاع" rather than inventing "ظهير أيمن" from an id we cannot read.

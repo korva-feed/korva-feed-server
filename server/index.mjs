@@ -3475,6 +3475,50 @@ async function playerFromEgyptScorers(playerId, asked) {
   };
 }
 
+/* ------------------------------------------------------------------ *
+ * Arabic names for a lineup.
+ *
+ * The vendor names most Egyptian squads in Latin, in both language slots, so a squad
+ * list read half-translated. The app already knows how to put a Latin name into Arabic:
+ * the table of names it has confirmed, and a Wikipedia title lookup behind it, kept in
+ * Postgres so a name is resolved once. This runs that over a match's lineups - the ones
+ * we already know are filled in the answer, and a few unknowns are resolved behind the
+ * request so the next open of that match draws them.
+ * ------------------------------------------------------------------ */
+const LINEUP_AR_BUDGET = 6;
+
+async function fillLineupArabic(body) {
+  const lineups = body?.detail?.lineups ?? [];
+  if (!lineups.length) return body;
+  const unknown = [];
+  for (const side of lineups) {
+    for (const p of [...(side.starters ?? []), ...(side.bench ?? [])]) {
+      if (!p?.name || p.name.ar) continue;
+      const en = String(p.name.en ?? '').trim();
+      if (!en) continue;
+      const key = `player:${normName(en)}`;
+      const known = arabicPlayerName(en) ?? playerNameCache.get(key)?.ar ?? null;
+      if (known) {
+        p.name = { ...p.name, ar: known, script: 'arabic' };
+        continue;
+      }
+      unknown.push({ p, en, key });
+    }
+  }
+  // Behind the request: a handful at a time, so a match page does not spend the whole
+  // budget on names and the next build of this match draws them.
+  for (const { en, key } of unknown.slice(0, LINEUP_AR_BUDGET)) {
+    Promise.resolve()
+      .then(() => arabicNameFromWikipedia({ name: en }))
+      .then((ar) => {
+        playerNameCache.set(key, { at: Date.now(), ar: ar ?? null });
+        if (ar) persistPlayerArabicNames();
+      })
+      .catch(() => {});
+  }
+  return body;
+}
+
 async function buildPlayerCard({ playerId, leagueId, debug = false }) {
   const asked = String(playerId);
   // The app prefixes a vendor id the way it prefixes clubs and matches, so the
@@ -5308,7 +5352,7 @@ const server = http.createServer(async (req, res) => {
     const ttl = finished && !noTimeline ? 7 * 24 * 60 * 60_000 : noTimeline ? 2 * 60_000 : 60_000;
     if (hit && !force && Date.now() - hit.at < ttl) return send(200, applyDisplayLabels(withMonograms({ ...hit.body, cached: true })));
     try {
-      const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: fdGate, seasonCache, pitchCache, pitchSeasonCache });
+      const body = await fillLineupArabic(await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: fdGate, seasonCache, pitchCache, pitchSeasonCache }));
       // A body built around a vendor refusal is not data. Serving it as one would
       // turn "try again in a minute" into "these clubs never met", and storing it
       // would make that permanent. The last good body wins; with none, the answer
@@ -5459,7 +5503,7 @@ async function warmFinishedDetails({ days = 2, cap = 20, dayGapMs = 70_000, gapM
   for (const [id, leagueId] of [...ids.entries()].slice(0, cap)) {
     if (stop || matchDetailCache.has(id)) continue;
     try {
-      const body = await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: warmGate, seasonCache, pitchCache, pitchSeasonCache });
+      const body = await fillLineupArabic(await buildMatchDetail({ id, leagueId, key: KEY, pitchKey: PITCH_KEY, gate: warmGate, seasonCache, pitchCache, pitchSeasonCache }));
       // The warm body is the one a reader gets on a cache hit, and a cache hit
       // skips the request path's fills: without this the warm matches would be the
       // only ones drawing Latin names in an Arabic screen.
