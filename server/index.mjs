@@ -5148,7 +5148,13 @@ const server = http.createServer(async (req, res) => {
         overlayEgyptMatches(body.matches, { teams: body.teams, now: Date.now() }),
         sleep(2500),
       ]).catch(() => null);
-      return send(200, clearDelayed(applyDisplayLabels(withMonograms(await overlayLive(body)))));
+      // A day answered from the database is served as it stands. The live overlay costs a
+      // cold live-hub fetch - seconds - and it is the reason a restart's first home screen
+      // still took six seconds after the cache was seeded. The body is at most half an
+      // hour old when any fixture should have started, and the app polls /api/live for the
+      // minute anyway; the honest `stale` flag is already on the payload.
+      const patched = body.stale === true ? body : await overlayLive(body);
+      return send(200, clearDelayed(applyDisplayLabels(withMonograms(patched))));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
     }
