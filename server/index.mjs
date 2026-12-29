@@ -5884,6 +5884,16 @@ setTimeout(() => { warmTeamCards().catch(() => {}); }, 75_000);
 setInterval(() => { warmDayCache().catch(() => {}); }, 10 * 60_000);
 server.listen(PORT, () => {
   console.log(`vortex feed server on :${PORT} (vendor key ${KEY ? 'set' : 'NOT set'})`);
+  // The first reader after a restart must not pay for the whole assembly. The stored day
+  // for today goes into memory at once - a database read, milliseconds - and the rebuild
+  // runs behind it, so a cold process answers the home screen with a real day instead of
+  // holding the request for sixteen seconds.
+  // The competition list is the app's first call and the picker's only call: warming it
+  // here means the first reader after a restart does not meet a cold vendor fetch.
+  catalogueCache.get().catch((e) => console.warn('[seed] catalogue:', e?.message ?? e));
+  const todayForSeed = dayKey(new Date().toISOString(), DEFAULT_TZ);
+  dayCache.get(todayForSeed, () => buildDayBody({ date: todayForSeed, tz: DEFAULT_TZ }))
+    .catch((e) => console.warn('[seed] day cache:', e?.message ?? e));
   // Behind the listen: the server answers immediately, the warm-up follows.
   setTimeout(() => { warmFinishedDetails().catch((e) => console.warn('[warm] failed:', e?.message ?? e)); }, 1500);
   // The round index goes into the database on the first boot after a cold one.

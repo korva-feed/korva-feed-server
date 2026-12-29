@@ -336,12 +336,24 @@ const IN_PLAY = new Set(['live', 'ht', '1h', '2h', 'et', 'p', 'bt', 'inplay']);
  * it is very fresh - an old score shown as current is the one failure that makes
  * the app untrustworthy rather than slow.
  */
-export function snapshotUsable(body, ageMs) {
+export function snapshotUsable(body, ageMs, now = Date.now()) {
   if (!body || !Array.isArray(body.matches)) return false;
   if (!Number.isFinite(ageMs)) return false;
-  if (ageMs < 3 * 60_000) return true;
-  if (ageMs > 30 * 60_000) return false;
-  return !body.matches.some((m) => IN_PLAY.has(String(m?.status ?? '').toLowerCase()));
+  const inPlay = body.matches.some((m) => IN_PLAY.has(String(m?.status ?? '').toLowerCase()));
+  // A match in play changes every minute: only a copy from the last few minutes can be
+  // served in its place.
+  if (inPlay) return ageMs < 3 * 60_000;
+  // A fixture whose kick-off has passed but which the copy still calls upcoming may have
+  // started since, so that copy goes stale on the half hour.
+  const started = body.matches.some((m) => {
+    const ko = Date.parse(m?.kickoff ?? '');
+    return Number.isFinite(ko) && ko <= now && !['finished', 'postponed', 'cancelled', 'canceled'].includes(String(m?.status ?? '').toLowerCase());
+  });
+  if (started) return ageMs < 30 * 60_000;
+  // Nothing in play and nothing that should have started: results are final and
+  // kick-offs are set, so the stored day can answer for hours instead of making the
+  // first reader after a quiet spell pay for a full rebuild.
+  return ageMs < 6 * 60 * 60_000;
 }
 
 export function createDayCache({ ttlMs = 60_000, now = () => Date.now(), store = null, keyPrefix = 'day:v1' } = {}) {
