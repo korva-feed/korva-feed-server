@@ -990,9 +990,19 @@ async function describeMissing(parts) {
       if (label) answered.add(String(label));
     }
   }
+  // A part that failed to refresh but still carries its fixtures is not missing
+  // either. football-data.org answers an empty window while the fixture cache the day
+  // was sliced from still holds that competition's matches: the row then read "the
+  // provider returned no fixtures" above three Premier League fixtures. The raw error
+  // stays in `errors` for diagnosis; it is not a thing to print beside the fixtures.
+  const carried = new Set();
+  for (const p of parts ?? []) {
+    if (p && (p?.matches?.length ?? 0) > 0) carried.add(String(p.id ?? ''));
+  }
   const seen = new Set();
   const out = [];
   for (const part of failed) {
+    if (carried.has(String(part?.id ?? ''))) continue;
     const name = nameOf(part);
     if (answered.has(String(name?.ar ?? '')) || answered.has(String(name?.en ?? ''))) continue;
     const key = `${String(name?.ar ?? part?.id ?? '')}`;
