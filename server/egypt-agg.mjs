@@ -185,7 +185,10 @@ export function mergeOfficialNames(rows = [], official = []) {
       // Two official rows at one club on the same number would both claim the single
       // candidate, which is a guess with a name attached to it. A row that is not
       // unique on its own side is not a match either.
-      const rivals = official.filter((o) => o !== row && sameClub(o, row) && o.goals === row.goals);
+      // Two rows naming the same player are one player, not two rivals: the league list
+      // and the page's list overlap, and each must not block the other.
+      const nameOf = (r) => key(r?.name?.ar ?? r?.name?.en);
+      const rivals = official.filter((o) => o !== row && sameClub(o, row) && o.goals === row.goals && nameOf(o) !== nameOf(row));
       if (cands.length === 1 && !rivals.length) agg = cands[0];
     }
     if (!agg) continue;
@@ -195,6 +198,12 @@ export function mergeOfficialNames(rows = [], official = []) {
       agg.nameArSource = 'official';
       byName.set(key(row.name.ar), agg);
     }
+    // A list marked namesOnly is used for its spelling and nothing else. The league's
+    // list covers every scorer of the season, which makes it the best source for an
+    // Arabic name and a dangerous source for a number: matched loosely on club and goal
+    // count it once took a six-goal forward down to one. Names come from it; the goals
+    // stay the sum of the match lines we read ourselves.
+    if (row.namesOnly) continue;
     if (agg.goals !== row.goals) differences.push({ player: row?.name?.ar ?? row?.name?.en ?? '', official: row.goals, aggregated: agg.goals });
     agg.goals = row.goals;
   }

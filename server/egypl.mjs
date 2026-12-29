@@ -84,6 +84,10 @@ export async function leagueScorers({ fetchImpl = fetch } = {}) {
       teamName: { ar: text(r?.teamName) },
       goals,
       played: Number.isFinite(Number(r?.played)) ? Number(r.played) : null,
+      // This list is read for its Arabic spellings, not for its numbers: the goal count
+      // we serve is the sum of the match lines we read ourselves, and a list of 168 rows
+      // matched on club and goal count is not precise enough to overwrite it.
+      namesOnly: true,
     });
   }
   if (!out.length) throw new Error('egypl scorers: empty list');
