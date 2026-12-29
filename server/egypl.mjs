@@ -22,6 +22,7 @@
  * merge matches clubs on the name both sides agree on.
  */
 import { vendorSignal } from './timeout.mjs';
+import { canonicalClub } from './egypt-agg.mjs';
 
 const BASE = 'https://egypl-api.azurewebsites.net';
 // The league's competition/season id, as its own site uses it.
@@ -87,4 +88,165 @@ export async function leagueScorers({ fetchImpl = fetch } = {}) {
   }
   if (!out.length) throw new Error('egypl scorers: empty list');
   return out;
+}
+
+/**
+ * One day of the league's own match record.
+ *
+ * This is the source for "is this match being played right now": every match of the
+ * day with `currentMatchStatus` - the league's status id and Arabic name, whether its
+ * clock is running, when the current status started, and how much had been played
+ * before it - plus the full status history behind it.
+ *
+ * The list is read at most once a minute and only while a match of that day is inside
+ * its window, because an old match keeps whatever status it was last left in: several
+ * finished fixtures of this season still read «الشوط الاول» months later. Nothing
+ * outside the window is trusted, and the caller decides the window.
+ */
+const DAY_CACHE_MS = 60_000;
+const dayCache = new Map();
+// One read in flight per day, so a request that warms the day and the route that reads
+// it a moment later share one call instead of making two.
+const dayInflight = new Map();
+
+export async function leagueDay(date, { fetchImpl = fetch, force = false } = {}) {
+  const key = String(date ?? '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) throw new Error(`egypl day: bad date ${key}`);
+  const hit = dayCache.get(key);
+  if (!force && hit && Date.now() - hit.at < DAY_CACHE_MS) return hit.rows;
+  if (!force && dayInflight.has(key)) return dayInflight.get(key);
+  const run = readDay(key, { fetchImpl, hit });
+  dayInflight.set(key, run);
+  try {
+    return await run;
+  } finally {
+    dayInflight.delete(key);
+  }
+}
+
+async function readDay(key, { fetchImpl, hit }) {
+  try {
+    const raw = await getJson(`/Auth/${COMPETITION}/matches/${key}`, { fetchImpl });
+    const rows = (Array.isArray(raw) ? raw : []).map((m) => {
+      const st = m?.currentMatchStatus ?? null;
+      return {
+        id: m?.id != null ? String(m.id) : null,
+        kickoff: m?.date ?? null,
+        homeName: text(m?.homeTeamName),
+        awayName: text(m?.awayTeamName),
+        homeId: m?.homeTeamId != null ? String(m.homeTeamId) : null,
+        awayId: m?.awayTeamId != null ? String(m.awayTeamId) : null,
+        homeScore: Number.isFinite(Number(m?.homeScore)) ? Number(m.homeScore) : null,
+        awayScore: Number.isFinite(Number(m?.awayScore)) ? Number(m.awayScore) : null,
+        isDelayed: m?.isDelayed === true,
+        statusId: st?.matchStatusId != null ? Number(st.matchStatusId) : null,
+        statusName: text(st?.matchStatusName),
+        clock: st?.isCounterEnabled === true,
+        statusStart: st?.startAt ?? null,
+        elapsedBefore: Number.isFinite(Number(st?.timeElapsedBeforeStatus)) ? Number(st.timeElapsedBeforeStatus) : null,
+        roundName: text(m?.roundName),
+        week: m?.week ?? null,
+      };
+    });
+    dayCache.set(key, { at: Date.now(), rows });
+    return rows;
+  } catch (e) {
+    // A stale reading beats no reading: the last minute's status is the league's own,
+    // and the caller still refuses to move anything backwards on it.
+    if (hit) return hit.rows;
+    throw e;
+  }
+}
+
+/** The league's table: 20 rows with its own club ids and Arabic names. */
+export async function leagueStanding({ fetchImpl = fetch } = {}) {
+  const raw = await getJson(`/Auth/${COMPETITION}/Standing`, { fetchImpl });
+  return (Array.isArray(raw) ? raw : []).map((r) => ({
+    teamId: r?.teamId != null ? String(r.teamId) : null,
+    teamName: text(r?.teamName),
+    rank: Number.isFinite(Number(r?.rank)) ? Number(r.rank) : null,
+    played: (Number(r?.playedHome) || 0) + (Number(r?.playedAway) || 0),
+    wins: Number(r?.wins) || 0,
+    draws: Number(r?.draws) || 0,
+    loses: Number(r?.loses) || 0,
+    goalsScored: Number(r?.goalsScored) || 0,
+    goalsConceded: Number(r?.goalsConceded) || 0,
+    points: Number(r?.points) || 0,
+  }));
+}
+
+/**
+ * One club's squad, as the league registers it: Arabic name, shirt number, position
+ * in Arabic, nationality.
+ *
+ * This is the authority on a player's position - the vendor has been known to call a
+ * forward a goalkeeper - and it carries the Arabic spelling for every registered
+ * player of the league, not only the scorers.
+ */
+const squadCache = new Map();
+const SQUAD_CACHE_MS = 6 * 60 * 60_000;
+
+export async function leagueSquad(teamId, { fetchImpl = fetch } = {}) {
+  const key = String(teamId ?? '');
+  if (!/^\d+$/.test(key)) throw new Error(`egypl squad: bad team id ${key}`);
+  const hit = squadCache.get(key);
+  if (hit && Date.now() - hit.at < SQUAD_CACHE_MS) return hit.rows;
+  try {
+    const raw = await getJson(`/Auth/${COMPETITION}/teamplayers/${key}`, { fetchImpl });
+    const rows = (Array.isArray(raw) ? raw : []).map((p) => ({
+      playerId: p?.playerId != null ? String(p.playerId) : null,
+      name: text(p?.playerName),
+      shirtNumber: p?.shirtNumber ?? null,
+      position: text(p?.playerPositionName),
+      positionId: p?.playerPositionId ?? null,
+      country: text(p?.countryName),
+      teamName: text(p?.teamName),
+    })).filter((p) => p.playerId && p.name);
+    if (!rows.length) throw new Error('egypl squad: empty list');
+    squadCache.set(key, { at: Date.now(), rows });
+    return rows;
+  } catch (e) {
+    if (hit) return hit.rows;
+    throw e;
+  }
+}
+
+/**
+ * The league's own word for a position, in the app's two languages.
+ *
+ * The league registers four positions in Arabic. English is not a guess here: it is the
+ * same four, named the way an English football page names them. Anything the league
+ * sends that is not one of the four keeps its Arabic and gets no English, rather than a
+ * translation invented for it.
+ */
+const POSITION_EN = {
+  'حارس مرمى': 'Goalkeeper',
+  'مدافع': 'Defender',
+  'وسط': 'Midfielder',
+  'مهاجم': 'Forward',
+};
+
+export const leaguePosition = (ar) => {
+  const t = text(ar);
+  if (!t) return null;
+  return { ar: t, en: POSITION_EN[t] ?? null };
+};
+
+/**
+ * The squad of one of our clubs, found by the Arabic name both sides agree on.
+ *
+ * The league's club ids are its own, so the club is recognised by its name - through the
+ * same alias table the scorer merge uses - and then its squad is read. Null when the
+ * league has no club by that name, which is the honest answer for a club it does not
+ * cover.
+ */
+export async function leagueSquadForClub(clubNameAr, { fetchImpl = fetch } = {}) {
+  const name = text(clubNameAr);
+  if (!name) return null;
+  const standing = await leagueStanding({ fetchImpl });
+  const want = canonicalClub(name);
+  const row = standing.find((r) => canonicalClub(r.teamName) === want);
+  if (!row) return null;
+  const players = await leagueSquad(row.teamId, { fetchImpl });
+  return { teamId: row.teamId, teamName: row.teamName, players };
 }

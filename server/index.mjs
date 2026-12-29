@@ -81,7 +81,8 @@ import { AR_CLUBS, VENDOR_AR_FIX } from './club-names.mjs';
 import { careerFor, careerNote } from './wiki-career.mjs';
 import { normName } from './norm.mjs';
 import { matchContributions, addToTotals, toScorerRows, markNames, mergeOfficialNames, markUnconfirmedNames, nameArabicTrustworthy } from './egypt-agg.mjs';
-import { leagueScorers } from './egypl.mjs';
+import { leagueScorers, leagueSquadForClub, leaguePosition, leagueDay } from './egypl.mjs';
+import { overlayEgyptMatches, cairoDate } from './egypl-live.mjs';
 import { clubInfobox, clubInfoboxAr, articleTitleFor } from './wiki-infobox.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
@@ -1298,6 +1299,10 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3, seed
 
 async function buildDayBody({ date, tz }) {
   const deadline = Date.now() + DAY_BUDGET_MS;
+  // Today's league record is fetched alongside the providers rather than after them, so
+  // the status overlay at the end of this function reads a warm cache and the day feed
+  // pays nothing for it. A failure here costs the overlay, never the day.
+  if (date === cairoDate(new Date().toISOString())) leagueDay(date).catch(() => null);
   const partError = (id, provider, e) => ({ id, provider, name: L('', ''), country: L('', ''), matches: [], teams: {}, error: String(e?.message ?? e) });
   const [arab, football, extra, cups] = await Promise.all([
     withinBudget(arabParts({ date, tz }).catch((e) => [partError('arab', 'arab', e)]), deadline, [partError('arab', 'arab', 'timed out inside the day budget')]),
@@ -1314,6 +1319,13 @@ async function buildDayBody({ date, tz }) {
   // row says which: inside the grace it is a late kick-off (`delayed`); past the grace
   // the match has almost certainly begun and our numbers are the thing that is late
   // (`startedWaiting`). Neither invents a score or a minute.
+  // Egypt's status comes from the league's own match record when a fixture of this day
+  // is inside its window. This is the one source that knows a match is being played
+  // while the vendor is still saying it has not started: it moves a row forward, fills
+  // a minute only from the league's running clock, and never takes a score from a field
+  // the league has not filled. A reading that ranks behind the row is recorded and
+  // ignored, so nothing on screen goes backwards.
+  const leagueMoves = await overlayEgyptMatches(day.matches, { teams: day.teams, now: Date.now() });
   const nowMs = Date.now();
   for (const m of day.matches ?? []) {
     const status = String(m.status ?? '').toLowerCase();
@@ -1348,6 +1360,23 @@ async function buildDayBody({ date, tz }) {
     unread: described.unread,
     nextMatchday: nextMatchday({ date, tz, parts }),
     cap: DAY_LEAGUE_CAP,
+    // What the league's own record did to this day: rows it moved forward, minutes it
+    // filled in, readings that ranked behind the row, and status ids we have not seen.
+    // Absent when it touched nothing, so the payload stays as it was for every other day.
+    ...(leagueMoves.moved.length || leagueMoves.minuteFilled.length || leagueMoves.behind.length
+      || leagueMoves.unknown.length || leagueMoves.error
+      ? {
+        leagueStatus: {
+          source: 'egyptianproleague league service',
+          ...(leagueMoves.error ? { error: leagueMoves.error } : {}),
+          ...(leagueMoves.rows ? { rows: leagueMoves.rows } : {}),
+          ...(leagueMoves.moved.length ? { moved: leagueMoves.moved } : {}),
+          ...(leagueMoves.minuteFilled.length ? { minuteFilled: leagueMoves.minuteFilled } : {}),
+          ...(leagueMoves.behind.length ? { behind: leagueMoves.behind } : {}),
+          ...(leagueMoves.unknown.length ? { unknownStatus: leagueMoves.unknown } : {}),
+        },
+      }
+      : {}),
   };
   // A rebuild that lost competitions to a rate limit must not replace a day that had
   // them. The provider's minute is spent by a burst - a forced read on top of the
@@ -5110,6 +5139,15 @@ const server = http.createServer(async (req, res) => {
     const tz = url.searchParams.get('tz') ?? DEFAULT_TZ;
     try {
       const body = await dayCache.get(date, () => buildDayBody({ date, tz }), { force: url.searchParams.get('force') === '1' });
+      // The day body is rebuilt every ten minutes; the league's own record is read at most
+      // once a minute. Applying it here, to the body about to be sent, keeps an Egyptian
+      // row within a minute of the league without a rebuild and without a vendor call. The
+      // budget is short - a slow league must not hold the day feed - and the next request
+      // tries again.
+      await Promise.race([
+        overlayEgyptMatches(body.matches, { teams: body.teams, now: Date.now() }),
+        sleep(1500),
+      ]).catch(() => null);
       return send(200, clearDelayed(applyDisplayLabels(withMonograms(await overlayLive(body)))));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
@@ -5302,6 +5340,25 @@ const server = http.createServer(async (req, res) => {
         const ar = await arabicClubNameFor(card?.team?.name?.en ?? '');
         if (ar && card?.team?.name) card.team.name.ar = ar;
         persistPlayerArabicNames();
+        // The league registers every player of every club with an Arabic name, a shirt
+        // number and a position, and that registration is the authority on all three.
+        // It is attached when the club is one the league covers, and its absence is not
+        // an error: the card is complete without it.
+        if (String(card?.team?.id ?? '').startsWith('pa-egy-') && card?.team?.name?.ar) {
+          const squad = await leagueSquadForClub(card.team.name.ar).catch(() => null);
+          if (squad?.players?.length) {
+            card.squad = {
+              source: 'egyptianproleague league service',
+              club: squad.teamName,
+              players: squad.players.map((p) => ({
+                name: p.name,
+                shirtNumber: p.shirtNumber,
+                position: leaguePosition(p.position),
+                country: p.country,
+              })),
+            };
+          }
+        }
         return send(200, applyDisplayLabels(card));
       }
       // No team found is two different answers: a competition we could not read
@@ -5411,7 +5468,28 @@ const server = http.createServer(async (req, res) => {
     if (!playerId) return send(400, { error: 'missing id' });
     try {
       const card = await playerCard({ playerId, leagueId, debug: url.searchParams.get('debug') === '1' });
-      if (card) return send(200, card);
+      if (card) {
+        // The league's registration is the authority on a player's position and shirt
+        // number - the vendor has called a forward a goalkeeper - so it replaces the
+        // vendor's word when the same Arabic name is registered at the same club, and
+        // only then: an unmatched name keeps what the card already says.
+        if (String(card?.team?.id ?? '').startsWith('pa-egy-') && card?.team?.name?.ar) {
+          const arabicName = String(card?.player?.name?.ar ?? '').trim();
+          if (/[\u0600-\u06FF]/.test(arabicName)) {
+            const squad = await leagueSquadForClub(card.team.name.ar).catch(() => null);
+            const hits = (squad?.players ?? []).filter((p) => p.name === arabicName);
+            if (hits.length === 1) {
+              const reg = hits[0];
+              card.player.positionVendor = card.player.position ?? null;
+              card.player.position = leaguePosition(reg.position) ?? card.player.position;
+              card.player.positionSource = 'league';
+              if (reg.shirtNumber != null) card.player.shirtNumber = reg.shirtNumber;
+              card.player.registration = { source: 'egyptianproleague league service', club: squad.teamName, playerId: reg.playerId };
+            }
+          }
+        }
+        return send(200, card);
+      }
       return send(404, { error: 'unknown player' });
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
@@ -5436,13 +5514,21 @@ const server = http.createServer(async (req, res) => {
         sleep(2500),
       ]);
     }
+    const snapshots = ids.map((id) => liveHub.snapshot(id));
+    // The league's own record for Egypt, on the same row the hub returns: the vendor can
+    // say nothing while the league's clock runs, and the snapshot is what the live screen
+    // draws. Forward only, minute only from the league's clock, no score it has not filled.
+    const leagueMoves = await overlayEgyptMatches(snapshots, { now: Date.now() }).catch(() => null);
     return send(200, {
       updatedAt: new Date().toISOString(),
       // What the client should poll at. The server refreshes at the same
       // cadence, so polling faster only costs the phone's battery.
       pollAfterSeconds: 20,
       refreshSeconds: liveHub._config.intervalMs / 1000,
-      matches: ids.map((id) => liveHub.snapshot(id)),
+      matches: snapshots,
+      ...(leagueMoves && (leagueMoves.moved.length || leagueMoves.minuteFilled.length || leagueMoves.behind.length || leagueMoves.error)
+        ? { leagueStatus: { source: 'egyptianproleague league service', ...(leagueMoves.error ? { error: leagueMoves.error } : {}), ...(leagueMoves.moved.length ? { moved: leagueMoves.moved } : {}), ...(leagueMoves.minuteFilled.length ? { minuteFilled: leagueMoves.minuteFilled } : {}), ...(leagueMoves.behind.length ? { behind: leagueMoves.behind } : {}) } }
+        : {}),
     });
   }
 
@@ -5573,6 +5659,30 @@ const server = http.createServer(async (req, res) => {
             body.standingsPending = true;
           }
         } catch { body.standingsPending = true; }
+      }
+      // Egypt's status on the match page comes from the league's own record, on the
+      // same forward-only rule the day feed uses: the card, the row and the live screen
+      // must not disagree about whether the ball is rolling. The league's minute is
+      // taken only while its clock runs, and its score only when it filled both numbers.
+      if (String(id).startsWith('pa-egy-') && body?.fixture) {
+        const row = { ...body.fixture, leagueId: body.fixture.leagueId ?? leagueId };
+        const moves = await overlayEgyptMatches([row], { teams: body.teams ?? {}, now: Date.now() }).catch(() => null);
+        if (moves && (moves.moved.length || moves.minuteFilled.length)) {
+          body.fixture = {
+            ...body.fixture,
+            status: row.status,
+            ...(row.minute != null ? { minute: row.minute, minuteComputed: false, minuteSource: 'league' } : {}),
+            ...(row.homeScore != null ? { homeScore: row.homeScore, awayScore: row.awayScore, scoreSource: row.scoreSource } : {}),
+            ...(row.leagueStatus ? { leagueStatus: row.leagueStatus } : {}),
+          };
+          if (row.status === 'live' || row.status === 'ht') delete body.fixture.startedWaiting;
+          body.leagueStatus = {
+            source: 'egyptianproleague league service',
+            ...(moves.moved.length ? { moved: moves.moved } : {}),
+            ...(moves.minuteFilled.length ? { minuteFilled: moves.minuteFilled } : {}),
+            ...(moves.behind.length ? { behind: moves.behind } : {}),
+          };
+        }
       }
       return send(200, applyDisplayLabels(withMonograms(body)));
     } catch (e) {
