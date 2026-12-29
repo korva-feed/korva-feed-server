@@ -78,10 +78,14 @@ export function leagueMinute(row, now = Date.now()) {
   const started = leagueTime(row?.statusStart);
   if (!Number.isFinite(started)) return null;
   const elapsed = Math.floor((now - started) / 60_000);
-  if (elapsed < 0 || elapsed > 70) return null;
+  if (elapsed < 0) return null;
   const base = Number.isFinite(row?.elapsedBefore) ? row.elapsedBefore : def.elapsedBefore ?? 0;
+  // A status that has been running far past its own half is a status the league has not
+  // advanced yet, not a 58th minute of the first half: the minute is refused rather than
+  // printed, and the row shows the status without a number.
+  if (elapsed > def.half - base + 10) return null;
   const minute = base + Math.max(0, elapsed);
-  return minute >= 1 ? Math.min(minute, def.half + 15) : null;
+  return minute >= 1 ? minute : null;
 }
 
 /**

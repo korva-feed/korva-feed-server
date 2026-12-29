@@ -132,7 +132,20 @@ async function readDay(key, { fetchImpl, hit }) {
   try {
     const raw = await getJson(`/Auth/${COMPETITION}/matches/${key}`, { fetchImpl });
     const rows = (Array.isArray(raw) ? raw : []).map((m) => {
-      const st = m?.currentMatchStatus ?? null;
+      // The league's own history is the better record of where a match is: tonight its
+      // currentMatchStatus still read «الشوط الاول» with a running clock nine minutes
+      // after the history showed «استراحة» had begun. The newest entry by its own start
+      // time wins, and currentMatchStatus is the fallback when the history is empty.
+      const hist = Array.isArray(m?.matchStatusHistory) ? m.matchStatusHistory : [];
+      const newest = hist.reduce((best, h) => {
+        const t = Date.parse(`${String(h?.startAt ?? '').replace(/Z$/, '')}Z`);
+        if (!Number.isFinite(t)) return best;
+        if (!best || t > best.at) return { at: t, h };
+        return best;
+      }, null);
+      const current = m?.currentMatchStatus ?? null;
+      const currentAt = Date.parse(`${String(current?.startAt ?? '').replace(/Z$/, '')}Z`);
+      const st = newest && (!Number.isFinite(currentAt) || newest.at > currentAt) ? newest.h : current;
       return {
         id: m?.id != null ? String(m.id) : null,
         kickoff: m?.date ?? null,

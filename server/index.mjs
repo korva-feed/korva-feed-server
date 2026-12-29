@@ -5146,7 +5146,7 @@ const server = http.createServer(async (req, res) => {
       // tries again.
       await Promise.race([
         overlayEgyptMatches(body.matches, { teams: body.teams, now: Date.now() }),
-        sleep(1500),
+        sleep(2500),
       ]).catch(() => null);
       return send(200, clearDelayed(applyDisplayLabels(withMonograms(await overlayLive(body)))));
     } catch (e) {
