@@ -113,14 +113,19 @@ export function createLiveHub({ fetchOne, now = () => Date.now(), ...options } =
       // seen this match in play is the vendor losing the thread - not the match being
       // unplayed. The last state stands, marked with the time it was true, so a screen
       // can say "last update 19:18" instead of claiming the match never began.
-      const regressed = prev
-        && (prev.status === 'live' || prev.status === 'ht' || prev.status === 'finished')
-        && (!raw || raw.status === 'upcoming')
-        && !raw?.cancelled
-        && (raw?.liveStale || raw?.liveAgeSeconds == null);
+      // A match we have seen in play is never un-played. The vendor does drop a live
+      // match back to "not started" with a fresh age - it loses the thread mid-match -
+      // and a status that moves backwards on the day feed is the one failure a live
+      // app cannot have. Once started is seen, the only status that can follow is a
+      // finish; a "not started" answer from then on is the vendor losing the match, and
+      // the last state stands, marked with the time it was true.
+      const startedBefore = Boolean(prev?.everStarted)
+        || prev?.status === 'live' || prev?.status === 'ht' || prev?.status === 'finished';
+      const rawStarted = raw?.status === 'live' || raw?.status === 'ht' || raw?.status === 'finished';
+      const regressed = prev && startedBefore && (!raw || raw.status === 'upcoming') && !raw?.cancelled;
       const body = regressed
-        ? { ...prev, staleSince: prev.staleSince ?? now(), liveStale: true, degraded: true }
-        : raw;
+        ? { ...prev, everStarted: true, staleSince: prev.staleSince ?? now(), liveStale: true, degraded: true }
+        : (raw ? { ...raw, everStarted: rawStarted || startedBefore } : raw);
       e.at = now();
       e.body = body;
       e.error = null;

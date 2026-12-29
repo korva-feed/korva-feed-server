@@ -1218,7 +1218,13 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3, seed
         setTimeout(() => refreshAfterFinish(m), 0);
       }
       m.status = 'finished';
-    } else if (snap.status === 'started') m.status = 'live';
+    } else if (snap.status === 'started' || snap.status === 'live') m.status = 'live';
+    // The floor: a match the live feed has once reported in play stays in play until a
+    // finish arrives, whatever the fixtures list or a later empty snapshot says.
+    if (snap.everStarted && m.status !== 'finished' && m.status !== 'live') {
+      m.status = 'live';
+      delete m.delayed;
+    }
     else if (m.status === 'live') {
       // The in-play feed is the authority on whether a whistle has gone. It says this
       // match has not started - and the live module keeps a match it has once seen
