@@ -14,17 +14,26 @@
 /** The stat values inside one player's line, by the feed's stable inner key. */
 import { normName } from './norm.mjs';
 
+const STAT_KEYS = {
+  goals: ['goals'],
+  assists: ['assists'],
+  yellow: ['yellow_cards', 'yellowcards', 'yellow_card', 'yellow'],
+  red: ['red_cards', 'redcards', 'red_card', 'red'],
+  rating: ['rating', 'player_rating'],
+};
+
 export function playerStats(line) {
   const out = {};
   const walk = (node) => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) { node.forEach(walk); return; }
     const key = String(node.key ?? node.name ?? '').toLowerCase();
-    if (key === 'goals' || key === 'assists') {
+    const field = Object.entries(STAT_KEYS).find(([, names]) => names.includes(key))?.[0];
+    if (field) {
       const stat = node.stat && typeof node.stat === 'object' ? node.stat : null;
       const raw = node.value ?? node.raw ?? node.total ?? stat?.value ?? stat?.total ?? stat?.raw;
       const n = Number(raw);
-      if (Number.isFinite(n) && out[key] === undefined) out[key] = n;
+      if (Number.isFinite(n) && out[field] === undefined) out[field] = n;
     }
     for (const v of Object.values(node)) walk(v);
   };
@@ -57,6 +66,11 @@ export function matchContributions(body) {
           teamName: node.team?.name ?? null,
           goals: stats.goals ?? 0,
           assists: stats.assists ?? 0,
+          // Cards and the rating are kept only when the vendor sent them: a field it did
+          // not send is unknown, not zero, and the player's match list says so.
+          ...(stats.yellow !== undefined ? { yellow: stats.yellow } : {}),
+          ...(stats.red !== undefined ? { red: stats.red } : {}),
+          ...(stats.rating !== undefined ? { rating: stats.rating } : {}),
         });
       }
     }

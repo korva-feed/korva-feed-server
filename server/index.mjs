@@ -1937,10 +1937,58 @@ let lastStanding = null;
 let lastEgyptAggError = null;
 
 const egyptAggKey = () => `egypt-agg:v1:${EGYPT_AGG_SEASON()}`;
+/**
+ * Every player's line in every finished match of the season.
+ *
+ * The totals above answer "how many", this answers "which ones": for each match a
+ * player appears in, the competition, the date, the opponent, his goals, assists,
+ * cards and the vendor's rating. It is filled by the same crawl, from the same
+ * per-match payload, and kept apart from the totals so a half-filled match list can
+ * never thin the scorer table.
+ */
+const egyptMatchesKey = () => `egypt-matches:v1:${EGYPT_AGG_SEASON()}`;
 
 async function readEgyptAgg() {
   const row = await stageStore?.read(egyptAggKey()).catch(() => null);
   return row?.body ?? null;
+}
+
+async function readEgyptMatches() {
+  const row = await stageStore?.read(egyptMatchesKey()).catch(() => null);
+  return row?.body ?? null;
+}
+
+/**
+ * One match's player lines -> one row per player, with the match around them.
+ *
+ * The club comes from the league body (Arabic natively) and the opponent is the other
+ * side of that fixture. A field the vendor did not send is left out rather than set to
+ * zero: an unknown card count is not "no cards".
+ */
+function addMatchRows(byPlayer, match, body, contributions) {
+  const next = { ...byPlayer };
+  for (const c of contributions ?? []) {
+    const teamId = String(c.teamId ?? '');
+    const homeId = String(match.homeId ?? '');
+    const isHome = Boolean(teamId) && homeId.endsWith(teamId);
+    const oppId = isHome ? match.awayId : match.homeId;
+    const opp = body?.teams?.[oppId]?.name ?? null;
+    const row = {
+      matchId: match.id,
+      kickoff: match.kickoff ?? null,
+      competition: match.competition ?? null,
+      opponent: opp,
+      home: isHome,
+      goals: c.goals ?? 0,
+      assists: c.assists ?? 0,
+      ...(c.yellow !== undefined ? { yellow: c.yellow } : {}),
+      ...(c.red !== undefined ? { red: c.red } : {}),
+      ...(c.rating !== undefined ? { rating: c.rating, ratingSource: 'vendor' } : {}),
+    };
+    const list = next[c.playerId] ?? [];
+    if (!list.some((r) => r.matchId === row.matchId)) next[c.playerId] = [...list, row];
+  }
+  return next;
 }
 
 /** One pass: sum the next few finished matches into the stored totals. */
@@ -1954,7 +2002,12 @@ async function runEgyptAggregation() {
     const state = (await readEgyptAgg()) ?? { totals: {}, done: [] };
     const done = new Set(state.done ?? []);
     let totals = state.totals ?? {};
-    const pending = finished.filter((m) => !done.has(m.id)).slice(0, EGYPT_AGG_BATCH);
+    const matchState = (await readEgyptMatches()) ?? { byPlayer: {}, done: [] };
+    const matchDone = new Set(matchState.done ?? []);
+    let byPlayer = matchState.byPlayer ?? {};
+    // One fetch feeds both stores: a match already summed into the totals may still be
+    // missing from the per-match list, and that is the only reason to read it again.
+    const pending = finished.filter((m) => !done.has(m.id) || !matchDone.has(m.id)).slice(0, EGYPT_AGG_BATCH);
     for (const match of pending) {
       try {
         // The card carries the app's own id ("pa-egy-m_4eeLsT"); the vendor only
@@ -1962,8 +2015,15 @@ async function runEgyptAggregation() {
         const vendorId = String(match.id).slice(String(match.id).lastIndexOf('m_') === -1 ? 0 : String(match.id).lastIndexOf('m_'));
         const raw = await fetchMatchPlayers(vendorId, PITCH_KEY);
         if (raw) {
-          totals = addToTotals(totals, matchContributions(raw));
-          done.add(match.id);
+          const contributions = matchContributions(raw);
+          if (!done.has(match.id)) {
+            totals = addToTotals(totals, contributions);
+            done.add(match.id);
+          }
+          if (!matchDone.has(match.id)) {
+            byPlayer = addMatchRows(byPlayer, match, body, contributions);
+            matchDone.add(match.id);
+          }
         } else {
           lastEgyptAggError = `no player lines for ${vendorId}`;
         }
@@ -2006,6 +2066,9 @@ async function runEgyptAggregation() {
       totals, done: [...done], expected: finished.length, updatedAt: new Date().toISOString(),
       ...(lastEgyptAggError ? { lastError: lastEgyptAggError } : {}),
     }).catch((e) => console.warn('[egypt-agg] store failed:', String(e?.message ?? e)));
+    await stageStore.write(egyptMatchesKey(), {
+      byPlayer, done: [...matchDone], expected: finished.length, updatedAt: new Date().toISOString(),
+    }).catch((e) => console.warn('[egypt-matches] store failed:', String(e?.message ?? e)));
   } catch (e) {
     console.warn('[egypt-agg] pass failed:', String(e?.message ?? e));
   } finally {
@@ -5540,6 +5603,50 @@ const server = http.createServer(async (req, res) => {
         // number - the vendor has called a forward a goalkeeper - so it replaces the
         // vendor's word when the same Arabic name is registered at the same club, and
         // only then: an unmatched name keeps what the card already says.
+        // Egypt: the player's own match list, from the lines we already read for the
+        // scorer table - competition, date, opponent, goals, assists, cards and the
+        // vendor's rating - and the totals we hold. A rating we compute is an average of
+        // the matches we hold, said in those words with the count, never the player's
+        // official season rating.
+        if (String(card?.team?.id ?? '').startsWith('pa-egy-')) {
+          const pm = await readEgyptMatches().catch(() => null);
+          const rows = pm?.byPlayer?.[playerId];
+          if (Array.isArray(rows) && rows.length) {
+            const sorted = [...rows].sort((a, b) => String(b.kickoff ?? '').localeCompare(String(a.kickoff ?? '')));
+            card.matches = sorted.map((r) => ({
+              matchId: r.matchId,
+              kickoff: r.kickoff,
+              competition: r.competition ?? null,
+              opponent: r.opponent ?? null,
+              home: r.home === true,
+              goals: r.goals ?? 0,
+              assists: r.assists ?? 0,
+              ...(r.yellow !== undefined ? { yellow: r.yellow } : {}),
+              ...(r.red !== undefined ? { red: r.red } : {}),
+              ...(r.rating !== undefined ? { rating: r.rating } : {}),
+            }));
+            card.matchesSource = { source: 'korva aggregation of PitchAPI match player lines', matches: sorted.length };
+            const rated = sorted.filter((r) => Number.isFinite(r.rating));
+            if (rated.length) {
+              const avg = Math.round((rated.reduce((n, r) => n + r.rating, 0) / rated.length) * 10) / 10;
+              card.seasonRating = {
+                average: avg,
+                matches: rated.length,
+                label: L('متوسط تقييم المباريات اللي عندنا', 'Average of the matches we hold'),
+                note: L('ده متوسط تقييم المباريات اللي عندنا في الدوري، مش تقييم رسمي للموسم', 'An average over the matches we hold, not an official season rating'),
+              };
+            }
+            const totals = (await readEgyptAgg().catch(() => null))?.totals?.[playerId] ?? null;
+            if (totals) {
+              card.stats = {
+                goals: totals.goals ?? 0,
+                assists: totals.assists ?? 0,
+                matches: totals.matches ?? 0,
+                source: 'korva aggregation of PitchAPI match player lines',
+              };
+            }
+          }
+        }
         if (String(card?.team?.id ?? '').startsWith('pa-egy-') && card?.team?.name?.ar) {
           const arabicName = String(card?.player?.name?.ar ?? '').trim();
           if (/[\u0600-\u06FF]/.test(arabicName)) {
