@@ -3415,7 +3415,7 @@ function clearDelayed(body) {
   return body;
 }
 
-async function overlayLive(body) {
+async function overlayLive(body, { direct = true } = {}) {
   const matches = Array.isArray(body?.matches) ? body.matches : [];
   const nowMs = Date.now();
   const candidates = matches
@@ -3440,7 +3440,7 @@ async function overlayLive(body) {
   // the reader this is for. So those few are answered directly, inside a short
   // budget: the ESPN summary behind them is cached, so the hub's own refresh
   // that follows costs nothing extra.
-  const missing = candidates.filter((m) => !patch.has(m.id)).slice(0, 4);
+  const missing = direct ? candidates.filter((m) => !patch.has(m.id)).slice(0, 4) : [];
   if (missing.length) {
     const settled = await Promise.allSettled(missing.map((m) => Promise.race([
       liveOne(m.id),
@@ -5446,12 +5446,14 @@ const server = http.createServer(async (req, res) => {
         overlayEgyptMatches(body.matches, { teams: body.teams, now: Date.now() }),
         sleep(2500),
       ]).catch(() => null);
-      // A day answered from the database is served as it stands. The live overlay costs a
-      // cold live-hub fetch - seconds - and it is the reason a restart's first home screen
-      // still took six seconds after the cache was seeded. The body is at most half an
-      // hour old when any fixture should have started, and the app polls /api/live for the
-      // minute anyway; the honest `stale` flag is already on the payload.
-      const patched = body.stale === true ? body : await overlayLive(body);
+      // A day answered from the database is served as it stands, and the live overlay's
+      // cold fetch is what used to make a restart's first home screen take six seconds.
+      // But skipping the overlay altogether left every live match saying "لم تبدأ" on the
+      // day screen whenever the day was being carried - which is exactly when the stored
+      // statuses are oldest. So a stale day still takes the cheap half of the overlay,
+      // from live snapshots the app's own polling has already warmed, and skips only the
+      // vendor fetch that costs seconds.
+      const patched = await overlayLive(body, { direct: body.stale !== true });
       return send(200, clearDelayed(applyDisplayLabels(withMonograms(patched))));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
