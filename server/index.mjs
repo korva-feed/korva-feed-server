@@ -5698,7 +5698,10 @@ const server = http.createServer(async (req, res) => {
             card.matches = sorted.map((r) => ({
               matchId: r.matchId,
               kickoff: r.kickoff,
-              competition: r.competition ?? null,
+              // Every row in this store is an Egyptian Premier League match: the
+              // crawl reads one competition. A row stored before the competition was
+              // carried says so here rather than showing an empty cell.
+              competition: r.competition ?? L('الدوري المصري', 'Egyptian Premier League'),
               opponent: r.opponent ?? null,
               home: r.home === true,
               goals: r.goals ?? 0,
