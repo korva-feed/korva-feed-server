@@ -3415,7 +3415,7 @@ function clearDelayed(body) {
   return body;
 }
 
-async function overlayLive(body, { direct = true } = {}) {
+async function overlayLive(body) {
   const matches = Array.isArray(body?.matches) ? body.matches : [];
   const nowMs = Date.now();
   const candidates = matches
@@ -3440,7 +3440,7 @@ async function overlayLive(body, { direct = true } = {}) {
   // the reader this is for. So those few are answered directly, inside a short
   // budget: the ESPN summary behind them is cached, so the hub's own refresh
   // that follows costs nothing extra.
-  const missing = direct ? candidates.filter((m) => !patch.has(m.id)).slice(0, 4) : [];
+  const missing = candidates.filter((m) => !patch.has(m.id)).slice(0, 4);
   if (missing.length) {
     const settled = await Promise.allSettled(missing.map((m) => Promise.race([
       liveOne(m.id),
@@ -5446,14 +5446,12 @@ const server = http.createServer(async (req, res) => {
         overlayEgyptMatches(body.matches, { teams: body.teams, now: Date.now() }),
         sleep(2500),
       ]).catch(() => null);
-      // A day answered from the database is served as it stands, and the live overlay's
-      // cold fetch is what used to make a restart's first home screen take six seconds.
-      // But skipping the overlay altogether left every live match saying "لم تبدأ" on the
-      // day screen whenever the day was being carried - which is exactly when the stored
-      // statuses are oldest. So a stale day still takes the cheap half of the overlay,
-      // from live snapshots the app's own polling has already warmed, and skips only the
-      // vendor fetch that costs seconds.
-      const patched = await overlayLive(body, { direct: body.stale !== true });
+      // A day answered from the database takes the same overlay as a fresh one. Skipping
+      // it to save the cold fetch left every live match saying "لم تبدأ" on the day screen
+      // whenever the day was being carried - which is exactly when the stored statuses are
+      // oldest. The hub now keeps a match in play refreshed until it is over, so the fetch
+      // is warm in the normal case; the first reader after a quiet spell pays it once.
+      const patched = await overlayLive(body);
       return send(200, clearDelayed(applyDisplayLabels(withMonograms(patched))));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });

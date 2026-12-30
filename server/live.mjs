@@ -152,8 +152,19 @@ export function createLiveHub({ fetchOne, now = () => Date.now(), ...options } =
     try {
       const t = now();
       // Drop matches nobody has asked about for a while: the hub is demand
-      // driven, so an abandoned match stops costing vendor calls.
-      for (const [id, e] of entries) if (t - e.demand > cfg.demandMs) entries.delete(id);
+      // driven, so an abandoned match stops costing vendor calls. A match in play
+      // is the exception. Demand expiry used to drop it three minutes after the
+      // last reader left, and then the day feed's live overlay had nothing to patch
+      // with - so the day screen showed a match at minute 30 as لم تبدأ until
+      // somebody opened the live tab again. A match we have seen in play keeps
+      // being refreshed until it is over, whoever is watching.
+      for (const [id, e] of entries) {
+        const inPlay = e.body?.status === 'live' || e.body?.status === 'ht';
+        const kick = Date.parse(e.body?.kickoff ?? '');
+        const over = Number.isFinite(kick) && t - kick > 4 * 3600_000;
+        if (inPlay && !over) { e.demand = t; continue; }
+        if (t - e.demand > cfg.demandMs) entries.delete(id);
+      }
       const due = [...entries.values()].filter((e) => t >= e.nextAt).sort((a, b) => a.nextAt - b.nextAt);
       for (const e of due) {
         // Sequential on purpose: this is a background refresher on a shared
