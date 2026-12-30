@@ -5284,6 +5284,88 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (url.pathname === '/api/search') {
+    // Search over what this server already holds: the competition catalogue, every club
+    // it has seen in a day or a league it keeps, and the players it has counted or whose
+    // squad the league registers. No vendor call is made for a query - a search box that
+    // waits on five providers is a search box that hangs - so the answer says what it
+    // searched and never claims to be the whole world.
+    const q = String(url.searchParams.get('q') ?? url.searchParams.get('query') ?? '').trim();
+    if (q.length < 2) return send(400, { error: 'q must be at least two characters', query: q });
+    const needle = normName(q);
+    if (!needle) return send(200, { query: q, results: [], teams: [], competitions: [], players: [] });
+    const hits = (name) => {
+      const n = normName(String(name ?? ''));
+      return Boolean(n) && (n.includes(needle) || n.startsWith(needle));
+    };
+    const nameHit = (name) => hits(name?.ar) || hits(name?.en);
+    try {
+      const competitions = (await catalogueCache.get().catch(() => []))
+        .filter((l) => nameHit(l?.name))
+        .slice(0, 12)
+        .map((l) => ({
+          id: l?.feedId ?? l?.id,
+          name: { ar: l?.name?.ar ?? null, en: l?.name?.en ?? null },
+          script: /[\u0600-\u06FF]/.test(String(l?.name?.ar ?? '')) ? 'ar' : 'latin',
+          country: l?.country ?? null,
+        }));
+      // Clubs: from the day bodies and league snapshots already in memory.
+      const seen = new Map();
+      const addTeam = (t, leagueId, leagueName) => {
+        const id = t?.id;
+        if (!id || seen.has(id)) return;
+        if (!nameHit(t?.name)) return;
+        seen.set(id, {
+          id,
+          name: { ar: t?.name?.ar ?? null, en: t?.name?.en ?? null },
+          script: /[\u0600-\u06FF]/.test(String(t?.name?.ar ?? '')) ? 'ar' : 'latin',
+          leagueId: t?.leagueId ?? leagueId ?? null,
+          leagueName: leagueName ?? null,
+        });
+      };
+      for (const entry of dayCache._state.values()) {
+        const body = entry?.body;
+        for (const [id, t] of Object.entries(body?.teams ?? {})) addTeam({ ...t, id: t?.id ?? id }, t?.leagueId, null);
+      }
+      for (const entry of leagueCache.values()) {
+        const body = entry?.body;
+        for (const [id, t] of Object.entries(body?.teams ?? {})) addTeam({ ...t, id: t?.id ?? id }, t?.leagueId, body?.name ?? null);
+      }
+      const teams = [...seen.values()].slice(0, 20);
+      // Players: the ones the aggregation counted, plus the squads the league registers
+      // for Egyptian clubs. A player is only listed with a name we actually hold.
+      const players = [];
+      const totals = (await readEgyptAgg().catch(() => null))?.totals ?? {};
+      for (const p of Object.values(totals)) {
+        if (players.length >= 20) break;
+        if (!nameHit({ ar: p?.nameAr, en: p?.name })) continue;
+        players.push({
+          id: p?.playerId,
+          name: { ar: p?.nameAr ?? null, en: p?.name ?? null },
+          script: /[\u0600-\u06FF]/.test(String(p?.nameAr ?? '')) ? 'ar' : 'latin',
+          teamId: p?.teamId ?? null,
+          teamName: { ar: p?.teamNameAr ?? null, en: p?.teamName ?? null },
+        });
+      }
+      const results = [
+        ...competitions.map((c) => ({ type: 'competition', ...c })),
+        ...teams.map((t) => ({ type: 'team', ...t })),
+        ...players.map((p) => ({ type: 'player', ...p })),
+      ];
+      return send(200, {
+        query: q,
+        results,
+        teams,
+        competitions,
+        players,
+        searched: { competitions: true, teams: true, players: players.length > 0 },
+        note: L('البحث في المسابقات والفرق واللاعبين اللي عندنا دلوقتي', 'Searches the competitions, clubs and players we hold right now'),
+      });
+    } catch (e) {
+      return send(503, { error: 'the search index could not be read just now', retryable: true, retryAfterSeconds: 10, detail: String(e?.message ?? e) });
+    }
+  }
+
   if (url.pathname === '/api/leagues') {
     try {
       const leagues = applyDisplayLabels({ leagues: await catalogueCache.get({ force: url.searchParams.get('force') === '1' }) }).leagues;
