@@ -2034,6 +2034,26 @@ async function runEgyptAggregation() {
       }
       await sleep(EGYPT_AGG_GAP_MS);
     }
+    // The per-match store is the fuller record: it was built by re-reading every finished
+    // match, while the totals were summed over days and can be a goal or a match short.
+    // Once the per-match store covers the season, the totals are summed from it, so a
+    // scorer's count and his own match list can never disagree. Until then the old totals
+    // stand rather than being replaced by a half-filled sum.
+    if (matchDone.size >= finished.length && Object.keys(byPlayer).length) {
+      const rebuilt = {};
+      for (const [pid, rows] of Object.entries(byPlayer)) {
+        const base = totals[pid] ?? {};
+        const sum = rows.reduce((acc, r) => ({
+          goals: acc.goals + (Number(r.goals) || 0),
+          assists: acc.assists + (Number(r.assists) || 0),
+          matches: acc.matches + 1,
+        }), { goals: 0, assists: 0, matches: 0 });
+        rebuilt[pid] = { ...base, playerId: pid, goals: sum.goals, assists: sum.assists, matches: sum.matches };
+      }
+      // A player the totals knew and the per-match list does not is kept, not dropped.
+      for (const [pid, t] of Object.entries(totals)) if (!rebuilt[pid]) rebuilt[pid] = t;
+      totals = rebuilt;
+    }
     // The vendor names players in Latin only, so each name is asked for once from the
     // Arabic Wikipedia title the rest of the app already uses, and the answer is kept
     // in the totals. The club comes from the league body, which carries Arabic names
