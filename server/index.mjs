@@ -82,7 +82,7 @@ import { careerFor, careerNote } from './wiki-career.mjs';
 import { normName } from './norm.mjs';
 import { matchContributions, addToTotals, toScorerRows, markNames, mergeOfficialNames, markUnconfirmedNames, nameArabicTrustworthy } from './egypt-agg.mjs';
 import { leagueScorers, leagueSquadForClub, leaguePosition, leagueDay } from './egypl.mjs';
-import { overlayEgyptMatches, cairoDate } from './egypl-live.mjs';
+import { overlayEgyptMatches, cairoDate, inWindow } from './egypl-live.mjs';
 import { clubInfobox, clubInfoboxAr, articleTitleFor } from './wiki-infobox.mjs';
 import { fetchLeagueById } from './pitchapi.mjs';
 import { mapLeague as mapPitchLeague, fetchPlayerById } from './pitchapi.mjs';
@@ -1968,6 +1968,59 @@ async function readEgyptMatches() {
  * already marked done, and only fields the row does not already have, so the two writers
  * cannot fight over a value. Coverage therefore grows with the matches we actually hold.
  */
+const egyptDetailKey = () => `egypt-details:v1:${EGYPT_AGG_SEASON()}`;
+let egyptDetailRunning = false;
+
+/**
+ * The quiet-hours pass that fills the season's cards and ratings.
+ *
+ * Every finished match needs its detail read once to get cards and a rating per player,
+ * which is 128 detail fetches - about seventeen minutes of vendor calls at eight seconds
+ * apart. It runs only between 23:00 and 06:00 Cairo, so it never competes with the live
+ * reads a match screen needs, and it stops entirely while any Egyptian fixture is inside
+ * its window. Progress is kept in the database per match, so a restart resumes instead of
+ * starting the season again.
+ */
+async function runEgyptDetailPass({ now = Date.now(), perTick = 8, gapMs = 8_000 } = {}) {
+  if (egyptDetailRunning || !PITCH_KEY || !stageStore) return 0;
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: DEFAULT_TZ, hour: '2-digit', hour12: false }).format(new Date(now)));
+  if (!(hour >= 23 || hour < 6)) return 0;
+  egyptDetailRunning = true;
+  try {
+    const body = await teamLeagueBody('pa-egy');
+    const finished = (body?.matches ?? []).filter((m) => m.status === 'finished' && m.id);
+    // The live path comes first: while any Egyptian fixture is in its window, this pass
+    // does not spend a single vendor call.
+    if (finished.some((m) => inWindow(m.kickoff, now))) return 0;
+    const state = (await stageStore.read(egyptDetailKey()).catch(() => null))?.body ?? { done: [] };
+    const done = new Set(state.done ?? []);
+    const pending = finished.filter((m) => !done.has(m.id)).slice(0, perTick);
+    let filled = 0;
+    for (const match of pending) {
+      try {
+        const detail = await fillLineupArabic(await buildMatchDetail({
+          id: match.id, leagueId: 'pa-egy', key: KEY, pitchKey: PITCH_KEY, gate: warmGate,
+          seasonCache, pitchCache, pitchSeasonCache,
+        }));
+        await recordEgyptMatchDetail(match.id, detail).catch(() => null);
+        done.add(match.id);
+        await stageStore.write(egyptDetailKey(), { done: [...done], expected: finished.length, updatedAt: new Date().toISOString() }).catch(() => {});
+        filled += 1;
+      } catch (e) {
+        // A read that fails leaves the match pending rather than marking it done, and a
+        // rate limit ends the tick so the live path is never queued behind this.
+        console.warn('[egypt-details] match failed:', match.id, String(e?.message ?? e));
+        if (/\b429\b/.test(String(e?.message ?? e))) break;
+      }
+      await sleep(gapMs);
+    }
+    if (filled) console.log(`[egypt-details] filled ${filled}, ${done.size}/${finished.length} done`);
+    return filled;
+  } finally {
+    egyptDetailRunning = false;
+  }
+}
+
 async function recordEgyptMatchDetail(matchId, body) {
   if (!stageStore || !String(matchId ?? '').startsWith('pa-egy-')) return;
   const state = await readEgyptMatches().catch(() => null);
@@ -5294,6 +5347,11 @@ const server = http.createServer(async (req, res) => {
       matchesExpected: state.expected ?? 0,
       complete: (state.done?.length ?? 0) >= (state.expected ?? 0) && (state.expected ?? 0) > 0,
       players: Object.keys(state.totals ?? {}).length,
+      details: await (async () => {
+        const st = await stageStore?.read(egyptDetailKey()).catch(() => null);
+        const d = st?.body?.done?.length ?? 0;
+        return { matchesWithCardsAndRatings: d, finishedMatches: 128, complete: d >= 128 };
+      })().catch(() => null),
       naming: {
         top: top.length,
         arabicNames: top.filter((p) => arabic(p.nameAr)).length,
@@ -6155,6 +6213,9 @@ async function warmScorers() {
 if (PITCH_KEY && stageStore) {
   setTimeout(() => { runEgyptAggregation().catch(() => {}); }, 20_000);
   setInterval(() => { runEgyptAggregation().catch(() => {}); }, 120_000);
+  // Cards and ratings for the whole season, in the quiet hours only.
+  setTimeout(() => { runEgyptDetailPass().catch(() => {}); }, 90_000);
+  setInterval(() => { runEgyptDetailPass().catch(() => {}); }, 120_000);
 }
 
 // Today and the two days after it, built before anyone opens them. The first tap on
