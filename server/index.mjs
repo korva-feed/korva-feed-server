@@ -5348,9 +5348,41 @@ const server = http.createServer(async (req, res) => {
       complete: (state.done?.length ?? 0) >= (state.expected ?? 0) && (state.expected ?? 0) > 0,
       players: Object.keys(state.totals ?? {}).length,
       details: await (async () => {
+        // The number that matters is what the store actually holds, not how many matches
+        // the pass has ticked off: a detail read that returned no lineups marks its match
+        // done without giving anyone a rating, and a match filled by opening it from the
+        // app is never in the pass's progress list at all. So count the match rows.
         const st = await stageStore?.read(egyptDetailKey()).catch(() => null);
-        const d = st?.body?.done?.length ?? 0;
-        return { matchesWithCardsAndRatings: d, finishedMatches: 128, complete: d >= 128 };
+        const read = st?.body?.done?.length ?? 0;
+        const matches = await readEgyptMatches().catch(() => null);
+        const seen = new Map();
+        for (const rows of Object.values(matches?.byPlayer ?? {})) {
+          if (!Array.isArray(rows)) continue;
+          for (const row of rows) {
+            const id = String(row?.matchId ?? '');
+            if (!id.startsWith('pa-egy-')) continue;
+            const cur = seen.get(id) ?? { rating: false, card: false };
+            if (Number.isFinite(row?.rating)) cur.rating = true;
+            if (Number.isFinite(row?.yellow) || Number.isFinite(row?.red)) cur.card = true;
+            seen.set(id, cur);
+          }
+        }
+        const all = [...seen.values()];
+        const withRating = all.filter((v) => v.rating).length;
+        const withCard = all.filter((v) => v.card).length;
+        const both = all.filter((v) => v.rating && v.card).length;
+        // The season's finished count comes from the crawl, never from a number typed
+        // here: it was 128 while the feed held 130.
+        const expected = (state.expected ?? 0) > 0 ? state.expected : seen.size;
+        return {
+          matchesWithRating: withRating,
+          matchesWithCards: withCard,
+          matchesWithCardsAndRatings: both,
+          matchesWithRows: seen.size,
+          matchesRead: read,
+          finishedMatches: expected,
+          complete: expected > 0 && withRating >= expected,
+        };
       })().catch(() => null),
       naming: {
         top: top.length,
