@@ -339,6 +339,9 @@ const IN_PLAY = new Set(['live', 'ht', '1h', '2h', 'et', 'p', 'bt', 'inplay']);
 export function snapshotUsable(body, ageMs, now = Date.now()) {
   if (!body || !Array.isArray(body.matches)) return false;
   if (!Number.isFinite(ageMs)) return false;
+  // A day that was built while something was absent is a copy to fall back on for
+  // minutes, never a day to answer with for hours.
+  if (body.partial === true && ageMs > 10 * 60_000) return false;
   const inPlay = body.matches.some((m) => IN_PLAY.has(String(m?.status ?? '').toLowerCase()));
   // A match in play changes every minute: only a copy from the last few minutes can be
   // served in its place.

@@ -1299,6 +1299,9 @@ async function fillLiveScores(matches, { budgetMs = 2_500, concurrency = 3, seed
 
 async function buildDayBody({ date, tz }) {
   const deadline = Date.now() + DAY_BUDGET_MS;
+  // The day already stored for this date, read once and used twice: to name a
+  // competition this build lost, and to refuse a thinner rebuild at the end.
+  const savedDay = await stageStore?.read(`day:v1:${date}`).catch(() => null);
   // Today's league record is fetched alongside the providers rather than after them, so
   // the status overlay at the end of this function reads a warm cache and the day feed
   // pays nothing for it. A failure here costs the overlay, never the day.
@@ -1351,6 +1354,29 @@ async function buildDayBody({ date, tz }) {
   // first reader to open الترتيب does not pay the cold path.
   warmStandings();
   const described = await describeMissing(parts).catch(() => ({ missing: [], unread: [] }));
+  // A competition the stored day carried that this build does not have at all is not a
+  // quiet competition, it is a provider that answered nothing. football-data answers an
+  // empty window for a competition whose fixture cache is cold, and that is a successful
+  // answer with no error, so nothing would land in `missing` and a whole league would
+  // vanish from the day without a word. It is listed as missing, with the reason.
+  // Only against a day that is still recent, and only for today or later: a fixture list
+  // can legitimately change over weeks, and a stored day from last month is not evidence
+  // that today's build lost anything.
+  const savedAt = savedDay?.updatedAt ? Date.parse(savedDay.updatedAt) : NaN;
+  const savedRecent = Number.isFinite(savedAt) && Date.now() - savedAt < 6 * 60 * 60_000
+    && String(date) >= dayKey(new Date().toISOString(), DEFAULT_TZ);
+  const prevCompetitions = savedRecent ? (savedDay?.body?.competitions ?? []).filter((c) => c?.id) : [];
+  const lostCompetitions = prevCompetitions.filter((c) => !(day.competitions ?? []).some((x) => x?.id === c.id));
+  for (const lost of lostCompetitions) {
+    if (described.missing.some((m) => m?.id === lost.id)) continue;
+    described.missing.push({
+      id: lost.id,
+      name: lost.name ?? L('', ''),
+      code: 'provider-empty',
+      text: L('المزوّد رجّع المسابقة من غير أي مباريات', 'The provider returned the competition with no fixtures'),
+      error: 'the stored day carried this competition; this build answered with no fixtures',
+    });
+  }
   const body = {
     ...day,
     // What the day expected and could not load, named and explained, beside the raw
@@ -1385,7 +1411,7 @@ async function buildDayBody({ date, tz }) {
   // minutes. Only a body with more missing entries AND fewer matches is refused, and
   // only while the one it would replace is from the same day and under six hours old.
   try {
-    const saved = await stageStore?.read(`day:v1:${date}`).catch(() => null);
+    const saved = savedDay;
     const prev = saved?.body;
     const prevAt = saved?.updatedAt ? Date.parse(saved.updatedAt) : NaN;
     // Thirty minutes, not hours: a day held back is a day going stale, and a provider that
@@ -1394,15 +1420,28 @@ async function buildDayBody({ date, tz }) {
     const prevFresh = Number.isFinite(prevAt) && Date.now() - prevAt < 30 * 60_000;
     // Once only: a day that was already held back is not held back again, so a provider
     // that keeps refusing cannot keep the same body alive build after build.
+    // The test is matches and competitions, not missing counts: a competition that
+    // answered with an empty window raises no missing entry at all, which is exactly how
+    // a thin day slipped through. Fewer matches than the stored day, or a competition it
+    // had and this build does not, is a worse day whatever the flags say.
+    const lostFromPrev = (prev?.competitions ?? [])
+      .filter((c) => c?.id && !(body.competitions ?? []).some((x) => x?.id === c.id))
+      .map((c) => c.id);
     const worse = prevFresh && !prev?.carried
-      && (body.missing?.length ?? 0) > (prev?.missing?.length ?? 0)
-      && (body.matches?.length ?? 0) < (prev?.matches?.length ?? 0);
+      && (lostFromPrev.length > 0 || (body.matches?.length ?? 0) < (prev?.matches?.length ?? 0));
     if (worse) {
       const note = `rebuild lost ${(body.missing?.length ?? 0) - (prev?.missing?.length ?? 0)} competitions to the provider, kept the day built at ${saved.updatedAt}`;
       const kept = [...(prev?.notes ?? []).filter((n) => !String(n).startsWith('rebuild lost'))].slice(-3);
       return { ...prev, carried: true, notes: [...kept, note] };
     }
   } catch { /* a store read that fails costs the guard, not the day */ }
+  // A day built while something was absent is marked. Nothing downstream may serve it as
+  // the whole day, and a copy that is marked stops being usable within minutes rather
+  // than answering for hours.
+  // `missing` only: a competition that has never been readable and holds nothing today is
+  // a stable answer, not a gap, and marking those days partial would cost them the long
+  // usable window for nothing.
+  if ((body.missing?.length ?? 0) > 0) body.partial = true;
   return body;
 }
 
