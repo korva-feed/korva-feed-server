@@ -1959,6 +1959,52 @@ async function readEgyptMatches() {
 }
 
 /**
+ * A match page's cards and ratings, written into the per-match store.
+ *
+ * The vendor's per-match player lines carry goals and assists only, so the store has no
+ * cards and no rating for any match. Both are in the match detail we fetch when someone
+ * opens a match - the lineups carry contributions {goals, assists, yellow, red} and a
+ * rating - so opening a match fills that match's rows. Only for a match the crawl has
+ * already marked done, and only fields the row does not already have, so the two writers
+ * cannot fight over a value. Coverage therefore grows with the matches we actually hold.
+ */
+async function recordEgyptMatchDetail(matchId, body) {
+  if (!stageStore || !String(matchId ?? '').startsWith('pa-egy-')) return;
+  const state = await readEgyptMatches().catch(() => null);
+  if (!state?.byPlayer || !(state.done ?? []).includes(matchId)) return;
+  const lines = [];
+  for (const side of body?.detail?.lineups ?? []) {
+    for (const p of [...(side?.starters ?? []), ...(side?.bench ?? [])]) {
+      if (!p?.playerId) continue;
+      const c = p.contributions ?? {};
+      lines.push({ playerId: String(p.playerId), yellow: c.yellow, red: c.red, rating: p.rating });
+    }
+  }
+  if (!lines.length) return;
+  const byPlayer = { ...state.byPlayer };
+  let changed = false;
+  for (const line of lines) {
+    const rows = byPlayer[line.playerId];
+    if (!Array.isArray(rows)) continue;
+    const idx = rows.findIndex((r) => r.matchId === matchId);
+    if (idx < 0) continue;
+    const row = rows[idx];
+    const patch = {};
+    if (Number.isFinite(line.yellow) && row.yellow === undefined) patch.yellow = line.yellow;
+    if (Number.isFinite(line.red) && row.red === undefined) patch.red = line.red;
+    if (Number.isFinite(line.rating) && row.rating === undefined) { patch.rating = line.rating; patch.ratingSource = 'vendor'; }
+    if (!Object.keys(patch).length) continue;
+    const next = [...rows];
+    next[idx] = { ...row, ...patch };
+    byPlayer[line.playerId] = next;
+    changed = true;
+  }
+  if (!changed) return;
+  await stageStore.write(egyptMatchesKey(), { ...state, byPlayer, updatedAt: new Date().toISOString() })
+    .catch((e) => console.warn('[egypt-matches] detail merge failed:', String(e?.message ?? e)));
+}
+
+/**
  * One match's player lines -> one row per player, with the match around them.
  *
  * The club comes from the league body (Arabic natively) and the opponent is the other
@@ -5943,6 +5989,10 @@ const server = http.createServer(async (req, res) => {
       // same forward-only rule the day feed uses: the card, the row and the live screen
       // must not disagree about whether the ball is rolling. The league's minute is
       // taken only while its clock runs, and its score only when it filled both numbers.
+      if (String(id).startsWith('pa-egy-')) {
+        // Opening a match is what fills its cards and ratings in the player match list.
+        await recordEgyptMatchDetail(id, body).catch(() => null);
+      }
       if (String(id).startsWith('pa-egy-') && body?.fixture) {
         const row = { ...body.fixture, leagueId: body.fixture.leagueId ?? leagueId };
         const moves = await overlayEgyptMatches([row], { teams: body.teams ?? {}, now: Date.now() }).catch(() => null);
