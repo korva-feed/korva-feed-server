@@ -3453,8 +3453,8 @@ async function overlayLive(body) {
   }
   if (!patch.size) return body;
 
-  const out = matches.map((m) => {
-    const s = patch.get(m.id);
+  const patched = (m) => {
+    const s = patch.get(m?.id);
     if (!s) return m;
     const next = { ...m, status: s.status };
     if (s.minute != null) next.minute = s.minute;
@@ -3465,11 +3465,24 @@ async function overlayLive(body) {
     }
     if (s.liveSource) next.liveSource = s.liveSource;
     return next;
-  });
+  };
+  const out = matches.map(patched);
   const live = out.filter((m) => m.status === 'live' || m.status === 'ht').length;
+  // The day screen draws the competitions, not the flat list: patching only the flat
+  // list left every live match saying "لم تبدأ" under its competition while the same
+  // payload's flat list said live at minute 9, and the two counts disagreed. So the
+  // patch goes into the nested lists and their per-competition live counts too.
+  const competitions = Array.isArray(body?.competitions)
+    ? body.competitions.map((c) => {
+      const rows = Array.isArray(c?.matches) ? c.matches.map(patched) : c?.matches;
+      if (!Array.isArray(rows)) return c;
+      return { ...c, matches: rows, live: rows.filter((m) => m.status === 'live' || m.status === 'ht').length };
+    })
+    : body?.competitions;
   return {
     ...body,
     matches: out,
+    competitions,
     counts: body?.counts ? { ...body.counts, live } : body?.counts,
     liveOverlay: { patched: patch.size, at: new Date().toISOString() },
   };
