@@ -1404,6 +1404,9 @@ async function buildDayBody({ date, tz }) {
       }
       : {}),
   };
+  // Whether this build is missing anything it expected. A partial day is a copy to fall
+  // back on, never a replacement for a complete one.
+  const partial = (body.missing?.length ?? 0) > 0;
   // A rebuild that lost competitions to a rate limit must not replace a day that had
   // them. The provider's minute is spent by a burst - a forced read on top of the
   // warmer, say - and the answer to that is to keep the fuller day we already built
@@ -1427,8 +1430,14 @@ async function buildDayBody({ date, tz }) {
     const lostFromPrev = (prev?.competitions ?? [])
       .filter((c) => c?.id && !(body.competitions ?? []).some((x) => x?.id === c.id))
       .map((c) => c.id);
-    const worse = prevFresh && !prev?.carried
-      && (lostFromPrev.length > 0 || (body.matches?.length ?? 0) < (prev?.matches?.length ?? 0));
+    // A build that is missing a competition it expected never replaces a complete stored
+    // day: the stored one is the truth we already had, and a thin day looks like a quiet
+    // night. Six hours, so a genuinely changed fixture list is not pinned forever.
+    const prevComplete = Boolean(prev) && prev.partial !== true
+      && Number.isFinite(prevAt) && Date.now() - prevAt < 6 * 60 * 60_000;
+    const worse = (prevFresh && !prev?.carried
+      && (lostFromPrev.length > 0 || (body.matches?.length ?? 0) < (prev?.matches?.length ?? 0)))
+      || (partial && prevComplete);
     if (worse) {
       const note = `rebuild lost ${(body.missing?.length ?? 0) - (prev?.missing?.length ?? 0)} competitions to the provider, kept the day built at ${saved.updatedAt}`;
       const kept = [...(prev?.notes ?? []).filter((n) => !String(n).startsWith('rebuild lost'))].slice(-3);
@@ -1441,7 +1450,7 @@ async function buildDayBody({ date, tz }) {
   // `missing` only: a competition that has never been readable and holds nothing today is
   // a stable answer, not a gap, and marking those days partial would cost them the long
   // usable window for nothing.
-  if ((body.missing?.length ?? 0) > 0) body.partial = true;
+  if (partial) body.partial = true;
   return body;
 }
 
