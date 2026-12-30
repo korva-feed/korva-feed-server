@@ -5931,6 +5931,9 @@ const server = http.createServer(async (req, res) => {
         });
       }
       matchDetailCache.set(id, { at: Date.now(), body });
+      // A warmed match is a match we hold: its cards and ratings go into the player
+      // match list exactly as they would if a reader had opened it.
+      await recordEgyptMatchDetail(id, body).catch(() => null);
       // Kept in the database, so a rate-limited minute later can still answer with the page
       // we built. Only a body with something in it is stored.
       if (body?.fixture || (body?.detail?.events ?? []).length) {
