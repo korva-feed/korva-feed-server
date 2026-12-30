@@ -5085,7 +5085,12 @@ const server = http.createServer(async (req, res) => {
     // Comments are posted, so the preflight has to allow POST and the two
     // headers the app sends with it: its session, and the admin's token.
     'access-control-allow-methods': 'GET,POST,OPTIONS',
-    'access-control-allow-headers': 'content-type,accept,authorization,x-admin-token',
+    // `cache-control` and `pragma` are here because the app sends `cache-control:
+    // no-cache` on its reads: that makes the request non-simple, the browser
+    // preflights it, and a header missing from this list fails the preflight - so a
+    // GET that curl answers 200 with is blocked in the app with net::ERR_FAILED and
+    // the screen shows nothing. Any header the client sends on a read belongs here.
+    'access-control-allow-headers': 'content-type,accept,authorization,x-admin-token,cache-control,pragma',
     'access-control-max-age': '86400',
   };
   const send = (code, body, extra = {}) => {
