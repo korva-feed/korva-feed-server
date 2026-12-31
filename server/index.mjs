@@ -5540,7 +5540,23 @@ const server = http.createServer(async (req, res) => {
       // oldest. The hub now keeps a match in play refreshed until it is over, so the fetch
       // is warm in the normal case; the first reader after a quiet spell pays it once.
       const patched = await overlayLive(body);
-      return send(200, clearDelayed(applyDisplayLabels(withMonograms(patched))));
+      // The invariant at the edge: a competition with nothing on the day is never sent.
+      // A body already stored with an emptied entry - which is what the cup/twin
+      // interaction produced - is cleaned here too, so no stored copy can put an empty
+      // section on a screen whatever the build did.
+      const sent = Array.isArray(patched?.competitions)
+        ? {
+          ...patched,
+          competitions: patched.competitions.filter((c) => (c?.matches?.length ?? 0) > 0),
+          counts: patched?.counts
+            ? {
+              ...patched.counts,
+              competitions: patched.competitions.filter((c) => (c?.matches?.length ?? 0) > 0).length,
+            }
+            : patched?.counts,
+        }
+        : patched;
+      return send(200, clearDelayed(applyDisplayLabels(withMonograms(sent))));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
     }
