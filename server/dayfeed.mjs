@@ -255,6 +255,14 @@ export function buildDay({
   // shipped. A duplicate is never right on a screen, so it is merged here rather than
   // tolerated: the entry with fixtures wins, and any fixture the other one had that it
   // lacks is added.
+  // A competition that lost every fixture to a twin in another feed has nothing on this
+  // day and does not belong in the list: that is what left an empty كأس مصر section beside
+  // the filled one, because the cup path and the goal-api path carried the same two ties
+  // and the twin rule emptied the first.
+  for (let i = competitions.length - 1; i >= 0; i -= 1) {
+    if (!(competitions[i]?.matches?.length)) competitions.splice(i, 1);
+  }
+
   let duplicates = 0;
   const byId = new Map();
   for (const comp of competitions) {
