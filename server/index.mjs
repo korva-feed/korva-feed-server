@@ -1511,7 +1511,7 @@ async function warmDayCache({ count = 4, gapMs = 20_000 } = {}) {
  */
 const TABLE_TTL_FD = 6 * 60 * 60_000;
 const TABLE_TTL = 10 * 60_000;
-const standingsCache = createStandingsCache({ ttlMs: TABLE_TTL });
+const standingsCache = createStandingsCache({ ttlMs: TABLE_TTL, store: stageStore, prefix: 'standings:v1' });
 
 const NO_TABLE = L('مفيش جدول ترتيب متاح للبطولة دي', 'No table is available for this competition');
 /**
@@ -3235,6 +3235,49 @@ async function heldFixturesOn(provider, vendorId, def, date, tz = DEFAULT_TZ) {
   return body.matches.some((m) => dayKey(m?.kickoff ?? m?.date, tz) === date);
 }
 
+/**
+ * The fixtures we already hold for a competition, and a part built from them.
+ *
+ * When a provider refuses a read, the day used to lose that competition entirely - a
+ * refusal is not a competition that does not exist, and dropping it is the one thing a
+ * day list must never do silently. So a refused competition is filled from the last
+ * read we hold, every row stamped with the time that read happened, and the refusal
+ * stays in `errors`. Nothing is invented: a score or a minute is only what the source
+ * said at that time, and the stamp says when.
+ */
+async function heldBody(provider, vendorId, def) {
+  const key = `${provider}:${vendorId}:${def?.id ?? ''}`;
+  const inMemory = leagueCache.get(key)?.body ?? null;
+  if (inMemory) return inMemory;
+  return (await stageStore?.read(`${LEAGUE_STORE_PREFIX}:${key}`).catch(() => null))?.body ?? null;
+}
+
+async function heldPartFor({ provider, vendorId, def, date, tz = DEFAULT_TZ, message }) {
+  if (!date) return null;
+  const body = await heldBody(provider, vendorId, def).catch(() => null);
+  if (!body || !Array.isArray(body.matches)) return null;
+  const onDate = body.matches.filter((m) => m?.kickoff && dayKey(m.kickoff, tz) === date);
+  if (!onDate.length) return null;
+  const part = partsFromDataset(body, provider)[0];
+  if (!part) return null;
+  const readAt = body.updatedAt ?? null;
+  // The stamp rides on the rows as well as the competition: a row lifted from a stored
+  // read must be able to say when it was true, and a screen that shows it without that
+  // time is showing an old fact as a current one.
+  const matches = (part.matches ?? []).map((m) => (m?.kickoff && dayKey(m.kickoff, tz) === date
+    ? { ...m, readAt, heldRead: true }
+    : m));
+  return {
+    ...part,
+    matches,
+    fallback: true,
+    source: `${provider} stored read`,
+    readAt,
+    heldRead: true,
+    ...(message ? { error: String(message) } : {}),
+  };
+}
+
 async function extraParts({ date, tz = DEFAULT_TZ } = {}) {
   const deadline = Date.now() + DAY_EXTRAS_MS;
   return mapLimit(DAY_LIST, 4, async (x) => {
@@ -3248,7 +3291,10 @@ async function extraParts({ date, tz = DEFAULT_TZ } = {}) {
     try {
       const body = await withinBudget(leagueBody(x.provider, x.vendorId, def), deadline, null);
       if (!body) {
-        // The same judgement as a refusal: nothing on today is not a gap.
+        // The same judgement as a refusal: nothing on today is not a gap. What we hold
+        // still fills the day when it has a fixture on this date.
+        const held = await heldPartFor({ provider: x.provider, vendorId: x.vendorId, def, date, tz, message: 'timed out inside the day budget' }).catch(() => null);
+        if (held) return held;
         const onThisDay = await heldFixturesOn(x.provider, x.vendorId, def, date, tz).catch(() => null);
         if (onThisDay === false) dropped.quiet = true;
         if (onThisDay !== null) dropped.neverRead = false;
@@ -3260,10 +3306,16 @@ async function extraParts({ date, tz = DEFAULT_TZ } = {}) {
       // depends on whether this competition has anything on today. Never read at all,
       // or read before and holding no fixture on this date, and the reader has lost
       // nothing - so it is not a missing competition.
+      const message = String(e?.message ?? e);
+      // A refusal is not an empty competition. If we hold this competition's fixtures
+      // for the date, they go in the day, stamped with when they were read, and the
+      // refusal is still reported in `errors`.
+      const held = await heldPartFor({ provider: x.provider, vendorId: x.vendorId, def, date, tz, message }).catch(() => null);
+      if (held) return held;
       const onThisDay = await heldFixturesOn(x.provider, x.vendorId, def, date, tz).catch(() => null);
       const quiet = onThisDay === false;
       const neverRead = onThisDay === null;
-      return { id: x.vendorId, name: def.name, country: def.country, provider: x.provider, matches: [], teams: {}, error: String(e.message ?? e), neverRead, quiet };
+      return { id: x.vendorId, name: def.name, country: def.country, provider: x.provider, matches: [], teams: {}, error: message, neverRead, quiet };
     }
   });
 }
@@ -5903,6 +5955,28 @@ const server = http.createServer(async (req, res) => {
                 matches: totals.matches ?? 0,
                 source: 'korva aggregation of PitchAPI match player lines',
               };
+            }
+            // The scorer list already takes the league's Arabic spelling for a player at
+            // his club; the card did not, so the same player was "حسام غانم" on one
+            // screen and "Hossam Ghanem" on another. Same merge, same rules: club and
+            // goal count must agree, exactly one candidate, or the card keeps what it has.
+            const cardName = String(card?.player?.name?.ar ?? '');
+            if (!/[\u0600-\u06FF]/.test(cardName)) {
+              const official = (await stageStore?.read(EGYPT_KEY).catch(() => null))?.body?.scorers ?? [];
+              if (official.length) {
+                const probe = {
+                  name: { ar: card?.player?.name?.ar ?? null, en: card?.player?.name?.en ?? null },
+                  teamName: card?.team?.name ?? null,
+                  teamId: card?.team?.id ?? null,
+                  goals: card?.stats?.goals ?? null,
+                };
+                mergeOfficialNames([probe], official);
+                const ar = String(probe?.name?.ar ?? '');
+                if (/[\u0600-\u06FF]/.test(ar)) {
+                  card.player.name = { ...(card.player.name ?? {}), ar };
+                  card.player.nameSource = 'league';
+                }
+              }
             }
           }
         }

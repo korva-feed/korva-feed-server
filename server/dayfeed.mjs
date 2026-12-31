@@ -166,6 +166,10 @@ export function buildDay({
       // the first refused. Absent on a normal part.
       ...(part.source ? { source: part.source } : {}),
       ...(part.fallback ? { fallback: true } : {}),
+      // When a competition's rows come from the last read we hold rather than a read
+      // just now, the time of that read rides along, so a screen can say how old it is
+      // instead of drawing a stored fact as a current one.
+      ...(part.readAt ? { readAt: part.readAt } : {}),
       delayed: Boolean(part.delayed),
       count: forDay.length,
       live: forDay.filter((m) => m.status === 'live' || m.status === 'ht').length,

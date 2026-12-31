@@ -307,11 +307,30 @@ export async function fetchGoalTopScorers(vendorId, apiKey) {
  * A failed rebuild keeps the last good table and marks it stale rather than
  * blanking a screen that worked a minute ago.
  */
-export function createStandingsCache({ ttlMs = 10 * 60_000, now = () => Date.now() } = {}) {
+export function createStandingsCache({ ttlMs = 10 * 60_000, now = () => Date.now(), store = null, prefix = 'standings:v1' } = {}) {
   const state = new Map();
   const inflight = new Map();
+  // A table built before a restart is still a table. Without this, every deploy emptied
+  // the memory cache and the first readers of a table got "being prepared" until a build
+  // finished - which on a free instance is longer than the route's wait, so a restart cost
+  // a few minutes of 503 on a route the app draws. The stored copy is served, marked
+  // stale, while the rebuild runs behind it.
+  const persist = (key, entry) => {
+    if (!store) return;
+    store.write(`${prefix}:${key}`, { at: entry.at, body: entry.body }).catch(() => {});
+  };
+  async function restore(key) {
+    if (!store) return null;
+    const saved = await store.read(`${prefix}:${key}`).catch(() => null);
+    const body = saved?.body ?? null;
+    if (!body) return null;
+    const entry = { at: Number(saved?.at) || 0, body };
+    state.set(key, entry);
+    return entry;
+  }
   async function get(key, loader, { force = false, ttlMs: entryTtlMs } = {}) {
-    const s = state.get(key);
+    let s = state.get(key);
+    if (!s && !force) s = await restore(key);
     const t = now();
     const ttl = entryTtlMs ?? ttlMs;
     if (s && !force && t - s.at < ttl) return { ...s.body, cached: true, stale: false };
@@ -325,6 +344,7 @@ export function createStandingsCache({ ttlMs = 10 * 60_000, now = () => Date.now
           try {
             const body = await loader();
             state.set(key, { at: now(), body });
+            persist(key, { at: now(), body });
             return body;
           } catch {
             return s.body;
@@ -342,6 +362,7 @@ export function createStandingsCache({ ttlMs = 10 * 60_000, now = () => Date.now
       try {
         const body = await loader();
         state.set(key, { at: now(), body });
+        persist(key, { at: now(), body });
         return { ...body, cached: false, stale: false };
       } catch (e) {
         if (s) return { ...s.body, cached: true, stale: true, error: String(e?.message ?? e) };
