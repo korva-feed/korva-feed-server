@@ -5935,9 +5935,10 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/player') {
     const playerId = (url.searchParams.get('id') ?? '').trim();
     const leagueId = (url.searchParams.get('league') ?? '').trim();
+    const debug = url.searchParams.get('debug') === '1';
     if (!playerId) return send(400, { error: 'missing id' });
     try {
-      const card = await playerCard({ playerId, leagueId, debug: url.searchParams.get('debug') === '1' });
+      const card = await playerCard({ playerId, leagueId, debug });
       if (card) {
         // The league's registration is the authority on a player's position and shirt
         // number - the vendor has called a forward a goalkeeper - so it replaces the
