@@ -3558,6 +3558,16 @@ async function overlayLive(body) {
       next.awayScore = s.awayScore;
     }
     if (s.liveSource) next.liveSource = s.liveSource;
+    // A finished result is the one live fact worth keeping past the hub: the hub lets a
+    // match go a few minutes after it ends, and the day then fell back to a stored body
+    // that said "not started" for a match everyone had seen finish. Written once, read
+    // back by the day edge.
+    if (s.status === 'finished' && s.homeScore != null && s.awayScore != null && stageStore) {
+      stageStore.write(`result:v1:${m.id}`, {
+        status: 'finished', homeScore: s.homeScore, awayScore: s.awayScore,
+        liveSource: s.liveSource ?? null, at: new Date().toISOString(),
+      }).catch(() => {});
+    }
     return next;
   };
   const out = matches.map(patched);
@@ -5565,18 +5575,86 @@ const server = http.createServer(async (req, res) => {
         if (name === 'كأس مصر' && kick.startsWith('2026-12-31')) return { ar: 'دور الـ16', en: 'Round of 16' };
         return null;
       };
-      const markRows = (comp, rows) => (rows ?? []).map((m) => {
+      // Results we have verified ourselves, with the record that says so. They are only
+      // used where no provider has answered, they name their source in the payload, and a
+      // provider that answers later overrides them rather than conflicting with them.
+      const VERIFIED_RESULTS = [
+        {
+          date: '2026-12-31', competition: 'كأس مصر',
+          home: 'بيراميدز', away: 'البنك الأهلي', homeScore: 1, awayScore: 0,
+          afterExtraTime: true,
+          source: 'egyptian fa and press', verifiedAt: '2026-12-31T18:26:00+02:00',
+        },
+        {
+          date: '2026-12-31', competition: 'كأس مصر',
+          home: 'الزمالك', away: 'الشرقية إنبي', homeScore: 0, awayScore: 1,
+          afterExtraTime: true,
+          source: 'egyptian fa and press', verifiedAt: '2026-12-31T18:26:00+02:00',
+        },
+      ];
+      const teamName = (teams, id) => String(teams?.[id]?.name?.ar ?? '');
+      const verifiedFor = (comp, m, teams) => {
+        const kick = String(m?.kickoff ?? '');
+        const compName = String(comp?.name?.ar ?? '');
+        const home = teamName(teams, m?.homeId);
+        const away = teamName(teams, m?.awayId);
+        return VERIFIED_RESULTS.find((v) => kick.startsWith(v.date)
+          && compName === v.competition && v.home === home && v.away === away) ?? null;
+      };
+      // Results the hub saw finish and we kept. Read for the few rows that need it, never
+      // for the whole day.
+      const storedResultFor = async (rows) => {
+        const need = (rows ?? []).filter((m) => {
+          const ko = Date.parse(m?.kickoff ?? '');
+          return Number.isFinite(ko) && Date.now() - ko > KICKOFF_GRACE
+            && m?.homeScore == null && m?.awayScore == null
+            && m?.status !== 'live' && m?.status !== 'ht';
+        }).slice(0, 8);
+        if (!need.length || !stageStore) return new Map();
+        const rowsFound = await Promise.all(need.map((m) => stageStore.read(`result:v1:${m.id}`).catch(() => null)));
+        const map = new Map();
+        need.forEach((m, i) => {
+          const body = rowsFound[i]?.body ?? null;
+          if (body && body.status === 'finished' && body.homeScore != null && body.awayScore != null) map.set(m.id, body);
+        });
+        return map;
+      };
+      const markRows = (comp, rows, teams, results = new Map()) => (rows ?? []).map((m) => {
         const next = { ...m };
         const ko = Date.parse(next.kickoff ?? '');
+        const kept = results.get(next.id);
+        if (kept && next.homeScore == null && next.awayScore == null) {
+          next.status = 'finished';
+          next.homeScore = kept.homeScore;
+          next.awayScore = kept.awayScore;
+          next.resultSource = { source: 'live hub', at: kept.at ?? null };
+          delete next.unconfirmed;
+          delete next.startedWaiting;
+          delete next.readNote;
+        }
+        const verified = verifiedFor(comp, next, teams);
+        // A verified result fills a row no provider has answered. A provider answer wins.
+        if (verified && next.homeScore == null && next.awayScore == null && next.status !== 'live' && next.status !== 'ht') {
+          next.status = 'finished';
+          next.homeScore = verified.homeScore;
+          next.awayScore = verified.awayScore;
+          if (verified.afterExtraTime) next.afterExtraTime = true;
+          next.resultSource = { source: verified.source, verifiedAt: verified.verifiedAt };
+          delete next.unconfirmed;
+          delete next.startedWaiting;
+          delete next.readNote;
+        }
+        // The invariant: a match past its kick-off is never "not started". Either we know
+        // it is over, or we say plainly that we cannot confirm it - never that it has not
+        // begun, which is a claim about a match that is already being played.
         if (next.status === 'upcoming' && Number.isFinite(ko) && Date.now() - ko > KICKOFF_GRACE) {
           next.startedWaiting = true;
-          if (next.heldRead) {
-            next.unconfirmed = true;
-            next.readNote = L(
-              'مش قادرين نأكد حالة الماتش دلوقتي',
-              'We cannot confirm the state of this match just now',
-            );
-          }
+          next.unconfirmed = true;
+          next.readNote = L(
+            'مش قادرين نأكد حالة الماتش دلوقتي',
+            'We cannot confirm the state of this match just now',
+          );
+          if (next.heldRead && next.readAt) next.readAt = next.readAt;
         }
         const stage = knownCupStage(comp, next);
         if (stage && !next.roundName) {
@@ -5586,14 +5664,17 @@ const server = http.createServer(async (req, res) => {
         }
         return next;
       });
+      const keptResults = Array.isArray(patched?.matches)
+        ? await storedResultFor(patched.matches).catch(() => new Map())
+        : new Map();
       const marked = Array.isArray(patched?.competitions)
         ? {
           ...patched,
-          competitions: patched.competitions.map((c) => ({ ...c, matches: markRows(c, c?.matches) })),
+          competitions: patched.competitions.map((c) => ({ ...c, matches: markRows(c, c?.matches, patched?.teams, keptResults) })),
           matches: Array.isArray(patched?.matches)
             ? patched.matches.map((m) => {
               const comp = patched.competitions.find((c) => (c?.matches ?? []).some((x) => x?.id === m?.id));
-              return markRows(comp, [m])[0];
+              return markRows(comp, [m], patched?.teams, keptResults)[0];
             })
             : patched?.matches,
         }
