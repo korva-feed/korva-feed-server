@@ -6001,7 +6001,12 @@ const server = http.createServer(async (req, res) => {
               // disagree, which is the whole point of doing it this way.
               const aggState = await readEgyptAgg().catch(() => null);
               if (aggState?.totals) {
-                const official = (await stageStore?.read(EGYPT_KEY).catch(() => null))?.body?.scorers ?? [];
+                // The list's own source, not the raw store: the league's page names
+                // every scorer in Arabic, while the store can hold a short four-row
+                // fallback that matches nobody. That difference is why the list said
+                // حسام غانم and the card did not.
+                let official = [];
+                try { official = await leagueScorers(); } catch { official = (await stageStore?.read(EGYPT_KEY).catch(() => null))?.body?.scorers ?? []; }
                 const all = toScorerRows(aggState.totals, { limit: 400 });
                 const mine = all.filter((r) => String(r?.playerId ?? '') === String(playerId));
                 if (mine.length) {
