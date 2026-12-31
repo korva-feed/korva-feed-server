@@ -3522,7 +3522,7 @@ async function overlayLive(body) {
       // A row with no score keeps asking for a while after its kick-off: one fetch fills
       // it, the result is stored, and later serves come from the store instead of asking
       // again. Without this a match the hub had let go stayed scoreless for good.
-      const span = (m.homeScore == null && m.awayScore == null) ? 6 * 3600_000 : 3 * 3600_000;
+      const span = (m.homeScore == null && m.awayScore == null) ? 12 * 3600_000 : 3 * 3600_000;
       return nowMs - ko < span;
     })
     .slice(0, 8);
