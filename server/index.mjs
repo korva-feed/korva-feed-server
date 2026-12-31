@@ -6005,9 +6005,27 @@ const server = http.createServer(async (req, res) => {
                 const mine = all.filter((r) => String(r?.playerId ?? '') === String(playerId));
                 if (mine.length) {
                   const rows = markNames(mine);
+                  const beforeMerge = rows[0]?.name?.ar ?? null;
                   if (official.length) mergeOfficialNames(rows, official);
+                  const afterMerge = rows[0]?.name?.ar ?? null;
                   const served = markUnconfirmedNames(rows);
                   const ar = String(served?.[0]?.name?.ar ?? '');
+                  if (debug) {
+                    // Why a card keeps a Latin name is not guessable from outside: the
+                    // answer depends on which rows the merge saw. This says exactly that.
+                    card.nameDebug = {
+                      officialRows: official.length,
+                      mine: mine.length,
+                      goals: mine[0]?.goals ?? null,
+                      teamId: mine[0]?.teamId ?? null,
+                      teamName: mine[0]?.teamName ?? null,
+                      beforeMerge,
+                      afterMerge,
+                      afterGate: served?.[0]?.name?.ar ?? null,
+                      nameArSource: served?.[0]?.nameArSource ?? null,
+                      nameScript: served?.[0]?.nameScript ?? null,
+                    };
+                  }
                   if (/[\u0600-\u06FF]/.test(ar)) {
                     card.player.name = { ...(card.player.name ?? {}), ar };
                     card.player.nameSource = 'league';
