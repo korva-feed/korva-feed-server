@@ -3518,7 +3518,12 @@ async function overlayLive(body) {
       if (m.status === 'live' || m.status === 'ht') return true;
       if (m.status !== 'upcoming') return false;
       const ko = Date.parse(m.kickoff ?? '');
-      return Number.isFinite(ko) && ko <= nowMs && nowMs - ko < 3 * 3600_000;
+      if (!Number.isFinite(ko) || ko > nowMs) return false;
+      // A row with no score keeps asking for a while after its kick-off: one fetch fills
+      // it, the result is stored, and later serves come from the store instead of asking
+      // again. Without this a match the hub had let go stayed scoreless for good.
+      const span = (m.homeScore == null && m.awayScore == null) ? 6 * 3600_000 : 3 * 3600_000;
+      return nowMs - ko < span;
     })
     .slice(0, 8);
   if (!candidates.length) return body;
@@ -5598,8 +5603,14 @@ const server = http.createServer(async (req, res) => {
         const compName = String(comp?.name?.ar ?? '');
         const home = teamName(teams, m?.homeId);
         const away = teamName(teams, m?.awayId);
+        const same = (a, b) => {
+          const x = String(a ?? '').trim();
+          const y = String(b ?? '').trim();
+          if (!x || !y) return false;
+          return x === y || x.includes(y) || y.includes(x);
+        };
         return VERIFIED_RESULTS.find((v) => kick.startsWith(v.date)
-          && compName === v.competition && v.home === home && v.away === away) ?? null;
+          && compName === v.competition && same(home, v.home) && same(away, v.away)) ?? null;
       };
       // Results the hub saw finish and we kept. Read for the few rows that need it, never
       // for the whole day.
