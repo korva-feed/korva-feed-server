@@ -5994,19 +5994,24 @@ const server = http.createServer(async (req, res) => {
             // goal count must agree, exactly one candidate, or the card keeps what it has.
             const cardName = String(card?.player?.name?.ar ?? '');
             if (!/[\u0600-\u06FF]/.test(cardName)) {
-              const official = (await stageStore?.read(EGYPT_KEY).catch(() => null))?.body?.scorers ?? [];
-              if (official.length) {
-                const probe = {
-                  name: { ar: card?.player?.name?.ar ?? null, en: card?.player?.name?.en ?? null },
-                  teamName: card?.team?.name ?? null,
-                  teamId: card?.team?.id ?? null,
-                  goals: card?.stats?.goals ?? null,
-                };
-                mergeOfficialNames([probe], official);
-                const ar = String(probe?.name?.ar ?? '');
-                if (/[\u0600-\u06FF]/.test(ar)) {
-                  card.player.name = { ...(card.player.name ?? {}), ar };
-                  card.player.nameSource = 'league';
+              // The scorer list is the one place that already agrees on a name, so the
+              // card asks it rather than re-deriving: the same rows, the same official
+              // merge, the same gate. Two screens that run the same pipeline cannot
+              // disagree, which is the whole point of doing it this way.
+              const aggState = await readEgyptAgg().catch(() => null);
+              if (aggState?.totals) {
+                const official = (await stageStore?.read(EGYPT_KEY).catch(() => null))?.body?.scorers ?? [];
+                const all = toScorerRows(aggState.totals, { limit: 400 });
+                const mine = all.filter((r) => String(r?.playerId ?? '') === String(playerId));
+                if (mine.length) {
+                  const rows = markNames(mine);
+                  if (official.length) mergeOfficialNames(rows, official);
+                  const served = markUnconfirmedNames(rows);
+                  const ar = String(served?.[0]?.name?.ar ?? '');
+                  if (/[\u0600-\u06FF]/.test(ar)) {
+                    card.player.name = { ...(card.player.name ?? {}), ar };
+                    card.player.nameSource = 'league';
+                  }
                 }
               }
             }
