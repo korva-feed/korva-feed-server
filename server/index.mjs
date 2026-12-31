@@ -3252,8 +3252,38 @@ async function heldBody(provider, vendorId, def) {
   return (await stageStore?.read(`${LEAGUE_STORE_PREFIX}:${key}`).catch(() => null))?.body ?? null;
 }
 
+const dayFixturesKey = (provider, vendorId, date) => `dayfx:v1:${provider}:${vendorId}:${date}`;
+
+/** Keep the rows a competition had on one date, so a refusal tomorrow can still fill it. */
+function rememberDayFixturesFor(provider, vendorId, part, date, tz = DEFAULT_TZ) {
+  if (!stageStore || !date || !part) return;
+  const rows = (part.matches ?? []).filter((m) => m?.kickoff && dayKey(m.kickoff, tz) === date);
+  if (!rows.length) return;
+  stageStore.write(dayFixturesKey(provider, vendorId, date), {
+    rows, teams: part.teams ?? {}, name: part.name ?? null, country: part.country ?? null,
+    short: part.short ?? null, color: part.color ?? null, colorAlt: part.colorAlt ?? null,
+    logoUrl: part.logoUrl ?? null, updatedAt: new Date().toISOString(),
+  }).catch(() => {});
+}
+
 async function heldPartFor({ provider, vendorId, def, date, tz = DEFAULT_TZ, message }) {
   if (!date) return null;
+  // The rows this competition had on this date are small and kept on their own; the
+  // whole season is not, and a big league's body is refused by the store's size ceiling,
+  // which left nothing to fill from.
+  const forDate = await stageStore?.read(dayFixturesKey(provider, vendorId, date)).catch(() => null);
+  if (forDate?.body?.rows?.length) {
+    const readAt = forDate.body.updatedAt ?? null;
+    return {
+      id: vendorId, name: forDate.body.name ?? def.name, country: forDate.body.country ?? def.country,
+      provider, short: forDate.body.short ?? null, color: forDate.body.color ?? null,
+      colorAlt: forDate.body.colorAlt ?? null, logoUrl: forDate.body.logoUrl ?? null,
+      teams: forDate.body.teams ?? {},
+      matches: forDate.body.rows.map((m) => ({ ...m, readAt, heldRead: true })),
+      fallback: true, source: `${provider} stored read`, readAt, heldRead: true,
+      ...(message ? { error: String(message) } : {}),
+    };
+  }
   const body = await heldBody(provider, vendorId, def).catch(() => null);
   if (!body || !Array.isArray(body.matches)) return null;
   const onDate = body.matches.filter((m) => m?.kickoff && dayKey(m.kickoff, tz) === date);
@@ -3300,7 +3330,9 @@ async function extraParts({ date, tz = DEFAULT_TZ } = {}) {
         if (onThisDay !== null) dropped.neverRead = false;
         return dropped;
       }
-      return partsFromDataset(body, x.provider)[0];
+      const built = partsFromDataset(body, x.provider)[0];
+      rememberDayFixturesFor(x.provider, x.vendorId, built, date, tz);
+      return built;
     } catch (e) {
       // Not reachable right now: absent from the day. What the failure is worth saying
       // depends on whether this competition has anything on today. Never read at all,
