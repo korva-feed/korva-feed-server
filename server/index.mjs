@@ -1427,8 +1427,12 @@ async function buildDayBody({ date, tz }) {
     // answered with an empty window raises no missing entry at all, which is exactly how
     // a thin day slipped through. Fewer matches than the stored day, or a competition it
     // had and this build does not, is a worse day whatever the flags say.
+    // A competition with nothing on the day is not something the day lost: the cup path
+    // and the goal-api path carried the same ties, the twin rule emptied one of them, and
+    // the day now drops it. Counting that as a loss held the emptied entry back in place
+    // build after build.
     const lostFromPrev = (prev?.competitions ?? [])
-      .filter((c) => c?.id && !(body.competitions ?? []).some((x) => x?.id === c.id))
+      .filter((c) => c?.id && (c?.matches?.length ?? 0) > 0 && !(body.competitions ?? []).some((x) => x?.id === c.id))
       .map((c) => c.id);
     // A build that is missing a competition it expected never replaces a complete stored
     // day: the stored one is the truth we already had, and a thin day looks like a quiet
