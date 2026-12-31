@@ -317,14 +317,21 @@ export function createStandingsCache({ ttlMs = 10 * 60_000, now = () => Date.now
   // stale, while the rebuild runs behind it.
   const persist = (key, entry) => {
     if (!store) return;
-    store.write(`${prefix}:${key}`, { at: entry.at, body: entry.body }).catch(() => {});
+    // The store keeps the body and its own write time; wrapping it again produced a
+    // body-shaped body that answered a table request with nothing, which is worse than
+    // no store at all.
+    store.write(`${prefix}:${key}`, entry.body).catch(() => {});
   };
   async function restore(key) {
     if (!store) return null;
     const saved = await store.read(`${prefix}:${key}`).catch(() => null);
     const body = saved?.body ?? null;
-    if (!body) return null;
-    const entry = { at: Number(saved?.at) || 0, body };
+    if (!body || typeof body !== 'object') return null;
+    // Only a body that is a table or a scorers list is usable. A row written by an
+    // earlier version in a different shape is ignored rather than served.
+    if (!Array.isArray(body.table) && !Array.isArray(body.scorers) && !Array.isArray(body.rows)) return null;
+    const at = saved?.updatedAt ? Date.parse(saved.updatedAt) : NaN;
+    const entry = { at: Number.isFinite(at) ? at : 0, body };
     state.set(key, entry);
     return entry;
   }
