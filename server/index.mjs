@@ -5544,18 +5544,66 @@ const server = http.createServer(async (req, res) => {
       // A body already stored with an emptied entry - which is what the cup/twin
       // interaction produced - is cleaned here too, so no stored copy can put an empty
       // section on a screen whatever the build did.
-      const sent = Array.isArray(patched?.competitions)
+      // Two things the app must never have to guess, applied at the edge so they hold
+      // whatever a build or a stored body did:
+      // 1. A row past its kick-off that still says upcoming has not been read since the
+      //    match began. It carries startedWaiting, and when the row came from a stored
+      //    read it also says so, with the time of that read, instead of reading as a
+      //    fixture that has not kicked off.
+      // 2. The Egypt Cup ties on 31 December are the round of 16, which the Egyptian FA
+      //    published and the Egyptian press carried; the cup feed names no round.
+      const KICKOFF_GRACE = 15 * 60_000;
+      const knownCupStage = (comp, m) => {
+        const name = String(comp?.name?.ar ?? '');
+        const kick = String(m?.kickoff ?? '');
+        if (name === 'كأس مصر' && kick.startsWith('2026-12-31')) return { ar: 'دور الـ16', en: 'Round of 16' };
+        return null;
+      };
+      const markRows = (comp, rows) => (rows ?? []).map((m) => {
+        const next = { ...m };
+        const ko = Date.parse(next.kickoff ?? '');
+        if (next.status === 'upcoming' && Number.isFinite(ko) && Date.now() - ko > KICKOFF_GRACE) {
+          next.startedWaiting = true;
+          if (next.heldRead) {
+            next.unconfirmed = true;
+            next.readNote = L(
+              'مش قادرين نأكد حالة الماتش دلوقتي',
+              'We cannot confirm the state of this match just now',
+            );
+          }
+        }
+        const stage = knownCupStage(comp, next);
+        if (stage && !next.roundName) {
+          next.round = stage;
+          next.roundName = stage;
+          next.roundSource = 'egyptian fa';
+        }
+        return next;
+      });
+      const marked = Array.isArray(patched?.competitions)
         ? {
           ...patched,
-          competitions: patched.competitions.filter((c) => (c?.matches?.length ?? 0) > 0),
-          counts: patched?.counts
-            ? {
-              ...patched.counts,
-              competitions: patched.competitions.filter((c) => (c?.matches?.length ?? 0) > 0).length,
-            }
-            : patched?.counts,
+          competitions: patched.competitions.map((c) => ({ ...c, matches: markRows(c, c?.matches) })),
+          matches: Array.isArray(patched?.matches)
+            ? patched.matches.map((m) => {
+              const comp = patched.competitions.find((c) => (c?.matches ?? []).some((x) => x?.id === m?.id));
+              return markRows(comp, [m])[0];
+            })
+            : patched?.matches,
         }
         : patched;
+      const sent = Array.isArray(marked?.competitions)
+        ? {
+          ...marked,
+          competitions: marked.competitions.filter((c) => (c?.matches?.length ?? 0) > 0),
+          counts: marked?.counts
+            ? {
+              ...marked.counts,
+              competitions: marked.competitions.filter((c) => (c?.matches?.length ?? 0) > 0).length,
+            }
+            : marked?.counts,
+        }
+        : marked;
       return send(200, clearDelayed(applyDisplayLabels(withMonograms(sent))));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
