@@ -249,7 +249,38 @@ export function buildDay({
     comp.live = comp.matches.filter((x) => x.status === 'live' || x.status === 'ht').length;
   }
 
-  competitions.sort((a, b) => {
+  // One entry per competition per day. The cup path and the competition path can both
+  // read the same cup, and a fill from held rows made that visible: an empty كأس مصر
+  // section sat next to a filled one, with counts.deduped saying 2 and both entries
+  // shipped. A duplicate is never right on a screen, so it is merged here rather than
+  // tolerated: the entry with fixtures wins, and any fixture the other one had that it
+  // lacks is added.
+  let duplicates = 0;
+  const byId = new Map();
+  for (const comp of competitions) {
+    const id = String(comp?.id ?? '');
+    const held = byId.get(id);
+    if (!held) { byId.set(id, comp); continue; }
+    const richer = (comp.matches?.length ?? 0) > (held.matches?.length ?? 0) ? comp : held;
+    const other = richer === comp ? held : comp;
+    const seen = new Set((richer.matches ?? []).map((m) => m?.id));
+    const extra = (other.matches ?? []).filter((m) => m?.id && !seen.has(m.id));
+    if (extra.length) {
+      richer.matches = [...(richer.matches ?? []), ...extra]
+        .sort((a, b) => new Date(a.kickoff).getTime() - new Date(b.kickoff).getTime());
+    }
+    if (!richer.fallback && other.fallback) {
+      richer.fallback = true;
+      richer.readAt = other.readAt ?? richer.readAt ?? null;
+    }
+    richer.count = richer.matches.length;
+    richer.live = richer.matches.filter((m) => m.status === 'live' || m.status === 'ht').length;
+    byId.set(id, richer);
+    duplicates += 1;
+  }
+  const uniqueComps = [...byId.values()];
+
+  uniqueComps.sort((a, b) => {
     const r = rankOf(a.id, a.name, priority) - rankOf(b.id, b.name, priority);
     if (r !== 0) return r;
     const cr = countryRankOf(a.country, countryOrder) - countryRankOf(b.country, countryOrder);
@@ -259,11 +290,23 @@ export function buildDay({
     return String(a.name?.en ?? '').localeCompare(String(b.name?.en ?? ''));
   });
 
+  // An assertion, not a wish: a duplicate that survives the merge is a screen fault, so
+  // it says so in the log rather than shipping quietly.
+  {
+    const seenIds = new Set();
+    for (const comp of uniqueComps) {
+      const id = String(comp?.id ?? '');
+      if (seenIds.has(id)) console.warn('[day] duplicate competition after merge:', id);
+      seenIds.add(id);
+    }
+  }
+
   const counts = {
-    competitions: competitions.length,
+    competitions: uniqueComps.length,
     matches: matches.length,
     ...(deduped ? { deduped } : {}),
-    live: competitions.reduce((s, c) => s + c.live, 0),
+    ...(duplicates ? { mergedCompetitions: duplicates } : {}),
+    live: uniqueComps.reduce((s, c) => s + c.live, 0),
     // How many competitions the caller asked about, so the app can say "12 of 76
     // competitions covered" instead of implying the day is complete.
     asked: parts.filter(Boolean).length,
@@ -274,7 +317,7 @@ export function buildDay({
     tz,
     updatedAt: new Date(now).toISOString(),
     priority,
-    competitions,
+    competitions: uniqueComps,
     matches,
     teams,
     counts,
