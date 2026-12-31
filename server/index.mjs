@@ -3506,8 +3506,14 @@ function clearDelayed(body) {
 async function overlayLive(body) {
   const matches = Array.isArray(body?.matches) ? body.matches : [];
   const nowMs = Date.now();
+  // Any row the live hub can read, not only the football-data ones. A pitchapi row was
+  // never patched, so a Saudi match that finished 2-1 sat on the day screen as "not
+  // started" while /api/live and the league route both had it finished. The cup ids are
+  // left out on purpose: nothing can read them live yet, and a row with no live source
+  // keeps the honest unconfirmed mark instead of being probed every request.
+  const LIVE_PREFIXES = ['fd-', 'pa-', 'go-'];
   const candidates = matches
-    .filter((m) => typeof m?.id === 'string' && m.id.startsWith('fd-'))
+    .filter((m) => typeof m?.id === 'string' && LIVE_PREFIXES.some((p) => m.id.startsWith(p)))
     .filter((m) => {
       if (m.status === 'live' || m.status === 'ht') return true;
       if (m.status !== 'upcoming') return false;
