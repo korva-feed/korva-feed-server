@@ -6033,7 +6033,9 @@ const server = http.createServer(async (req, res) => {
                     };
                   }
                   if (/[\u0600-\u06FF]/.test(ar)) {
-                    card.player.name = { ...(card.player.name ?? {}), ar };
+                    // The script marker travels with the name: a card that says Arabic
+                    // while still marked latin draws in the wrong font.
+                    card.player.name = { ...(card.player.name ?? {}), ar, script: 'arabic' };
                     card.player.nameSource = 'league';
                   }
                 }
