@@ -216,6 +216,16 @@ export async function fetchScoreboard({ code, date, fetchImpl = fetch }) {
   return res.json();
 }
 
+/**
+ * What ESPN's soccer index lists, so a question about a competition we do not map can be
+ * answered from the index rather than from a guessed code.
+ */
+export async function fetchSoccerIndex({ fetchImpl = fetch } = {}) {
+  const res = await fetchImpl(ESPN_BASE, { headers, signal: vendorSignal() });
+  if (!res.ok) throw new Error(`espn index ${res.status}`);
+  return res.json();
+}
+
 export async function fetchSummary({ code, eventId, fetchImpl = fetch }) {
   const res = await fetchImpl(`${ESPN_BASE}/${code}/summary?event=${eventId}`, { headers, signal: vendorSignal() });
   if (!res.ok) throw new Error(`espn summary ${res.status}`);

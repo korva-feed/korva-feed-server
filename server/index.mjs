@@ -115,7 +115,7 @@ import { applyDisplayLabels, isHiddenCompetition } from './display-labels.mjs';
 const warmGate = (scope) => fdGate(scope, { wait: true });
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 import { buildMatchDetail, createSeasonCache, parseMatchId } from './matchdetail.mjs';
-import { buildEspnTimeline, createEspnCache, fetchScoreboard, fetchSummary, pickEvent, mapKeyEvents, ESPN_LEAGUES } from './espn.mjs';
+import { buildEspnTimeline, createEspnCache, fetchScoreboard, fetchSummary, fetchSoccerIndex, pickEvent, mapKeyEvents, ESPN_LEAGUES } from './espn.mjs';
 import { fdFixtureHint, rememberDayFixtures } from './fd-hints.mjs';
 import { fdNoteRateLimit } from './fd-gate.mjs';
 import { createLiveHub, minuteFor, resolveStatus } from './live.mjs';
@@ -5592,15 +5592,17 @@ const server = http.createServer(async (req, res) => {
       // provider that answers later overrides them rather than conflicting with them.
       const VERIFIED_RESULTS = [
         {
+          id: 'verified-egy-cup-20261231-a', competitionId: 'egy-cup', competitionEn: 'Egypt Cup',
           date: '2026-12-31', competition: 'كأس مصر',
           home: 'بيراميدز', away: 'البنك الأهلي', homeScore: 1, awayScore: 0,
-          afterExtraTime: true,
+          kickoff: '2026-12-31T13:00:00.000Z', afterExtraTime: true,
           source: 'egyptian fa and press', verifiedAt: '2026-12-31T18:26:00+02:00',
         },
         {
+          id: 'verified-egy-cup-20261231-b', competitionId: 'egy-cup', competitionEn: 'Egypt Cup',
           date: '2026-12-31', competition: 'كأس مصر',
           home: 'الزمالك', away: 'الشرقية إنبي', homeScore: 0, awayScore: 1,
-          afterExtraTime: true,
+          kickoff: '2026-12-31T13:00:00.000Z', afterExtraTime: true,
           source: 'egyptian fa and press', verifiedAt: '2026-12-31T18:26:00+02:00',
         },
       ];
@@ -5682,6 +5684,59 @@ const server = http.createServer(async (req, res) => {
         }
         return next;
       });
+      // A verified result that its source has dropped still belongs on the day it was
+      // played: a completed round does not vanish because a feed changed its mind. The
+      // row is created here, marked with the record it came from, and a provider that
+      // later answers the same fixture overrides it through the fill path above.
+      const teamIdFor = (teams, name) => {
+        const want = String(name ?? '').trim();
+        if (!want) return null;
+        for (const [id, t] of Object.entries(teams ?? {})) {
+          const ar = String(t?.name?.ar ?? '').trim();
+          if (!ar) continue;
+          if (ar === want || ar.includes(want) || want.includes(ar)) return id;
+        }
+        return null;
+      };
+      const addVerifiedRows = (body) => {
+        if (!Array.isArray(body?.competitions)) return body;
+        const date = String(body?.date ?? '');
+        const wanted = VERIFIED_RESULTS.filter((v) => v.date === date);
+        if (!wanted.length) return body;
+        const comps = body.competitions.map((c) => ({ ...c, matches: [...(c?.matches ?? [])] }));
+        for (const v of wanted) {
+          let comp = comps.find((c) => String(c?.name?.ar ?? '') === v.competition);
+          if (!comp) {
+            comp = {
+              id: v.competitionId ?? 'egy-cup',
+              name: { ar: v.competition, en: v.competitionEn ?? 'Egypt Cup' },
+              country: { ar: 'مصر', en: 'Egypt' },
+              provider: 'verified',
+              matches: [], count: 0, live: 0,
+            };
+            comps.push(comp);
+          }
+          const homeId = teamIdFor(body?.teams, v.home);
+          const awayId = teamIdFor(body?.teams, v.away);
+          const already = comp.matches.some((m) => m?.id && m.id === v.id);
+          if (already) continue;
+          comp.matches.push({
+            id: v.id,
+            homeId, awayId,
+            kickoff: v.kickoff,
+            status: 'finished',
+            homeScore: v.homeScore,
+            awayScore: v.awayScore,
+            ...(v.afterExtraTime ? { afterExtraTime: true } : {}),
+            competition: { ar: v.competition, en: v.competitionEn ?? 'Egypt Cup' },
+            resultSource: { source: v.source, verifiedAt: v.verifiedAt },
+          });
+          comp.matches.sort((a, b) => new Date(a.kickoff).getTime() - new Date(b.kickoff).getTime());
+          comp.count = comp.matches.length;
+          comp.live = comp.matches.filter((m) => m.status === 'live' || m.status === 'ht').length;
+        }
+        return { ...body, competitions: comps };
+      };
       const keptResults = Array.isArray(patched?.matches)
         ? await storedResultFor(patched.matches).catch(() => new Map())
         : new Map();
@@ -5697,18 +5752,19 @@ const server = http.createServer(async (req, res) => {
             : patched?.matches,
         }
         : patched;
-      const sent = Array.isArray(marked?.competitions)
+      const withVerified = addVerifiedRows(marked);
+      const sent = Array.isArray(withVerified?.competitions)
         ? {
-          ...marked,
-          competitions: marked.competitions.filter((c) => (c?.matches?.length ?? 0) > 0),
-          counts: marked?.counts
+          ...withVerified,
+          competitions: withVerified.competitions.filter((c) => (c?.matches?.length ?? 0) > 0),
+          counts: withVerified?.counts
             ? {
-              ...marked.counts,
-              competitions: marked.competitions.filter((c) => (c?.matches?.length ?? 0) > 0).length,
+              ...withVerified.counts,
+              competitions: withVerified.competitions.filter((c) => (c?.matches?.length ?? 0) > 0).length,
             }
-            : marked?.counts,
+            : withVerified?.counts,
         }
-        : marked;
+        : withVerified;
       return send(200, clearDelayed(applyDisplayLabels(withMonograms(sent))));
     } catch (e) {
       return send(502, { error: String(e && e.message ? e.message : e) });
@@ -6109,6 +6165,23 @@ const server = http.createServer(async (req, res) => {
   // server can reach ESPN and the box cannot, so the answer has to come from here. It
   // reads one scoreboard and reports what came back - no event bodies, no secrets.
   if (url.pathname === '/api/espn-probe') {
+    // ?index=1 lists what ESPN's soccer index actually carries for a country, so a
+    // question about a competition we do not map is answered from the index instead of a
+    // guessed code.
+    if (url.searchParams.get('index') === '1') {
+      const want = String(url.searchParams.get('q') ?? '').trim().toLowerCase();
+      try {
+        const idx = await fetchSoccerIndex();
+        const leagues = (idx?.sports ?? []).flatMap((sp) => sp?.leagues ?? []);
+        const rows = leagues.map((l) => ({ slug: l?.slug ?? null, name: l?.name ?? null }));
+        return send(200, {
+          total: rows.length,
+          matches: want ? rows.filter((r) => String(r.name ?? '').toLowerCase().includes(want)) : rows.slice(0, 40),
+        });
+      } catch (e) {
+        return send(200, { error: String(e?.message ?? e) });
+      }
+    }
     const code = String(url.searchParams.get('code') ?? '').trim();
     const date = String(url.searchParams.get('date') ?? '').trim();
     if (!/^[a-z0-9.]+$/.test(code) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
