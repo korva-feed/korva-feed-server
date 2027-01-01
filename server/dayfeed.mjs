@@ -295,6 +295,36 @@ export function buildDay({
   }
   const uniqueComps = [...byId.values()];
 
+  // The same fixture can arrive in two parts that only become one competition after the
+  // merge above: today's cup tie came from the cup path and from goal-api as الأهلي
+  // against بتروجيت at the same kickoff. The fixture dedupe ran before the merge, so it
+  // saw them in two competitions it treated as separate and both rows reached one section.
+  // Run it once more, now that a section is final.
+  for (const comp of uniqueComps) {
+    const kept = [];
+    for (const m of comp.matches ?? []) {
+      const ko = Date.parse(m?.kickoff ?? '');
+      const twin = kept.find((other) => Number.isFinite(ko)
+        && Math.abs(Date.parse(other?.kickoff ?? '') - ko) <= 10 * 60_000
+        && ((sameClub(other.homeId, m.homeId) && sameClub(other.awayId, m.awayId))
+          || (sameClub(other.homeId, m.awayId) && sameClub(other.awayId, m.homeId))));
+      if (!twin) { kept.push(m); continue; }
+      deduped += 1;
+      const winner = scoreOf(m) > scoreOf(twin) ? m : twin;
+      const loser = winner === m ? twin : m;
+      if (!winner?.roundName?.ar && loser?.roundName?.ar) winner.roundName = loser.roundName;
+      if (winner?.homeScore == null && loser?.homeScore != null) {
+        winner.homeScore = loser.homeScore;
+        winner.awayScore = loser.awayScore;
+        winner.status = loser.status ?? winner.status;
+      }
+      if (winner === m) kept[kept.indexOf(twin)] = m;
+    }
+    comp.matches = kept;
+    comp.count = kept.length;
+    comp.live = kept.filter((x) => x?.status === 'live' || x?.status === 'ht').length;
+  }
+
   uniqueComps.sort((a, b) => {
     const r = rankOf(a.id, a.name, priority) - rankOf(b.id, b.name, priority);
     if (r !== 0) return r;
