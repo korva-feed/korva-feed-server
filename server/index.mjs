@@ -5802,7 +5802,7 @@ const server = http.createServer(async (req, res) => {
         const richness = (m) => (m?.roundName?.ar ? 2 : 0)
           + (withVerified.teams?.[m?.homeId]?.crestUrl || withVerified.teams?.[m?.awayId]?.crestUrl ? 1 : 0)
           + (m?.homeScore != null || m?.awayScore != null ? 1 : 0);
-        for (const comp of withVerified.competitions) {
+        for (const comp of byName.values()) {
           const kept = [];
           for (const m of comp.matches ?? []) {
             const ko = Date.parse(m?.kickoff ?? '');
