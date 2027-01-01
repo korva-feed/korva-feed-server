@@ -789,6 +789,21 @@ async function stageIndexOf(pitchId) {
  * keeps the budget it needs. When the database already holds a fresh index this
  * costs nothing: the age check in stageIndexOf decides, and no call is made.
  */
+/**
+ * Build the Egypt scorer list once after a deploy, behind the first readers.
+ *
+ * The list is now read from the store, so the one build that fills it has to happen
+ * somewhere, and it must not be the reader's request. It blocks the process for a couple
+ * of seconds while it sums the season, so it starts late enough to be behind the day
+ * build and the first table.
+ */
+function warmEgyptScorers() {
+  setTimeout(() => {
+    resolveStandings({ id: 'pa-egy', part: 'all', season: new Date().getFullYear(), force: true, refreshEgy: true })
+      .catch((e) => console.warn('[scorers] egypt warm failed:', String(e?.message ?? e)));
+  }, 45_000).unref?.();
+}
+
 function warmStageIndexes() {
   Object.keys(STAGE_SOURCE).forEach((vendorId, i) => {
     setTimeout(() => {
@@ -2473,7 +2488,7 @@ async function espnTableFor(cand, season, teams) {
  * A competition with no table in any source answers with an empty table and an
  * Arabic sentence the app can print - never a table of zeros that reads as real.
  */
-async function resolveStandings({ id, provider = '', vendorId = '', part = 'all', season, force = false, teams: seed = {} }) {
+async function resolveStandings({ id, provider = '', vendorId = '', part = 'all', season, force = false, refreshEgy = false, teams: seed = {} }) {
   const errors = [];
   const teams = { ...(seed ?? {}) };
   const out = {
@@ -2616,6 +2631,43 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
     }
   }
 
+  // Egypt's scorer list is summed from the season and it blocks the process while it
+  // does: a health check that normally answers in 0.12 seconds took 2.24 seconds while
+  // one of these was running. That is why a reader waited three seconds for a table he
+  // could have had in a tenth of one. So the list is kept, in memory and in Postgres,
+  // and a request reads it instead of building it; the rebuild happens behind the
+  // request, at most once per ten minutes.
+  const EGY_SCORERS_TTL_MS = 10 * 60_000;
+  const egyScorersMem = new Map();
+  const egyScorersBuilding = new Set();
+  const egyScorersKey = (seasonYear) => `scorers-egy:v1:${seasonYear}`;
+  const readEgyScorers = async (seasonYear) => {
+    const key = egyScorersKey(seasonYear);
+    const heldMem = egyScorersMem.get(key);
+    if (heldMem?.rows?.length) return heldMem;
+    if (!stageStore) return null;
+    const row = await Promise.race([stageStore.read(key), sleep(1000).then(() => null)]).catch(() => null);
+    const body = row?.body;
+    if (!body?.rows?.length) return null;
+    egyScorersMem.set(key, body);
+    return body;
+  };
+  const writeEgyScorers = (seasonYear, payload) => {
+    const key = egyScorersKey(seasonYear);
+    egyScorersMem.set(key, payload);
+    stageStore?.write(key, payload).catch(() => {});
+  };
+  const refreshEgyScorers = (seasonYear, argsForRefresh) => {
+    const key = egyScorersKey(seasonYear);
+    if (egyScorersBuilding.has(key)) return;
+    egyScorersBuilding.add(key);
+    setTimeout(() => {
+      resolveStandings({ ...argsForRefresh, force: true, refreshEgy: true })
+        .catch(() => {})
+        .finally(() => egyScorersBuilding.delete(key));
+    }, 50).unref?.();
+  };
+
   // Egypt last: the official list first, then the page that publishes it. The page
   // that prints the whole season refuses this server, so the official top four is
   // what Egypt has, and it says so (the partial flag is set below).
@@ -2625,6 +2677,15 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
     // no clubs, so it is the last resort rather than the second choice. The official
     // list is asked for on every request and wins over whatever answered before it;
     // its own cache and failure guard keep that cheap.
+    const heldEgy = refreshEgy ? null : await readEgyScorers(season);
+    if (heldEgy?.rows?.length) {
+      out.scorers = heldEgy.rows;
+      out.scorersSource = heldEgy.source ?? 'own-aggregation';
+      out.failedScorers = false;
+      if (heldEgy.notes) out.notes.scorersSource = heldEgy.notes;
+      const age = Date.now() - (Number(heldEgy.at) || 0);
+      if (age > EGY_SCORERS_TTL_MS) refreshEgyScorers(season, { id, provider, vendorId, part: 'all', season, teams });
+    } else {
     try {
       const rows = await filgoalScorersFor(teams);
       if (rows?.length) {
@@ -2682,6 +2743,15 @@ async function resolveStandings({ id, provider = '', vendorId = '', part = 'all'
       }
     } catch (e) {
       errors.push(`filgoal scorers: ${String(e?.message ?? e)}`);
+    }
+    if (out.scorers?.length) {
+      writeEgyScorers(season, {
+        rows: out.scorers,
+        source: out.scorersSource,
+        notes: out.notes.scorersSource ?? null,
+        at: Date.now(),
+      });
+    }
     }
   }
 
@@ -6905,6 +6975,9 @@ server.listen(PORT, () => {
   setTimeout(() => { warmFinishedDetails().catch((e) => console.warn('[warm] failed:', e?.message ?? e)); }, 1500);
   // The round index goes into the database on the first boot after a cold one.
   warmStageIndexes();
+  // The Egypt scorer list is read from the store now, so the one build that fills it
+  // runs here instead of inside a reader's request.
+  warmEgyptScorers();
   // Matchdays learned before this restart, so a list keeps its headings.
   loadMatchdays().catch(() => {});
   // A short scorers list is retried on its own clock, not on a reader's request.
