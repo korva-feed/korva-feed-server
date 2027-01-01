@@ -1537,6 +1537,45 @@ const NO_TABLE = L('مفيش جدول ترتيب متاح للبطولة دي', 
 const STANDINGS_WAIT_MS = 6000;
 const standingsInflight = new Map();
 
+/**
+ * The last table we actually built, kept in memory and in the database.
+ *
+ * A table is cheap to answer and a scorer list is not: Egypt's list is summed from the
+ * season's matches through several calls, and the app's own screen waited three seconds
+ * for the table it already had. So the table answers at once, and the whole answer -
+ * table and scorers together - is kept as the fallback for the next reader. A reader
+ * whose scorers are still being summed gets the table now and last time's list, marked
+ * stale, instead of a spinner.
+ */
+const STANDINGS_LAST_PREFIX = 'standings-last:v1';
+const standingsLast = new Map();
+const standingsLastKey = (args) => `${args.id}|${args.season ?? ''}|${args.part ?? 'all'}`;
+
+function rememberStandings(args, result) {
+  if (!result?.table?.length) return;
+  const key = standingsLastKey(args);
+  standingsLast.set(key, result);
+  stageStore?.write(`${STANDINGS_LAST_PREFIX}:${key}`, result).catch(() => {});
+}
+
+async function lastStandings(args) {
+  const key = standingsLastKey(args);
+  const held = standingsLast.get(key);
+  if (held?.table?.length) return held;
+  if (!stageStore) return null;
+  const row = await Promise.race([
+    stageStore.read(`${STANDINGS_LAST_PREFIX}:${key}`),
+    sleep(1200).then(() => null),
+  ]).catch(() => null);
+  const body = row?.body;
+  if (!body?.table?.length) return null;
+  standingsLast.set(key, body);
+  return body;
+}
+
+/** How long the table waits for its scorers before answering with the stored list. */
+const SCORERS_PATIENCE_MS = 700;
+
 function standingsNow(args) {
   const key = `${args.id}|${args.season ?? ''}|${args.part ?? 'all'}`;
   const held = standingsInflight.get(key);
@@ -6075,7 +6114,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     const build = standingsNow({ id, provider, vendorId, part, season, force });
-    const result = await Promise.race([build, sleep(STANDINGS_WAIT_MS).then(() => null)]);
+    build.then((r) => rememberStandings({ id, season, part }, r)).catch(() => {});
+    // The table is what the reader came for. Give the scorers a short grace, then answer
+    // with the table and the list we already had, rather than holding the screen for the
+    // whole aggregation.
+    let result = part === 'table'
+      ? await Promise.race([build, sleep(STANDINGS_WAIT_MS).then(() => null)])
+      : await Promise.race([build, sleep(SCORERS_PATIENCE_MS).then(() => null)]);
+    let servedFromStore = false;
+    if (!result && part !== 'table') {
+      const last = await lastStandings({ id, season, part });
+      if (last) { result = last; servedFromStore = true; }
+    }
+    if (!result) result = await Promise.race([build, sleep(STANDINGS_WAIT_MS).then(() => null)]);
     if (!result) {
       // The build carries on in the background; this answer says so instead of
       // holding the reader for the whole cold path.
@@ -6119,7 +6170,8 @@ const server = http.createServer(async (req, res) => {
       notes: result.notes,
       errors: result.errors,
       cached: result.cached,
-      stale: result.stale,
+      stale: result.stale || servedFromStore,
+      ...(servedFromStore ? { scorersRetry: true } : {}),
       // The table answered but its scorer list was refused: the app says come
       // back rather than "this competition has no scorers".
       ...(result.scorersRetry ? { scorersRetry: true } : {}),
