@@ -6183,6 +6183,25 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // An id nothing knows is not a competition with no table. Answering 200 with an
+    // empty table told a reader that the league has no standings, which is a claim about
+    // the league rather than about the id. The app sends the catalogue's own ids (pa-,
+    // go- prefixes) and the football-data codes unchanged, so those are the ones that
+    // resolve; anything else is named back as unknown.
+    {
+      const raw = String(id ?? '');
+      const catalogueId = /^(pa|go)-/.test(raw);
+      const fdCode = Object.prototype.hasOwnProperty.call(CODES, raw);
+      const egyptAlias = raw === 'egy';
+      if (!catalogueId && !fdCode && !egyptAlias) {
+        return send(404, {
+          error: `unknown competition id: ${raw}`,
+          id: raw,
+          notes: { table: L(`مفيش بطولة بالمعرف ده: ${raw}`, `No competition has the id ${raw}`) },
+        });
+      }
+    }
+
     const build = standingsNow({ id, provider, vendorId, part, season, force });
     build.then((r) => rememberStandings({ id, season, part }, r)).catch(() => {});
     // The table is what the reader came for. Give the scorers a short grace, then answer
