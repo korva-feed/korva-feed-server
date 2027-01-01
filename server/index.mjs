@@ -1931,7 +1931,14 @@ const EGYPT_TTL = 6 * 60 * 60_000;
  * once every finished match of the season has been summed: a half-summed table is not
  * a shorter table, it is a wrong one.
  */
-const EGYPT_AGG_SEASON = () => new Date().getFullYear();
+// The Egyptian season starts in August and runs into the following summer, so the
+// calendar year is the wrong label: on 1 January every store keyed by it started empty
+// and the season's ratings, cards and match rows were left behind in the old key - a
+// night's quiet-hours work gone at midnight. The label is the year the season began.
+const EGYPT_AGG_SEASON = () => {
+  const now = new Date();
+  return now.getMonth() >= 7 ? now.getFullYear() : now.getFullYear() - 1;
+};
 const EGYPT_AGG_BATCH = 6;
 const EGYPT_AGG_GAP_MS = 5_000;
 let egyptAggRunning = false;
