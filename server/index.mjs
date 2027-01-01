@@ -1529,7 +1529,7 @@ const NO_TABLE = L('مفيش جدول ترتيب متاح للبطولة دي', 
  * for the next one. The same build is shared, so a second reader joins the first
  * instead of starting another.
  */
-const STANDINGS_WAIT_MS = 2500;
+const STANDINGS_WAIT_MS = 6000;
 const standingsInflight = new Map();
 
 function standingsNow(args) {
@@ -5753,6 +5753,15 @@ const server = http.createServer(async (req, res) => {
         }
         : patched;
       const withVerified = addVerifiedRows(marked);
+      if (Array.isArray(withVerified?.competitions)) {
+        // The count follows what is served. Adding a verified row without counting it is
+        // the same mismatch that shipped two cups with counts.deduped: a number the app
+        // prints that does not describe the list under it.
+        withVerified.matches = withVerified.competitions.flatMap((c) => c?.matches ?? []);
+        if (withVerified.counts) {
+          withVerified.counts = { ...withVerified.counts, matches: withVerified.matches.length };
+        }
+      }
       const sent = Array.isArray(withVerified?.competitions)
         ? {
           ...withVerified,

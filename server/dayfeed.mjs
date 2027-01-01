@@ -265,8 +265,15 @@ export function buildDay({
 
   let duplicates = 0;
   const byId = new Map();
+  // Merge on identity, not only on id: the Egypt Cup arrives from the cup path as
+  // egy-cup and from goal-api as go-cmr..., same Arabic name, same competition. Two
+  // sections with one name side by side is the same fault as a duplicate id.
+  const identityOf = (comp) => {
+    const name = String(comp?.name?.ar ?? comp?.name?.en ?? '').trim();
+    return name ? `name:${name}` : `id:${String(comp?.id ?? '')}`;
+  };
   for (const comp of competitions) {
-    const id = String(comp?.id ?? '');
+    const id = identityOf(comp);
     const held = byId.get(id);
     if (!held) { byId.set(id, comp); continue; }
     const richer = (comp.matches?.length ?? 0) > (held.matches?.length ?? 0) ? comp : held;
