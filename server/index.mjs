@@ -6172,9 +6172,12 @@ const server = http.createServer(async (req, res) => {
       const want = String(url.searchParams.get('q') ?? '').trim().toLowerCase();
       try {
         const idx = await fetchSoccerIndex();
-        const leagues = (idx?.sports ?? []).flatMap((sp) => sp?.leagues ?? []);
-        const rows = leagues.map((l) => ({ slug: l?.slug ?? null, name: l?.name ?? null }));
+        const body = idx?.body ?? {};
+        const leagues = (body?.sports ?? []).flatMap((sp) => sp?.leagues ?? []);
+        const list = leagues.length ? leagues : (body?.leagues ?? body?.items ?? []);
+        const rows = list.map((l) => ({ slug: l?.slug ?? null, name: l?.name ?? l?.displayName ?? null }));
         return send(200, {
+          from: idx?.url ?? null,
           total: rows.length,
           matches: want ? rows.filter((r) => String(r.name ?? '').toLowerCase().includes(want)) : rows.slice(0, 40),
         });

@@ -221,9 +221,25 @@ export async function fetchScoreboard({ code, date, fetchImpl = fetch }) {
  * answered from the index rather than from a guessed code.
  */
 export async function fetchSoccerIndex({ fetchImpl = fetch } = {}) {
-  const res = await fetchImpl(ESPN_BASE, { headers, signal: vendorSignal() });
-  if (!res.ok) throw new Error(`espn index ${res.status}`);
-  return res.json();
+  // ESPN does not answer the bare soccer path; the index lives one level up, and the
+  // leagues list is a second way in. The first that answers is the answer.
+  const urls = [
+    'https://site.api.espn.com/apis/site/v2/sports',
+    `${ESPN_BASE}/leagues`,
+    ESPN_BASE,
+  ];
+  const tried = [];
+  for (const url of urls) {
+    try {
+      const res = await fetchImpl(url, { headers, signal: vendorSignal() });
+      if (!res.ok) { tried.push(`${url} ${res.status}`); continue; }
+      const body = await res.json();
+      if (body) return { url, body };
+    } catch (e) {
+      tried.push(`${url} ${String(e?.message ?? e)}`);
+    }
+  }
+  throw new Error(`espn index: ${tried.join('; ')}`);
 }
 
 export async function fetchSummary({ code, eventId, fetchImpl = fetch }) {
