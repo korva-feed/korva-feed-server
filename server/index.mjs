@@ -5758,6 +5758,37 @@ const server = http.createServer(async (req, res) => {
         }
         : patched;
       const withVerified = addVerifiedRows(marked);
+      // The same invariant the build enforces, at the edge as well: one entry per
+      // competition, merged on its name. A stored body built before the merge shipped
+      // still had two كأس مصر sections, and the completeness guard kept serving it.
+      if (Array.isArray(withVerified?.competitions)) {
+        const byName = new Map();
+        for (const c of withVerified.competitions) {
+          const key = String(c?.name?.ar ?? c?.name?.en ?? c?.id ?? '').trim() || String(c?.id ?? '');
+          const held = byName.get(key);
+          if (!held) { byName.set(key, { ...c, matches: [...(c?.matches ?? [])] }); continue; }
+          const seen = new Set((held.matches ?? []).map((m) => m?.id));
+          for (const m of c?.matches ?? []) if (m?.id && !seen.has(m.id)) held.matches.push(m);
+          held.matches.sort((a, b) => new Date(a.kickoff).getTime() - new Date(b.kickoff).getTime());
+          held.count = held.matches.length;
+          held.live = held.matches.filter((m) => m.status === 'live' || m.status === 'ht').length;
+          // A real provider entry wins the id over a verified placeholder.
+          if (String(held?.provider ?? '') === 'verified' && String(c?.provider ?? '') !== 'verified') {
+            held.id = c.id;
+            held.provider = c.provider;
+          }
+          if (!held.fallback && c.fallback) { held.fallback = true; held.readAt = c.readAt ?? held.readAt ?? null; }
+        }
+        withVerified.competitions = [...byName.values()];
+        withVerified.matches = withVerified.competitions.flatMap((c) => c?.matches ?? []);
+        if (withVerified.counts) {
+          withVerified.counts = {
+            ...withVerified.counts,
+            competitions: withVerified.competitions.length,
+            matches: withVerified.matches.length,
+          };
+        }
+      }
       if (Array.isArray(withVerified?.competitions)) {
         // The count follows what is served. Adding a verified row without counting it is
         // the same mismatch that shipped two cups with counts.deduped: a number the app
