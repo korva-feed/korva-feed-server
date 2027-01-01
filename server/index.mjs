@@ -6098,6 +6098,33 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+  // A probe for one question: does ESPN carry a competition we do not map yet? The
+  // server can reach ESPN and the box cannot, so the answer has to come from here. It
+  // reads one scoreboard and reports what came back - no event bodies, no secrets.
+  if (url.pathname === '/api/espn-probe') {
+    const code = String(url.searchParams.get('code') ?? '').trim();
+    const date = String(url.searchParams.get('date') ?? '').trim();
+    if (!/^[a-z0-9.]+$/.test(code) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return send(400, { error: 'code and date (YYYY-MM-DD) required' });
+    }
+    try {
+      const board = await fetchScoreboard({ code, date });
+      const events = board?.events ?? [];
+      return send(200, {
+        code, date,
+        leagues: (board?.leagues ?? []).map((l) => l?.name ?? null),
+        events: events.length,
+        sample: events.slice(0, 5).map((e) => ({
+          name: e?.name ?? null,
+          status: e?.status?.type?.state ?? null,
+          detail: e?.status?.type?.detail ?? null,
+        })),
+      });
+    } catch (e) {
+      return send(200, { code, date, error: String(e?.message ?? e) });
+    }
+  }
+
   if (url.pathname === '/api/player') {
     const playerId = (url.searchParams.get('id') ?? '').trim();
     const leagueId = (url.searchParams.get('league') ?? '').trim();
