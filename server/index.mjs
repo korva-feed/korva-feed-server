@@ -5779,6 +5779,50 @@ const server = http.createServer(async (req, res) => {
           }
           if (!held.fallback && c.fallback) { held.fallback = true; held.readAt = c.readAt ?? held.readAt ?? null; }
         }
+        // One row per fixture, also at the edge. Today's cup tie arrived from two sources as
+        // الأهلي against (السويس) بتروجيت at the same kickoff, and the build's own fixture
+        // dedupe ran before the two cup parts were merged into one competition, so both rows
+        // survived into a single section. Same kickoff within ten minutes and the same two
+        // clubs is one match: the richer row is kept.
+        const fold = (v) => String(v ?? '')
+          .replace(/[\u064B-\u0652\u0640]/g, '')
+          .toLowerCase()
+          .replace(/[^a-z\u0621-\u064A0-9]+/g, ' ')
+          .trim()
+          .replace(/^ال/, '');
+        const clubsOf = (id) => {
+          const t = withVerified.teams?.[id] ?? {};
+          return [t.name?.ar, t.name?.en].map(fold).filter(Boolean);
+        };
+        const sameClub = (a, b) => {
+          const x = clubsOf(a);
+          const y = clubsOf(b);
+          return x.some((n) => y.some((m) => n === m || (n.length >= 4 && m.length >= 4 && (n.includes(m) || m.includes(n)))));
+        };
+        const richness = (m) => (m?.roundName?.ar ? 2 : 0)
+          + (withVerified.teams?.[m?.homeId]?.crestUrl || withVerified.teams?.[m?.awayId]?.crestUrl ? 1 : 0)
+          + (m?.homeScore != null || m?.awayScore != null ? 1 : 0);
+        for (const comp of withVerified.competitions) {
+          const kept = [];
+          for (const m of comp.matches ?? []) {
+            const ko = Date.parse(m?.kickoff ?? '');
+            const twin = kept.find((o) => o !== m
+              && Number.isFinite(ko)
+              && Math.abs(Date.parse(o?.kickoff ?? '') - ko) <= 10 * 60_000
+              && ((o.homeId && o.homeId === m.homeId && o.awayId === m.awayId)
+                || (sameClub(o.homeId, m.homeId) && sameClub(o.awayId, m.awayId))));
+            if (!twin) { kept.push(m); continue; }
+            const winner = richness(m) > richness(twin) ? m : twin;
+            const loser = winner === m ? twin : m;
+            if (!winner.roundName?.ar && loser.roundName?.ar) winner.roundName = loser.roundName;
+            if (winner.homeScore == null && loser.homeScore != null) { winner.homeScore = loser.homeScore; winner.awayScore = loser.awayScore; }
+            if (winner.status === 'upcoming' && loser.status && loser.status !== 'upcoming') winner.status = loser.status;
+            if (winner === m) kept[kept.indexOf(twin)] = m;
+          }
+          comp.matches = kept;
+          comp.count = kept.length;
+          comp.live = kept.filter((m) => m.status === 'live' || m.status === 'ht').length;
+        }
         withVerified.competitions = [...byName.values()];
         withVerified.matches = withVerified.competitions.flatMap((c) => c?.matches ?? []);
         if (withVerified.counts) {
