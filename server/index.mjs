@@ -5794,10 +5794,20 @@ const server = http.createServer(async (req, res) => {
           const t = withVerified.teams?.[id] ?? {};
           return [t.name?.ar, t.name?.en].map(fold).filter(Boolean);
         };
+        // Two feeds spell the same club differently: بتروجيت and بتروجت are one club with a
+        // long vowel between them, and a plain substring test misses it. Compare the
+        // consonant skeleton as well, which drops the long vowels that transliteration
+        // varies on.
+        const skel = (n) => n.replace(/[اويىهة\s]/g, '');
         const sameClub = (a, b) => {
           const x = clubsOf(a);
           const y = clubsOf(b);
-          return x.some((n) => y.some((m) => n === m || (n.length >= 4 && m.length >= 4 && (n.includes(m) || m.includes(n)))));
+          if (x.some((n) => y.some((m) => n === m || (n.length >= 4 && m.length >= 4 && (n.includes(m) || m.includes(n)))))) return true;
+          return x.some((n) => y.some((m) => {
+            const p = skel(n);
+            const q = skel(m);
+            return p.length >= 4 && q.length >= 4 && (p === q || p.includes(q) || q.includes(p));
+          }));
         };
         const richness = (m) => (m?.roundName?.ar ? 2 : 0)
           + (withVerified.teams?.[m?.homeId]?.crestUrl || withVerified.teams?.[m?.awayId]?.crestUrl ? 1 : 0)

@@ -196,10 +196,18 @@ export function buildDay({
     const t = teams[id] ?? {};
     return [t.name?.ar, t.name?.en].map(fold).filter(Boolean);
   };
+  // بتروجيت and بتروجت are the same club with a long vowel between them, so a substring
+  // test misses it; the consonant skeleton is what transliteration agrees on.
+  const skel = (n) => n.replace(/[اويىهة\s]/g, '');
   const sameClub = (a, b) => {
     const x = namesOf(a);
     const y = namesOf(b);
-    return x.some((n) => y.some((m) => n === m || (n.length >= 4 && m.length >= 4 && (n.includes(m) || m.includes(n)))));
+    if (x.some((n) => y.some((m) => n === m || (n.length >= 4 && m.length >= 4 && (n.includes(m) || m.includes(n)))))) return true;
+    return x.some((n) => y.some((m) => {
+      const p = skel(n);
+      const q = skel(m);
+      return p.length >= 4 && q.length >= 4 && (p === q || p.includes(q) || q.includes(p));
+    }));
   };
   const scoreOf = (m) => (m?.round?.ar ? 2 : 0)
     + ((teams[m?.homeId]?.crestUrl || teams[m?.awayId]?.crestUrl) ? 1 : 0);
