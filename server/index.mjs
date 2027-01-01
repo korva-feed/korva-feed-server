@@ -1431,9 +1431,14 @@ async function buildDayBody({ date, tz }) {
     // and the goal-api path carried the same ties, the twin rule emptied one of them, and
     // the day now drops it. Counting that as a loss held the emptied entry back in place
     // build after build.
+    // Lost means the competition is gone, not that its id changed: the day merges two
+    // entries for one cup into one, and counting that as a loss restored the body with
+    // both of them in it - the duplicate came back build after build.
+    const nameKey = (c) => String(c?.name?.ar ?? c?.name?.en ?? '').trim();
     const lostFromPrev = (prev?.competitions ?? [])
-      .filter((c) => c?.id && (c?.matches?.length ?? 0) > 0 && !(body.competitions ?? []).some((x) => x?.id === c.id))
-      .map((c) => c.id);
+      .filter((c) => (c?.matches?.length ?? 0) > 0)
+      .filter((c) => !(body.competitions ?? []).some((x) => x?.id === c?.id || (nameKey(x) && nameKey(x) === nameKey(c))))
+      .map((c) => c?.id);
     // A build that is missing a competition it expected never replaces a complete stored
     // day: the stored one is the truth we already had, and a thin day looks like a quiet
     // night. Six hours, so a genuinely changed fixture list is not pinned forever.
