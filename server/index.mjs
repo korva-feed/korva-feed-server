@@ -5776,7 +5776,7 @@ const server = http.createServer(async (req, res) => {
           return Number.isFinite(ko) && Date.now() - ko > KICKOFF_GRACE
             && m?.homeScore == null && m?.awayScore == null
             && m?.status !== 'live' && m?.status !== 'ht';
-        }).slice(0, 8);
+        }).slice(0, 16);
         if (!need.length || !stageStore) return new Map();
         const rowsFound = await Promise.all(need.map((m) => stageStore.read(`result:v1:${m.id}`).catch(() => null)));
         const map = new Map();
