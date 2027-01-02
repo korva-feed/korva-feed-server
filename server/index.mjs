@@ -3647,7 +3647,19 @@ async function overlayLive(body) {
       const span = (m.homeScore == null && m.awayScore == null) ? 12 * 3600_000 : 3 * 3600_000;
       return nowMs - ko < span;
     })
-    .slice(0, 8);
+    // The ceiling is there to bound the work, not to choose which rows get corrected. It
+    // used to take the list in order, so on a day with eleven matches past kick-off most
+    // of them were never looked at and stayed "upcoming" for hours - five finished results
+    // and three live scores that /api/live already held. The rows that look most wrong go
+    // first, and the ceiling is wide enough for a full day.
+    .sort((a, b) => {
+      const need = (m) => (m.homeScore == null && m.awayScore == null ? 2 : 0)
+        + (m.status === 'upcoming' ? 1 : 0);
+      const d = need(b) - need(a);
+      if (d !== 0) return d;
+      return Date.parse(a.kickoff ?? 0) - Date.parse(b.kickoff ?? 0);
+    })
+    .slice(0, 16);
   if (!candidates.length) return body;
 
   liveHub.track(candidates.map((m) => m.id));
