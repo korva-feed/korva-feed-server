@@ -328,7 +328,11 @@ export async function buildEspnTimeline({
     // built from a stale fixture list otherwise shows "upcoming" with no score
     // while its own timeline is drawing goals.
     const st = event.status ?? {};
-    const clockMin = Number(String(st.displayClock ?? '').replace(/[^0-9]/g, ''));
+    // "45'+3'" is the clock in first-half stoppage time. Stripping every non-digit
+    // turned it into 453, and the screen printed 453' on every match at the end of a
+    // half. The minute is the base; the added minutes are stoppage, not a new number.
+    const clockRaw = String(st.displayClock ?? '').replace(/[^0-9+]/g, '');
+    const clockMin = Number(clockRaw.split('+')[0]);
     const status = {
       state: st.type?.state ?? null,
       completed: Boolean(st.type?.completed),

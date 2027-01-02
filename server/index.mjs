@@ -3573,8 +3573,9 @@ async function espnLiveSnapshot(id) {
   const away = comps.find((c) => c?.homeAway === 'away') ?? null;
   const sideOfTeamId = (teamId) => comps.find((c) => String(c?.team?.id) === String(teamId))?.homeAway ?? null;
   const events = mapKeyEvents(summary?.keyEvents, { sideOfTeamId });
-  const clockDigits = String(comp?.status?.displayClock ?? '').replace(/[^0-9]/g, '');
-  const vendorMinute = clockDigits ? Number(clockDigits) : null;
+  // "45'+3'" is the base minute plus stoppage; stripping the plus read it as 453.
+  const clockBase = String(comp?.status?.displayClock ?? '').replace(/[^0-9+]/g, '').split('+')[0];
+  const vendorMinute = clockBase ? Number(clockBase) : null;
   const { minute, minuteComputed } = minuteFor({ vendorMinute, kickoff: hint.kickoff, status });
   const scoreOf = (c) => (c && c.score !== undefined && c.score !== null && c.score !== '' ? Number(c.score) : null);
   return {
