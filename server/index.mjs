@@ -3673,7 +3673,10 @@ async function overlayLive(body) {
   // the reader this is for. So those few are answered directly, inside a short
   // budget: the ESPN summary behind them is cached, so the hub's own refresh
   // that follows costs nothing extra.
-  const missing = candidates.filter((m) => !patch.has(m.id)).slice(0, 4);
+  // A hub snapshot is pending for a row until its first poll lands, and four direct
+  // fallbacks per request left the rest flapping: a live match read as upcoming on one
+  // request and live on the next. Eight covers a full round of simultaneous kick-offs.
+  const missing = candidates.filter((m) => !patch.has(m.id)).slice(0, 8);
   if (missing.length) {
     const settled = await Promise.allSettled(missing.map((m) => Promise.race([
       liveOne(m.id),
