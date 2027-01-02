@@ -3625,6 +3625,11 @@ function clearDelayed(body) {
   return body;
 }
 
+/** When each match's last snapshot was written, so a live one is not rewritten per request. */
+/** How long a live snapshot may be presented as the current state before it says its age. */
+const LIVE_SNAPSHOT_FRESH_MS = 15 * 60_000;
+const resultWriteAt = new Map();
+
 async function overlayLive(body) {
   const matches = Array.isArray(body?.matches) ? body.matches : [];
   const nowMs = Date.now();
@@ -3704,11 +3709,23 @@ async function overlayLive(body) {
     // match go a few minutes after it ends, and the day then fell back to a stored body
     // that said "not started" for a match everyone had seen finish. Written once, read
     // back by the day edge.
-    if (s.status === 'finished' && s.homeScore != null && s.awayScore != null && stageStore) {
-      stageStore.write(`result:v1:${m.id}`, {
-        status: 'finished', homeScore: s.homeScore, awayScore: s.awayScore,
-        liveSource: s.liveSource ?? null, at: new Date().toISOString(),
-      }).catch(() => {});
+    // Every snapshot the hub gives is worth keeping, not only the final one. A match the
+    // hub let go between two polls lost its result entirely: on 2 January fd-560722 and
+    // fd-564799 were live at 18:48 and still read upcoming two hours later, because only
+    // a finished snapshot was ever stored and the hub never reported these two as
+    // finished while we were looking. The last snapshot is written with its time, so a
+    // later reader can tell a fresh live state from an old one.
+    if (s.homeScore != null && s.awayScore != null && stageStore
+      && (s.status === 'finished' || s.status === 'live' || s.status === 'ht')) {
+      const lastWrite = resultWriteAt.get(m.id) ?? 0;
+      const gap = s.status === 'finished' ? 0 : 60_000;
+      if (Date.now() - lastWrite >= gap) {
+        resultWriteAt.set(m.id, Date.now());
+        stageStore.write(`result:v1:${m.id}`, {
+          status: s.status, homeScore: s.homeScore, awayScore: s.awayScore,
+          liveSource: s.liveSource ?? null, at: new Date().toISOString(),
+        }).catch(() => {});
+      }
     }
     return next;
   };
@@ -5765,7 +5782,8 @@ const server = http.createServer(async (req, res) => {
         const map = new Map();
         need.forEach((m, i) => {
           const body = rowsFound[i]?.body ?? null;
-          if (body && body.status === 'finished' && body.homeScore != null && body.awayScore != null) map.set(m.id, body);
+          if (!body || body.homeScore == null || body.awayScore == null) return;
+          if (body.status === 'finished' || body.status === 'live' || body.status === 'ht') map.set(m.id, body);
         });
         return map;
       };
@@ -5774,13 +5792,29 @@ const server = http.createServer(async (req, res) => {
         const ko = Date.parse(next.kickoff ?? '');
         const kept = results.get(next.id);
         if (kept && next.homeScore == null && next.awayScore == null) {
-          next.status = 'finished';
+          const atMs = Date.parse(kept.at ?? '') || 0;
+          const age = atMs ? Date.now() - atMs : Infinity;
+          next.status = kept.status === 'finished' ? 'finished' : 'live';
           next.homeScore = kept.homeScore;
           next.awayScore = kept.awayScore;
           next.resultSource = { source: 'live hub', at: kept.at ?? null };
+          if (next.status === 'live') {
+            next.liveSource = kept.liveSource ?? null;
+            next.asOf = kept.at ?? null;
+            // A snapshot that is old is still the last thing we saw, and it is never
+            // "not started": the row says when it was read instead of pretending to be
+            // live this second.
+            if (age > LIVE_SNAPSHOT_FRESH_MS) {
+              next.staleLive = true;
+              next.readNote = L(
+                `آخر تحديث لينا للماتش ده كان الساعة ${new Date(atMs).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' })}`,
+                `The last update we have for this match was at ${new Date(atMs).toISOString().slice(11, 16)} UTC`,
+              );
+            }
+          }
           delete next.unconfirmed;
           delete next.startedWaiting;
-          delete next.readNote;
+          if (next.status === 'finished') delete next.readNote;
         }
         const verified = verifiedFor(comp, next, teams);
         // A verified result fills a row no provider has answered. A provider answer wins.
